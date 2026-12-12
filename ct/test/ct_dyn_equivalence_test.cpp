@@ -468,5 +468,77 @@ TEST(EquivalenceTest, PidAndPolicyTrackAndInterpolate) {
   EXPECT_NEAR(u_out(0), 2.0, 1e-12);
 }
 
+TEST(EquivalenceTest, LegacyBugFixesVerified) {
+  // 1. LQOCProblem fresh box constraint setters resize internal buffers safely.
+  auto lq = std::make_shared<ct::optcon::LQOCProblem<2, 1>>(4);
+  lq->setZero();
+  Eigen::VectorXd ulb = Eigen::VectorXd::Constant(1, -0.5);
+  Eigen::VectorXd uub = Eigen::VectorXd::Constant(1, 0.5);
+  Eigen::VectorXi sp(1);
+  sp << 0;
+  ct::core::ControlVectorArray<1> u_nom(4, ct::core::ControlVector<1>::Zero());
+  EXPECT_NO_THROW(lq->setInputBoxConstraints(1, ulb, uub, sp, u_nom));
+
+  // 2. GNRiccatiSolver(lqocProblem) constructor initializes stage count
+  // cleanly.
+  for (int k = 0; k < 4; ++k) {
+    lq->A_[k] = ct::core::StateMatrix<2>::Identity();
+    lq->B_[k] << 0.0, 0.1;
+    lq->Q_[k] = ct::core::StateMatrix<2>::Identity();
+    lq->R_[k] = ct::core::ControlMatrix<1>::Identity();
+  }
+  lq->Q_[4] = ct::core::StateMatrix<2>::Identity();
+  lq->qv_[4] << 1.0, 0.0;
+  ct::optcon::GNRiccatiSolver<2, 1> gn_ctor(lq);
+  gn_ctor.configure(ct::optcon::NLOptConSettings());
+  gn_ctor.initializeAndAllocate();
+  EXPECT_NO_THROW(gn_ctor.solve());
+
+  // 3. SensitivityApproximation MATRIX_EXPONENTIAL works on singular Ac.
+  Eigen::Matrix<double, 2, 2> Ac_sing;
+  Ac_sing << 0.0, 1.0, 0.0, 0.0;
+  Eigen::Matrix<double, 2, 1> Bc_sing;
+  Bc_sing << 0.0, 1.0;
+  auto lin_sys = std::make_shared<ct::core::LTISystem<2, 1>>(Ac_sing, Bc_sing);
+  const double dt = 0.1;
+  ct::core::SensitivityApproximation<2, 1> sens(
+      dt, lin_sys,
+      ct::core::SensitivityApproximationSettings::APPROXIMATION::
+          MATRIX_EXPONENTIAL);
+  ct::core::StateMatrix<2> Ad;
+  ct::core::StateControlMatrix<2, 1> Bd;
+  sens.getAandB(ct::core::StateVector<2>::Zero(),
+                ct::core::ControlVector<1>::Zero(),
+                ct::core::StateVector<2>::Zero(), 0, 1, Ad, Bd);
+  EXPECT_TRUE(Ad.allFinite());
+  EXPECT_TRUE(Bd.allFinite());
+  EXPECT_NEAR(Bd(0, 0), 0.5 * dt * dt, 1e-12);
+  EXPECT_NEAR(Bd(1, 0), dt, 1e-12);
+
+  // 4. DmsSolver::changeInitialState updates InitStateConstraint (Issue #216).
+  auto osc = std::make_shared<ct::core::SecondOrderSystem>(1.0, 0.1);
+  auto cf = std::make_shared<ct::optcon::CostFunctionQuadraticSimple<2, 1>>(
+      ct::core::StateMatrix<2>::Identity(),
+      ct::core::ControlMatrix<1>::Identity(), ct::core::StateVector<2>::Zero(),
+      ct::core::ControlVector<1>::Zero(), ct::core::StateVector<2>::Zero(),
+      ct::core::StateMatrix<2>::Identity());
+  ct::optcon::ContinuousOptConProblem<2, 1> dms_prob(osc, cf);
+  ct::core::StateVector<2> x0_init;
+  x0_init << 0.5, 0.0;
+  dms_prob.setInitialState(x0_init);
+  dms_prob.setTimeHorizon(1.0);
+  ct::optcon::DmsSettings dms_set;
+  dms_set.N_ = 6;
+  dms_set.T_ = 1.0;
+  dms_set.solverSettings_.solverType_ = ct::optcon::NlpSolverType::IPOPT;
+  ct::optcon::DmsSolver<2, 1> dms(dms_prob, dms_set);
+  ct::core::StateVector<2> x0_new;
+  x0_new << -0.8, 0.3;
+  dms.changeInitialState(x0_new);
+  ASSERT_TRUE(dms.solve());
+  auto sol_x = dms.getStateTrajectory().getDataArray();
+  EXPECT_LT((sol_x.front() - x0_new).norm(), 1e-6);
+}
+
 }  // namespace
 }  // namespace ct

@@ -15,6 +15,9 @@ GNRiccatiSolver<STATE_DIM, CONTROL_DIM, SCALAR>::GNRiccatiSolver(
     : LQOCSolver<STATE_DIM, CONTROL_DIM, SCALAR>(lqocProblem), N_(-1) {
   Eigen::initParallel();
   Eigen::setNbThreads(settings_.nThreadsEigen);
+  if (lqocProblem) {
+    changeNumberOfStages(lqocProblem->getNumberOfStages());
+  }
 }
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, typename SCALAR>

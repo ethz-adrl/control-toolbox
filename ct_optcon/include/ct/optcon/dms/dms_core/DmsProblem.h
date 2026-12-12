@@ -275,7 +275,10 @@ class DmsProblem : public tpl::Nlp<SCALAR> {
    * @param[in]  x0    The new inital state
    */
   void changeInitialState(const state_vector_t& x0) {
-    // constraints_->changeInitialConstraint(x0);
+    std::static_pointer_cast<
+        ConstraintsContainerDms<STATE_DIM, CONTROL_DIM, SCALAR>>(
+        this->constraints_)
+        ->changeInitialConstraint(x0);
     optVariablesDms_->changeInitialState(x0);
   }
 

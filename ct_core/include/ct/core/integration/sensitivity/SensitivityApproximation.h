@@ -220,11 +220,19 @@ class SensitivityApproximation
     state_control_matrix_t Bc;
     linearSystem_->getDerivatives(Ac, Bc, x_n, u_n, n * settings_.dt_);
 
-    state_matrix_t Adt = settings_.dt_ * Ac;
+    // Van Loan block matrix exponential avoids Ac.inverse() and stays exact
+    // when Ac is singular (e.g. double integrators or unconstrained
+    // coordinates).
+    Eigen::Matrix<SCALAR, STATE_DIM + CONTROL_DIM, STATE_DIM + CONTROL_DIM> aug;
+    aug.setZero();
+    aug.template topLeftCorner<STATE_DIM, STATE_DIM>() = settings_.dt_ * Ac;
+    aug.template topRightCorner<STATE_DIM, CONTROL_DIM>() = settings_.dt_ * Bc;
+    const auto aug_exp = aug.exp();
 
-    A_discr.template topLeftCorner<STATE_DIM, STATE_DIM>() = Adt.exp();
+    A_discr.template topLeftCorner<STATE_DIM, STATE_DIM>() =
+        aug_exp.template topLeftCorner<STATE_DIM, STATE_DIM>();
     B_discr.template topLeftCorner<STATE_DIM, CONTROL_DIM>() =
-        Ac.inverse() * (A_discr - state_matrix_t::Identity()) * Bc;
+        aug_exp.template topRightCorner<STATE_DIM, CONTROL_DIM>();
   }
 
   //! get the discretized linear system Ax+Bu corresponding for a symplectic

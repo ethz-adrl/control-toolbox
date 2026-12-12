@@ -122,8 +122,9 @@ void LQOCProblem<STATE_DIM, CONTROL_DIM, SCALAR>::setInputBoxConstraint(
     const int index, const int nConstr, const constr_vec_t& u_lb,
     const constr_vec_t& u_ub, const VectorXi& sp,
     const ct::core::ControlVector<CONTROL_DIM, SCALAR>& u_nom_abs) {
-  if ((u_lb.rows() != u_ub.rows()) || (u_lb.size() != nConstr) ||
-      (sp.rows() != nConstr) || (sp(sp.rows() - 1) > (CONTROL_DIM - 1))) {
+  if (nConstr < 0 || (u_lb.rows() != u_ub.rows()) || (u_lb.size() != nConstr) ||
+      (sp.rows() != nConstr) ||
+      (nConstr > 0 && sp(sp.rows() - 1) > (CONTROL_DIM - 1))) {
     std::cout << "n.o. constraints : " << nConstr << std::endl;
     std::cout << "u_lb : " << u_lb.transpose() << std::endl;
     std::cout << "u_ub : " << u_ub.transpose() << std::endl;
@@ -138,6 +139,9 @@ void LQOCProblem<STATE_DIM, CONTROL_DIM, SCALAR>::setInputBoxConstraint(
                            "constraint at time >= K_"));
 
   nbu_[index] = nConstr;
+  u_I_[index].resize(nConstr);
+  u_lb_[index].resize(nConstr);
+  u_ub_[index].resize(nConstr);
 
   // loop through box constraints and assign bounds in differential format
   for (int i = 0; i < nConstr; i++) {
@@ -169,8 +173,9 @@ void LQOCProblem<STATE_DIM, CONTROL_DIM, SCALAR>::
         const int index, const int nConstr, const constr_vec_t& x_lb,
         const constr_vec_t& x_ub, const VectorXi& sp,
         const ct::core::StateVector<STATE_DIM, SCALAR>& x_nom_abs) {
-  if ((x_lb.rows() != x_ub.rows()) || (x_lb.size() != nConstr) ||
-      (sp.rows() != nConstr) || (sp(sp.rows() - 1) > (STATE_DIM - 1))) {
+  if (nConstr < 0 || (x_lb.rows() != x_ub.rows()) || (x_lb.size() != nConstr) ||
+      (sp.rows() != nConstr) ||
+      (nConstr > 0 && sp(sp.rows() - 1) > (STATE_DIM - 1))) {
     std::cout << "n.o. constraints : " << nConstr << std::endl;
     std::cout << "x_lb : " << x_lb.transpose() << std::endl;
     std::cout << "x_ub : " << x_ub.transpose() << std::endl;
@@ -186,6 +191,9 @@ void LQOCProblem<STATE_DIM, CONTROL_DIM, SCALAR>::
                            "constraint at time >= K_"));
 
   nbx_[index] = nConstr;
+  x_I_[index].resize(nConstr);
+  x_lb_[index].resize(nConstr);
+  x_ub_[index].resize(nConstr);
 
   // loop through box constraints and assign bounds in differential format
   for (int i = 0; i < nConstr; i++) {
@@ -229,6 +237,9 @@ void LQOCProblem<STATE_DIM, CONTROL_DIM, SCALAR>::setTerminalBoxConstraints(
     }
 
     nbx_[K_] = nConstr;
+    x_I_[K_].resize(nConstr);
+    x_lb_[K_].resize(nConstr);
+    x_ub_[K_].resize(nConstr);
 
     // loop through box constraints and assign bounds in differential format
     for (int i = 0; i < nConstr; i++) {

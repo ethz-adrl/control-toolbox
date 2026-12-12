@@ -95,9 +95,13 @@ bool CARE<STATE_DIM, CONTROL_DIM>::solveSchurIterative(const schur_matrix_t& M,
   while (!converged) {
     if (iterations > maxIterations) return false;
 
-    schur_matrix_t Mdiff = Mlocal - Mlocal.inverse();
+    schur_matrix_t Minv = Mlocal.inverse();
+    const double n_m = Mlocal.norm();
+    const double n_mi = Minv.norm();
+    const double scale =
+        (n_m > 0.0 && n_mi > 0.0) ? std::sqrt(n_mi / n_m) : 1.0;
 
-    schur_matrix_t Mnew = Mlocal - 0.5 * Mdiff;
+    schur_matrix_t Mnew = 0.5 * (scale * Mlocal + (1.0 / scale) * Minv);
 
     converged = Mnew.isApprox(Mlocal, epsilon);
 
@@ -129,6 +133,7 @@ bool CARE<STATE_DIM, CONTROL_DIM>::solveSchurIterative(const schur_matrix_t& M,
   FullPivLU_.compute(U);
 
   P = FullPivLU_.solve(-V);
+  P = 0.5 * (P + P.transpose());
 
   return true;
 }
