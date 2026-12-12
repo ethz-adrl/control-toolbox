@@ -1,6 +1,7 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
+find_dependency(ct)
 find_dependency(ct_core)
 find_dependency(ct_optcon)
 

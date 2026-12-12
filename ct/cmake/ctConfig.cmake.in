@@ -1,0 +1,14 @@
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+find_dependency(Eigen3)
+
+set(CT_HAVE_HPIPM @CT_HAVE_HPIPM@)
+if(CT_HAVE_HPIPM)
+  list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm")
+  find_dependency(blasfeo QUIET)
+  find_dependency(hpipm QUIET)
+endif()
+
+include("${CMAKE_CURRENT_LIST_DIR}/ctTargets.cmake")
+check_required_components(ct)

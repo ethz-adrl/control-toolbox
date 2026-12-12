@@ -39,6 +39,7 @@ endif()
 
 add_subdirectory(ct_core)
 add_subdirectory(ct_optcon)
+add_subdirectory(ct)
 
 if(CT_IS_TOP_LEVEL)
   include(GNUInstallDirs)

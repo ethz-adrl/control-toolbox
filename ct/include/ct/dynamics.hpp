@@ -1,0 +1,120 @@
+#pragma once
+
+#include <functional>
+
+#include "ct/types.hpp"
+
+namespace ct {
+
+using DiscreteDynamicsFn =
+    std::function<void(double t, const ConstVectorRef& x,
+                       const ConstVectorRef& u, VectorRef x_next)>;
+
+using ContinuousOdeFn =
+    std::function<void(double t, const ConstVectorRef& x,
+                       const ConstVectorRef& u, VectorRef x_dot)>;
+
+using LinearizeFn =
+    std::function<void(double t, const ConstVectorRef& x,
+                       const ConstVectorRef& u, MatrixRef A, MatrixRef B)>;
+
+/// Finite-difference Jacobian evaluator for any R^nx x R^nu -> R^ny map.
+/// All perturbation buffers are pre-allocated at construction/Resize().
+class FiniteDiffLinearizer {
+ public:
+  using MapFn = std::function<void(double t, const ConstVectorRef& x,
+                                   const ConstVectorRef& u, VectorRef y)>;
+
+  FiniteDiffLinearizer() = default;
+  FiniteDiffLinearizer(int nx, int nu, int ny = -1, double eps = 1e-6);
+
+  void Resize(int nx, int nu, int ny = -1);
+  void set_eps(double eps);
+  double eps() const { return eps_; }
+
+  int nx() const { return nx_; }
+  int nu() const { return nu_; }
+  int ny() const { return ny_; }
+
+  /// Computes A = df/dx (ny x nx) and B = df/du (ny x nu) using central
+  /// differences with adaptive step h_j = eps * max(1, |z_j|).
+  void Linearize(const MapFn& fn, double t, const ConstVectorRef& x,
+                 const ConstVectorRef& u, MatrixRef A, MatrixRef B) const;
+
+ private:
+  int nx_ = 0;
+  int nu_ = 0;
+  int ny_ = 0;
+  double eps_ = 1e-6;
+
+  mutable Vector x_pert_;
+  mutable Vector u_pert_;
+  mutable Vector y_plus_;
+  mutable Vector y_minus_;
+};
+
+/// Encapsulates discrete-time system dynamics x_{k+1} = f(t, x_k, u_k) and its
+/// linearization A = df/dx, B = df/du. Uses a caller-supplied analytic Jacobian
+/// if given, or falls back to central finite differences with zero allocations.
+class DiscreteDynamics {
+ public:
+  DiscreteDynamics() = default;
+  DiscreteDynamics(int nx, int nu, DiscreteDynamicsFn step_fn,
+                   LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6);
+
+  void Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
+                 LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6);
+
+  int nx() const { return nx_; }
+  int nu() const { return nu_; }
+  bool has_analytic_jacobian() const {
+    return static_cast<bool>(linearize_fn_);
+  }
+
+  void Evaluate(double t, const ConstVectorRef& x, const ConstVectorRef& u,
+                VectorRef x_next) const;
+
+  void Linearize(double t, const ConstVectorRef& x, const ConstVectorRef& u,
+                 MatrixRef A, MatrixRef B) const;
+
+ private:
+  int nx_ = 0;
+  int nu_ = 0;
+  DiscreteDynamicsFn step_fn_;
+  LinearizeFn linearize_fn_;
+  FiniteDiffLinearizer fd_;
+};
+
+/// Fixed-step 4th-order Runge-Kutta integrator for continuous ODEs
+/// x_dot = f(t, x, u). Pre-allocates all stage buffers.
+class RK4Integrator {
+ public:
+  RK4Integrator() = default;
+  RK4Integrator(int nx, int nu, ContinuousOdeFn ode_fn);
+
+  void Configure(int nx, int nu, ContinuousOdeFn ode_fn);
+
+  int nx() const { return nx_; }
+  int nu() const { return nu_; }
+
+  void Step(double t, double dt, const ConstVectorRef& x,
+            const ConstVectorRef& u, VectorRef x_next, int substeps = 1) const;
+
+  /// Wraps this integrator with fixed dt/substeps into a DiscreteDynamics.
+  DiscreteDynamics AsDiscreteDynamics(double dt, int substeps = 1,
+                                      double fd_eps = 1e-6) const;
+
+ private:
+  int nx_ = 0;
+  int nu_ = 0;
+  ContinuousOdeFn ode_fn_;
+
+  mutable Vector k1_;
+  mutable Vector k2_;
+  mutable Vector k3_;
+  mutable Vector k4_;
+  mutable Vector x_cur_;
+  mutable Vector x_tmp_;
+};
+
+}  // namespace ct

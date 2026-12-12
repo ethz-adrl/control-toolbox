@@ -11,11 +11,14 @@ endfunction()
 
 function(ct_get_all_srcs add_headers)
   set(extensions
+    "${CMAKE_SOURCE_DIR}/ct/*.cpp"
     "${CMAKE_SOURCE_DIR}/ct_core/*.cpp"
     "${CMAKE_SOURCE_DIR}/ct_optcon/*.cpp"
   )
   if(add_headers)
     list(APPEND extensions
+      "${CMAKE_SOURCE_DIR}/ct/*.hpp"
+      "${CMAKE_SOURCE_DIR}/ct/*.h"
       "${CMAKE_SOURCE_DIR}/ct_core/*.hpp"
       "${CMAKE_SOURCE_DIR}/ct_core/*.h"
       "${CMAKE_SOURCE_DIR}/ct_optcon/*.hpp"
