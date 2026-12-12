@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -10,15 +11,14 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 #include <boost/property_tree/ptree.hpp>
 #include <boost/property_tree/info_parser.hpp>
 
-
 namespace ct {
 namespace core {
 
 /*!
  * \brief Loads a scalar file from an .info file
  *
- * \warning This function will throw an exception if the scalar is not found. For a non-throwing
- * version, see loadScalarOptional()
+ * \warning This function will throw an exception if the scalar is not found.
+ * For a non-throwing version, see loadScalarOptional()
  *
  * @param filename the full or relative path of the file to load
  * @param scalarName the name of the scalar in the info file
@@ -28,44 +28,45 @@ namespace core {
  * @tparam SCALAR the scalar type, i.e. double, int, size_t etc.
  */
 template <typename SCALAR>
-void loadScalar(const std::string& filename, const std::string& scalarName, SCALAR& scalar, const std::string& ns = "")
-{
-    boost::property_tree::ptree pt;
-    boost::property_tree::read_info(filename, pt);
+void loadScalar(const std::string& filename, const std::string& scalarName,
+                SCALAR& scalar, const std::string& ns = "") {
+  boost::property_tree::ptree pt;
+  boost::property_tree::read_info(filename, pt);
 
-    scalar = pt.get<SCALAR>(ns + scalarName);
+  scalar = pt.get<SCALAR>(ns + scalarName);
 }
 
 /*!
- * \brief Tries to load a scalar from an .info file. Falls back to default value if not found
+ * \brief Tries to load a scalar from an .info file. Falls back to default value
+ * if not found
  *
  * @param filename the full or relative path of the file to load
  * @param scalarName the name of the scalar in the info file
  * @param scalar value to store
- * @param defaultValue the default value to fall back to. Can be the same as scalar.
+ * @param defaultValue the default value to fall back to. Can be the same as
+ * scalar.
  * @param ns the namespace that the scalar lives in
  *
  * @tparam SCALAR the scalar type, i.e. double, int, size_t etc.
  */
 template <typename SCALAR>
 void loadScalarOptional(const std::string& filename,
-    const std::string& scalarName,
-    SCALAR& scalar,
-    const SCALAR& defaultValue,
-    const std::string& ns = "")
-{
-    boost::property_tree::ptree pt;
-    boost::property_tree::read_info(filename, pt);
+                        const std::string& scalarName, SCALAR& scalar,
+                        const SCALAR& defaultValue,
+                        const std::string& ns = "") {
+  boost::property_tree::ptree pt;
+  boost::property_tree::read_info(filename, pt);
 
-    scalar = pt.get<SCALAR>(ns + scalarName, defaultValue);
+  scalar = pt.get<SCALAR>(ns + scalarName, defaultValue);
 }
 
 /*!
  * \brief Loads a matrix/vector file from an .info file
  *
- * This function supports sparse storage of vectors matrices, i.e. all entries not found in the
- * .info file are assumed to be zero. Also, it looks for a parameter called "scaling" (defaults
- * to 1) and multiplies all stored values. The example file:
+ * This function supports sparse storage of vectors matrices, i.e. all entries
+ * not found in the .info file are assumed to be zero. Also, it looks for a
+ * parameter called "scaling" (defaults to 1) and multiplies all stored values.
+ * The example file:
  *
  * * \code{.txt}
  * M
@@ -108,28 +109,25 @@ void loadScalarOptional(const std::string& filename,
  * @tparam COL numer of columns (needs to be positive!)
  */
 template <typename SCALAR, int ROW, int COL>
-void loadMatrix(const std::string& filename,
-    const std::string& matrixName,
-    Eigen::Matrix<SCALAR, ROW, COL>& matrix,
-    const std::string& ns = "")
-{
-    size_t rows = matrix.rows();
-    size_t cols = matrix.cols();
+void loadMatrix(const std::string& filename, const std::string& matrixName,
+                Eigen::Matrix<SCALAR, ROW, COL>& matrix,
+                const std::string& ns = "") {
+  size_t rows = matrix.rows();
+  size_t cols = matrix.cols();
 
-    boost::property_tree::ptree pt;
-    boost::property_tree::read_info(filename, pt);
+  boost::property_tree::ptree pt;
+  boost::property_tree::read_info(filename, pt);
 
-    double scaling = pt.get<double>(ns + matrixName + ".scaling", 1);
+  double scaling = pt.get<double>(ns + matrixName + ".scaling", 1);
 
-    for (size_t i = 0; i < rows; i++)
-    {
-        for (size_t j = 0; j < cols; j++)
-        {
-            matrix(i, j) =
-                scaling *
-                pt.get<double>(ns + matrixName + "." + "(" + std::to_string(i) + "," + std::to_string(j) + ")", 0.0);
-        }
+  for (size_t i = 0; i < rows; i++) {
+    for (size_t j = 0; j < cols; j++) {
+      matrix(i, j) = scaling * pt.get<double>(ns + matrixName + "." + "(" +
+                                                  std::to_string(i) + "," +
+                                                  std::to_string(j) + ")",
+                                              0.0);
     }
+  }
 }
-}
-}
+}  // namespace core
+}  // namespace ct

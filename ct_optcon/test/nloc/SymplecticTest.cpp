@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
  **********************************************************************************************************************/
 
@@ -16,14 +17,13 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
  * \note for a more straight-forward implementation example, visit the tutorial.
  * \example GNMSCTest.cpp
  */
-int main(int argc, char** argv)
-{
-    ct::optcon::example::symplecticTest();
+int main(int argc, char** argv) {
+  ct::optcon::example::symplecticTest();
 
-    //	testing::InitGoogleTest(&argc, argv);
-    //    return RUN_ALL_TESTS();
+  //	testing::InitGoogleTest(&argc, argv);
+  //    return RUN_ALL_TESTS();
 
-    //	ct::optcon::example::multiCore();
+  //	ct::optcon::example::multiCore();
 
-    return 0;
+  return 0;
 }

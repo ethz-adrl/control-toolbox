@@ -1,55 +1,50 @@
 #!/bin/bash
 
-build_module(){
-# if module directory exists
-if [ -d "../$1" ]; then  
+build_module() {
+  local module="$1"
+  shift
+  local -a build_flags=("$@")
 
-  echo " === Starting module " $1 " === "
-  # go to that module
-  cd ../$1  
-  echo "Current directory is " $PWD
+  if [[ -d "../${module}" ]]; then
+    echo "=== Starting module ${module} ==="
+    cd "../${module}" || exit 1
+    echo "Current directory is ${PWD}"
 
-  # collect array of all args, remove first arg because that is equal to the module to be built
-  build_flags=( "$@" )
-  unset build_flags[0]
+    mkdir -p build && cd build || exit 1
+    echo "Building with the following flags..."
+    printf %s
+ "${build_flags[@]}"
 
-  # make and go to build directory
-  mkdir -p build && cd build
-
-  echo "Building with the following flags ... "
-  printf '%s\n' "${build_flags[@]}"
-  
-  cmake .. ${build_flags[*]}    || { echo "cmake failed"; exit 1; } 
-  make -j8                      || { echo "make failed"; exit 1; } 
-  sudo make install  >/dev/null
-  cd ..
-else
-    echo "ERROR: an error occurred during building or installing. Try building manually."
+    cmake .. "${build_flags[@]}" || {
+      echo "cmake failed" >&2
+      exit 1
+    }
+    make -j8 || {
+      echo "make failed" >&2
+      exit 1
+    }
+    sudo make install >/dev/null
+    cd .. || exit 1
+  else
+    echo "ERROR: module ../${module} not found." >&2
     exit 1
-fi
+  fi
 }
 
-## get current folder and make sure it is *ct*
-curr_folder=${PWD##*/}
-if [ $curr_folder != "ct" ]; then
-    echo "ERROR: you need to start the installer from the control-toolbox/ct directory."
-    exit 1
+curr_folder="${PWD##*/}"
+if [[ "${curr_folder}" != "ct" ]]; then
+  echo "ERROR: run this script from the control-toolbox/ct directory." >&2
+  exit 1
 fi
 
-# check number of user input args
-# no args
-if [ -z "$1" ] 
-  then
-    echo "No build flags supplied, using -DCMAKE_BUILD_TYPE=Release"
-    BUILD_FLAGS="-DCMAKE_BUILD_TYPE=Release"
-else 
-  # entire user input is interpreted as build flags
-  BUILD_FLAGS="$@"
+if [[ $# -eq 0 ]]; then
+  echo "No build flags supplied, using -DCMAKE_BUILD_TYPE=Release"
+  build_flags=("-DCMAKE_BUILD_TYPE=Release")
+else
+  build_flags=("$@")
 fi
 
-build_module ct_core $BUILD_FLAGS
-build_module ct_optcon $BUILD_FLAGS
-build_module ct_rbd $BUILD_FLAGS 
-build_module ct_models $BUILD_FLAGS
-
-exit 0
+build_module ct_core "${build_flags[@]}"
+build_module ct_optcon "${build_flags[@]}"
+build_module ct_rbd "${build_flags[@]}"
+build_module ct_models "${build_flags[@]}"

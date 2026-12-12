@@ -1,72 +1,51 @@
-##############
-# CLANG-FORMAT
-##############
+# CLANG-FORMAT target for ct_core and ct_optcon (excludes generated code, ct_rbd, ct_models)
 
-# Additional targets to perform clang-format
-
-# function to exclude user-defined folders from the clang format- and tidy process     
-function(filter_ct_directories allItems excludeDir)
-    foreach (TMP_PATH ${${allItems}})
-        if ("${TMP_PATH}" MATCHES ${excludeDir})
-            list (REMOVE_ITEM ${allItems} ${TMP_PATH})
-        endif()
-    endforeach(TMP_PATH)
-    set(${allItems} ${${allItems}} PARENT_SCOPE)
-endfunction(filter_ct_directories)
-
-function(ct_get_all_srcs ADD_HEADERS)
-
-    set(EXTENSIONS "*.cpp")
-    if (ADD_HEADERS)
-      list(APPEND EXTENSIONS "*.hpp" "*.h")
+function(filter_ct_directories all_items exclude_dir)
+  foreach(tmp_path IN LISTS ${all_items})
+    if("${tmp_path}" MATCHES "${exclude_dir}")
+      list(REMOVE_ITEM ${all_items} "${tmp_path}")
     endif()
-    
-    # Get all project files
-    file(GLOB_RECURSE
-     ALL_CXX_SOURCE_FILES
-     ${PROJECT_SOURCE_DIR}
-     ${EXTENSIONS}
-     )
-     
-     
-     # list "external" sources, to be excluded from the format- and tidy process: 
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/external/") # excludes CppAD
-    filter_ct_directories(ALL_CXX_SOURCE_FILES ".tpl.cpp") # excludes CppAD
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/iit/rbd/")   # excludes iit rbd folders 
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/testIrb4600/generated/")   # excludes generated code
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/testhyq/generated/")   # excludes generated code
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/HyA/generated/")   # excludes generated code
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/HyQ/generated/")   # excludes generated code
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/QuadrotorWithLoad/generated/")   # excludes generated code
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "transform6d.cpp") #excludes generated inverse kinematics code
-    filter_ct_directories(ALL_CXX_SOURCE_FILES "/ikfast/ikfast.h") #excludes ik fast header
-        
-     #message(FATAL_ERROR "sources list: ${ALL_CXX_SOURCE_FILES}")
-     set(ALL_CXX_SOURCE_FILES ${ALL_CXX_SOURCE_FILES} PARENT_SCOPE)
+  endforeach()
+  set(${all_items} "${${all_items}}" PARENT_SCOPE)
 endfunction()
 
+function(ct_get_all_srcs add_headers)
+  set(extensions
+    "${CMAKE_SOURCE_DIR}/ct_core/*.cpp"
+    "${CMAKE_SOURCE_DIR}/ct_optcon/*.cpp"
+  )
+  if(add_headers)
+    list(APPEND extensions
+      "${CMAKE_SOURCE_DIR}/ct_core/*.hpp"
+      "${CMAKE_SOURCE_DIR}/ct_core/*.h"
+      "${CMAKE_SOURCE_DIR}/ct_optcon/*.hpp"
+      "${CMAKE_SOURCE_DIR}/ct_optcon/*.h"
+    )
+  endif()
 
+  file(GLOB_RECURSE all_cxx_source_files ${extensions})
 
-# Adding clang-format target if executable is found
+  filter_ct_directories(all_cxx_source_files "/external/")
+  filter_ct_directories(all_cxx_source_files "/generated/")
+  filter_ct_directories(all_cxx_source_files "/templates/")
+  filter_ct_directories(all_cxx_source_files "/prespec/")
+  filter_ct_directories(all_cxx_source_files "\\.tpl\\.cpp")
+
+  set(ALL_CXX_SOURCE_FILES "${all_cxx_source_files}" PARENT_SCOPE)
+endfunction()
+
 ct_get_all_srcs(TRUE)
 find_program(CLANG_FORMAT_BIN "clang-format")
 if(NOT CLANG_FORMAT_BIN)
-  find_program(CLANG_FORMAT_BIN "clang-format-3.9")
-endif()
-message(STATUS "CLANG FORMAT IS: " ${CLANG_FORMAT_BIN})
-if(NOT CLANG_FORMAT_BIN)
-    message (STATUS "CLANG-FORMAT not found. You can ignore this message if you are not a CT developer.")
-    add_custom_target(clang-format
-        COMMAND ${CMAKE_COMMAND} -E echo_append "clang-format executable not found"
-        VERBATIM)
-else()
-  message (STATUS "FOUND CLANG-FORMAT")
-  add_custom_target(
-    clang-format
-    COMMAND ${CLANG_FORMAT_BIN}
-    -i
-    -style=file
-    ${ALL_CXX_SOURCE_FILES}
+  message(STATUS "clang-format not found.")
+  add_custom_target(clang-format
+    COMMAND ${CMAKE_COMMAND} -E echo_append "clang-format executable not found"
     VERBATIM
-    )
+  )
+else()
+  message(STATUS "Found clang-format: ${CLANG_FORMAT_BIN}")
+  add_custom_target(clang-format
+    COMMAND ${CLANG_FORMAT_BIN} -i --style=file ${ALL_CXX_SOURCE_FILES}
+    VERBATIM
+  )
 endif()

@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -17,30 +18,35 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 namespace ct {
 namespace core {
 
-template <size_t CONTROL_DIM, typename SCALAR = double, typename TIME_SCALAR = SCALAR>
-using ControlTrajectory = DiscreteTrajectoryBase<ControlVector<CONTROL_DIM, SCALAR>,
-    Eigen::aligned_allocator<ControlVector<CONTROL_DIM, SCALAR>>,
-    TIME_SCALAR>;
+template <size_t CONTROL_DIM, typename SCALAR = double,
+          typename TIME_SCALAR = SCALAR>
+using ControlTrajectory = DiscreteTrajectoryBase<
+    ControlVector<CONTROL_DIM, SCALAR>,
+    Eigen::aligned_allocator<ControlVector<CONTROL_DIM, SCALAR>>, TIME_SCALAR>;
 
 template <size_t CONTROL_DIM, typename SCALAR = double>
-using ControlMatrixTrajectory = DiscreteTrajectoryBase<ControlMatrix<CONTROL_DIM, SCALAR>>;
+using ControlMatrixTrajectory =
+    DiscreteTrajectoryBase<ControlMatrix<CONTROL_DIM, SCALAR>>;
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, typename SCALAR = double>
-using FeedbackTrajectory = DiscreteTrajectoryBase<FeedbackMatrix<STATE_DIM, CONTROL_DIM, SCALAR>,
+using FeedbackTrajectory = DiscreteTrajectoryBase<
+    FeedbackMatrix<STATE_DIM, CONTROL_DIM, SCALAR>,
     Eigen::aligned_allocator<FeedbackMatrix<STATE_DIM, CONTROL_DIM, SCALAR>>,
     SCALAR>;
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, typename SCALAR = double>
-using StateControlMatrixTrajectory = DiscreteTrajectoryBase<StateControlMatrix<STATE_DIM, CONTROL_DIM, SCALAR>>;
+using StateControlMatrixTrajectory =
+    DiscreteTrajectoryBase<StateControlMatrix<STATE_DIM, CONTROL_DIM, SCALAR>>;
 
 template <size_t STATE_DIM, typename SCALAR = double>
-using StateMatrixTrajectory = DiscreteTrajectoryBase<StateMatrix<STATE_DIM, SCALAR>>;
+using StateMatrixTrajectory =
+    DiscreteTrajectoryBase<StateMatrix<STATE_DIM, SCALAR>>;
 
-template <size_t STATE_DIM, typename SCALAR = double, typename TIME_SCALAR = SCALAR>
-using StateTrajectory = DiscreteTrajectoryBase<StateVector<STATE_DIM, SCALAR>,
-    Eigen::aligned_allocator<StateVector<STATE_DIM, SCALAR>>,
-    TIME_SCALAR>;
+template <size_t STATE_DIM, typename SCALAR = double,
+          typename TIME_SCALAR = SCALAR>
+using StateTrajectory = DiscreteTrajectoryBase<
+    StateVector<STATE_DIM, SCALAR>,
+    Eigen::aligned_allocator<StateVector<STATE_DIM, SCALAR>>, TIME_SCALAR>;
 
-
-}  // core
-}  // ct
+}  // namespace core
+}  // namespace ct

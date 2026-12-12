@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -27,7 +28,6 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 #include <Eigen/StdVector>
 #include <unsupported/Eigen/MatrixFunctions>
 
-
 #include "Common"
 #include "Types"
 #include "Control"
@@ -46,7 +46,6 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 /*!
  * \warning{do not include implementation files in core-prespec.h}
  */
-
 
 // keep standard header guard (easy debugging)
 // header guard is identical to the one in core.h

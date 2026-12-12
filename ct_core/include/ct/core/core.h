@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -46,7 +47,6 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 #ifdef PLOTTING_ENABLED
 #include "plot/plot.h"
 #endif
-
 
 // Implementations
 #include "Common-impl"

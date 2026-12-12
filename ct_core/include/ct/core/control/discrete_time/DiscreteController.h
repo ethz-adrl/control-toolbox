@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -7,7 +8,6 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 
 #include <ct/core/types/StateVector.h>
 #include <ct/core/types/ControlVector.h>
-
 
 namespace ct {
 namespace core {
@@ -19,41 +19,41 @@ namespace core {
  * to ensure it is compatible with ControlledSystem and the Integrator.
  */
 template <size_t STATE_DIM, size_t CONTROL_DIM, typename SCALAR = double>
-class DiscreteController
-{
-public:
-    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+class DiscreteController {
+ public:
+  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-    typedef StateVector<STATE_DIM, SCALAR> state_vector_t;
-    typedef ControlVector<CONTROL_DIM, SCALAR> control_vector_t;
+  typedef StateVector<STATE_DIM, SCALAR> state_vector_t;
+  typedef ControlVector<CONTROL_DIM, SCALAR> control_vector_t;
 
-    //! Default constructor
-    DiscreteController(){};
+  //! Default constructor
+  DiscreteController() {};
 
-    //! Copy constructor
-    DiscreteController(const DiscreteController& other){};
+  //! Copy constructor
+  DiscreteController(const DiscreteController& other) {};
 
-    //! Destructor
-    virtual ~DiscreteController(){};
+  //! Destructor
+  virtual ~DiscreteController() {};
 
-    //! Deep cloning
-    /*!
-     * Has to be implemented by any custom controller.
-     */
-    virtual DiscreteController* clone() const = 0;
+  //! Deep cloning
+  /*!
+   * Has to be implemented by any custom controller.
+   */
+  virtual DiscreteController* clone() const = 0;
 
-    //! Compute control signal
-    /*!
-     * Evaluate the given controller for a given state and time index
-     * returns the computed control action.
-     *
-     * This function has to be implemented by any custom controller
-     *
-     * @param state current state of the system
-     * @param n current time index of the system
-     * @param controlAction the corresponding control action
-     */
-    virtual void computeControl(const state_vector_t& state, const int n, control_vector_t& controlAction) = 0;
+  //! Compute control signal
+  /*!
+   * Evaluate the given controller for a given state and time index
+   * returns the computed control action.
+   *
+   * This function has to be implemented by any custom controller
+   *
+   * @param state current state of the system
+   * @param n current time index of the system
+   * @param controlAction the corresponding control action
+   */
+  virtual void computeControl(const state_vector_t& state, const int n,
+                              control_vector_t& controlAction) = 0;
 };
 
 }  // namespace core

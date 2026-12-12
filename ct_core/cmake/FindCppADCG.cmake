@@ -1,53 +1,49 @@
 
-IF (CPPADCG_INCLUDES AND CPPADCG_LIBRARIES)
-  SET(CPPADCG_FIND_QUIETLY TRUE)
-ENDIF ()
+if(CPPADCG_INCLUDES AND CPPADCG_LIBRARIES)
+  set(CPPADCG_FIND_QUIETLY TRUE)
+endif()
 
+if(DEFINED CPPADCG_HOME)
 
-IF(DEFINED CPPADCG_HOME)
+  find_path(CPPADCG_INCLUDE_DIR NAMES cppadcg/cppadcg.hpp
+    PATHS  "${CPPADCG_HOME}"
+    NO_DEFAULT_PATH)
 
-  FIND_PATH(CPPADCG_INCLUDE_DIR NAMES cppadcg/cppadcg.hpp
-            PATHS  "${CPPADCG_HOME}"
-            NO_DEFAULT_PATH)
+  set(CPPADCG_INCLUDE_DIRS ${CPPADCG_INCLUDE_DIR})
+  set(CPPADCG_LIBRARIES ${CPPADCG_LIBRARY})
 
-  SET(CPPADCG_INCLUDE_DIRS ${CPPADCG_INCLUDE_DIR})
-  SET(CPPADCG_LIBRARIES ${CPPADCG_LIBRARY})
+else()
 
-ELSE()
+  find_package(PkgConfig)
 
-  FIND_PACKAGE(PkgConfig)
-
-  IF( PKG_CONFIG_FOUND )
+  if( PKG_CONFIG_FOUND )
     pkg_check_modules( CPPADCG QUIET cppadcg)
-  ENDIF()
+  endif()
 
+  if( NOT CPPADCG_FOUND )
+    find_path(CPPADCG_INCLUDE_DIR NAMES cppadcg/cppadcg.hpp
+      HINTS  "$ENV{CPPADCG_HOME}"
+      "/usr/include" )
 
-  IF( NOT CPPADCG_FOUND )
-    FIND_PATH(CPPADCG_INCLUDE_DIR NAMES cppadcg/cppadcg.hpp
-              HINTS  "$ENV{CPPADCG_HOME}"
-                     "/usr/include" )
+    if( CPPADCG_INCLUDE_DIR )
+      set(CPPADCG_INCLUDE_DIRS ${CPPADCG_INCLUDE_DIR} ${CLANG_INCLUDE_DIRS})
+    endif()
 
-    IF( CPPADCG_INCLUDE_DIR )
-      SET(CPPADCG_INCLUDE_DIRS ${CPPADCG_INCLUDE_DIR} ${CLANG_INCLUDE_DIRS})
-    ENDIF()
+    if( CPPADCG_LIBRARY )
+      set(CPPADCG_LIBRARIES ${CPPADCG_LIBRARY})
+    endif()
 
-    IF( CPPADCG_LIBRARY )
-        SET(CPPADCG_LIBRARIES ${CPPADCG_LIBRARY})
-    ENDIF()
-
-    INCLUDE(FindPackageHandleStandardArgs)
+    include(FindPackageHandleStandardArgs)
     # handle the QUIETLY and REQUIRED arguments and set CPPADCG_FOUND to TRUE
     # if all listed variables are TRUE
     find_package_handle_standard_args(CppADCG  DEFAULT_MSG
-                                      CPPADCG_INCLUDE_DIRS)
+      CPPADCG_INCLUDE_DIRS)
 
-    MARK_AS_ADVANCED(CPPADCG_INCLUDE_DIRS CPPADCG_LIBRARIES)
+    mark_as_advanced(CPPADCG_INCLUDE_DIRS CPPADCG_LIBRARIES)
 
-  ENDIF()
-ENDIF()
+  endif()
+endif()
 
-
-IF( CPPADCG_FOUND AND NOT CPPADCG_FIND_QUIETLY )
-  MESSAGE(STATUS "package CppADCG found")
-ENDIF()
-
+if( CPPADCG_FOUND AND NOT CPPADCG_FIND_QUIETLY )
+  message(STATUS "package CppADCG found")
+endif()

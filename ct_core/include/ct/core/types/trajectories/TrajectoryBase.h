@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 #ifndef CT_TRAJECTORYBASE_H_
@@ -19,18 +20,17 @@ namespace core {
  * \tparam T data type
  */
 template <class T, typename SCALAR>
-class TrajectoryBase
-{
-public:
-    EIGEN_MAKE_ALIGNED_OPERATOR_NEW
+class TrajectoryBase {
+ public:
+  EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
-    //! default constructor
-    TrajectoryBase() {}
-    //! destructor
-    virtual ~TrajectoryBase(){};
+  //! default constructor
+  TrajectoryBase() {}
+  //! destructor
+  virtual ~TrajectoryBase() {};
 
-    //! evaluate the trajectory at a certain time
-    virtual T eval(const SCALAR& time) = 0;
+  //! evaluate the trajectory at a certain time
+  virtual T eval(const SCALAR& time) = 0;
 };
 
 } /* namespace core */

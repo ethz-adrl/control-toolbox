@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -19,42 +20,40 @@ namespace tpl {
  * \todo This is just a duplicate of a scalar array. Remove.
  */
 template <typename SCALAR>
-class TimeArray : public ScalarArray<SCALAR>
-{
-public:
-    //! default constructor
-    TimeArray() {}
-    //! evenly spaced constructor
-    /*!
-	 * \param dt	the time spacing
-	 * \param N		the number of points, minimum 2
-	 * \param t0	the starting time, defaults to zero
-	 */
-    TimeArray(const SCALAR& dt, const size_t& N, const SCALAR& t0 = 0.0)
-        : ScalarArray<SCALAR>(linspace<ScalarArray<SCALAR>>(t0, t0 + (N - 1) * dt, N))
-    {
-    }
+class TimeArray : public ScalarArray<SCALAR> {
+ public:
+  //! default constructor
+  TimeArray() {}
+  //! evenly spaced constructor
+  /*!
+   * \param dt	the time spacing
+   * \param N		the number of points, minimum 2
+   * \param t0	the starting time, defaults to zero
+   */
+  TimeArray(const SCALAR& dt, const size_t& N, const SCALAR& t0 = 0.0)
+      : ScalarArray<SCALAR>(
+            linspace<ScalarArray<SCALAR>>(t0, t0 + (N - 1) * dt, N)) {}
 
-    //! resize constructor
-    /*!
-	 * initializes an array with a certain length and fills it with a default value
-	 * @param n length of array
-	 * @param value default value
-	 */
-    TimeArray(size_t n, const SCALAR& value = SCALAR()) : ScalarArray<SCALAR>(n, value){};
+  //! resize constructor
+  /*!
+   * initializes an array with a certain length and fills it with a default
+   * value
+   * @param n length of array
+   * @param value default value
+   */
+  TimeArray(size_t n, const SCALAR& value = SCALAR())
+      : ScalarArray<SCALAR>(n, value) {};
 
-    //! copy constructor
-    TimeArray(const TimeArray& other) : ScalarArray<SCALAR>(other){};
+  //! copy constructor
+  TimeArray(const TimeArray& other) : ScalarArray<SCALAR>(other) {};
 
-    //! std::vector constructor
-    TimeArray(const std::vector<SCALAR>& arg) : ScalarArray<SCALAR>()
-    {
-        for (size_t i = 0; i < arg.size(); i++)
-            this->push_back(arg[i]);
-    }
+  //! std::vector constructor
+  TimeArray(const std::vector<SCALAR>& arg) : ScalarArray<SCALAR>() {
+    for (size_t i = 0; i < arg.size(); i++) this->push_back(arg[i]);
+  }
 };
-}
+}  // namespace tpl
 
 typedef tpl::TimeArray<double> TimeArray;
-}
-}
+}  // namespace core
+}  // namespace ct

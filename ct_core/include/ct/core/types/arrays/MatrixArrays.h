@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -23,10 +24,12 @@ template <size_t CONTROL_DIM, typename SCALAR = double>
 using ControlMatrixArray = DiscreteArray<ControlMatrix<CONTROL_DIM, SCALAR>>;
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, typename SCALAR = double>
-using FeedbackArray = DiscreteArray<FeedbackMatrix<STATE_DIM, CONTROL_DIM, SCALAR>>;
+using FeedbackArray =
+    DiscreteArray<FeedbackMatrix<STATE_DIM, CONTROL_DIM, SCALAR>>;
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, typename SCALAR = double>
-using StateControlMatrixArray = DiscreteArray<StateControlMatrix<STATE_DIM, CONTROL_DIM, SCALAR>>;
+using StateControlMatrixArray =
+    DiscreteArray<StateControlMatrix<STATE_DIM, CONTROL_DIM, SCALAR>>;
 
 template <size_t STATE_DIM, typename SCALAR = double>
 using StateMatrixArray = DiscreteArray<StateMatrix<STATE_DIM, SCALAR>>;

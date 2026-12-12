@@ -40,25 +40,24 @@ configure_file(${CMAKE_CURRENT_SOURCE_DIR}/exampleDir.h.in ${CMAKE_CURRENT_SOURC
 # endif()
 
 if(HPIPM)
-    add_executable(ex_NLOC_boxConstrained NLOC_boxConstrained.cpp)
-    target_link_libraries(ex_NLOC_boxConstrained ct_optcon)
-    list(APPEND optcon_ex_TARGETS ex_NLOC_boxConstrained)
-    
-    if(CPPADCG)
-      add_executable(ex_NLOC_generalConstrained NLOC_generalConstrained.cpp)
-      target_link_libraries(ex_NLOC_generalConstrained ct_optcon)
-      list(APPEND optcon_ex_TARGETS ex_NLOC_generalConstrained)
-    
-      # add_executable(switched_continuous_optcon_example switched_systems_optcon/switched_continuous_optcon.cpp)
-      # target_link_libraries(switched_continuous_optcon_example ct_optcon)
-      # list(APPEND optcon_ex_TARGETS switched_continuous_optcon_example)
-    endif()
-endif(HPIPM)
+  add_executable(ex_NLOC_boxConstrained NLOC_boxConstrained.cpp)
+  target_link_libraries(ex_NLOC_boxConstrained ct_optcon)
+  list(APPEND optcon_ex_TARGETS ex_NLOC_boxConstrained)
 
+  if(CPPADCG)
+    add_executable(ex_NLOC_generalConstrained NLOC_generalConstrained.cpp)
+    target_link_libraries(ex_NLOC_generalConstrained ct_optcon)
+    list(APPEND optcon_ex_TARGETS ex_NLOC_generalConstrained)
+
+    # add_executable(switched_continuous_optcon_example switched_systems_optcon/switched_continuous_optcon.cpp)
+    # target_link_libraries(switched_continuous_optcon_example ct_optcon)
+    # list(APPEND optcon_ex_TARGETS switched_continuous_optcon_example)
+  endif()
+endif()
 
 ## install examples
 include(GNUInstallDirs)
 install(
-    TARGETS ${optcon_ex_TARGETS}
-    RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/ct_optcon
-    )
+  TARGETS ${optcon_ex_TARGETS}
+  RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/ct_optcon
+)

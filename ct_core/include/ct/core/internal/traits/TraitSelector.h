@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -13,22 +14,18 @@ namespace core {
 namespace tpl {
 
 template <typename SCALAR>
-struct TraitSelector
-{
+struct TraitSelector {};
+
+template <>
+struct TraitSelector<double> {
+  typedef internal::DoubleTrait Trait;
 };
 
 template <>
-struct TraitSelector<double>
-{
-    typedef internal::DoubleTrait Trait;
+struct TraitSelector<float> {
+  typedef internal::FloatTrait Trait;
 };
 
-template <>
-struct TraitSelector<float>
-{
-    typedef internal::FloatTrait Trait;
-};
-
-}  //namespace tpl
+}  // namespace tpl
 }  // namespace core
 }  // namespace ct

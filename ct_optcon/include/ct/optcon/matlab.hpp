@@ -1,5 +1,6 @@
 /**********************************************************************************************************************
-This file is part of the Control Toolbox (https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
+This file is part of the Control Toolbox
+(https://github.com/ethz-adrl/control-toolbox), copyright by ETH Zurich.
 Licensed under the BSD-2 license (see LICENSE file in main directory)
 **********************************************************************************************************************/
 
@@ -11,13 +12,13 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 
 #ifdef MATLAB
 #include <matlabCppInterface/MatFile.hpp>
-#else   //MATLAB
+#else   // MATLAB
 namespace matlab {
-//! a dummy class which is created for compatibility reasons if the MATLAB flag is not set.
-class MatFile
-{
-public:
-    MatFile() {}
+//! a dummy class which is created for compatibility reasons if the MATLAB flag
+//! is not set.
+class MatFile {
+ public:
+  MatFile() {}
 };
 }  // namespace matlab
-#endif  //MATLAB
+#endif  // MATLAB
