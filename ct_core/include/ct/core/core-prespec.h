@@ -37,11 +37,7 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 #include "Internal"
 #include "Math"
 
-#include "templateDir.h"
-
-#ifdef PLOTTING_ENABLED
-#include "plot/plot.h"
-#endif
+#include <ct/core/templateDir.h>
 
 /*!
  * \warning{do not include implementation files in core-prespec.h}

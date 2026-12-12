@@ -14,7 +14,6 @@ using namespace ct::core;
 using std::shared_ptr;
 
 const size_t stateSize = 2;
-bool plotResult = false;
 
 std::vector<std::string> integratorNames = {
     "euler", "rk4", "rk78", "rk5 variable", "ode45", "modified midpoint"};
@@ -27,45 +26,6 @@ double uniformRandomNumber(double min, double max) {
   std::uniform_real_distribution<> distr(min, max);  // define the range
 
   return distr(eng);
-}
-
-void plotResults(std::vector<StateVectorArray<stateSize>>& stateTrajectories,
-                 std::vector<TimeArray>& timeTrajectories) {
-#ifdef PLOTTING_ENABLED
-
-  plot::ion();
-  plot::figure();
-
-  std::cout << "plotting " << stateTrajectories.size() << " trajectories"
-            << std::endl;
-  for (size_t i = 0; i < stateTrajectories.size(); i++) {
-    if (timeTrajectories[i].size() != stateTrajectories[i].size())
-      throw std::runtime_error("Cannot plot data, x and y not equal length");
-
-    std::vector<double> position;
-    for (size_t j = 0; j < stateTrajectories[i].size(); j++) {
-      position.push_back(stateTrajectories[i][j](0) +
-                         (stateTrajectories.size() - i - 1));
-    }
-
-    int type = ((int)i) / 4;
-    int call = i % 4;
-    std::string name = integratorNames[type] + " - " + integratorCalls[call];
-
-    plot::subplot(5, std::round(stateTrajectories.size() / 5.0) + 1, i + 1);
-    plot::plot(timeTrajectories[i].toImplementation(), position);
-    plot::title(name);
-    //        std::cout << "time: "<< std::endl;
-    //        for (auto k: timeTrajectories[i])
-    //          std::cout << k << ' ';
-    //
-    //        std::cout << "pos: "<< std::endl;
-    //        for (auto k: position)
-    //		  std::cout << k << ' ';
-  }
-
-  plot::show(false);
-#endif
 }
 
 TEST(IntegrationTest, derivativeTest) {
@@ -232,12 +192,7 @@ TEST(IntegrationTest, derivativeTest) {
                       stateTrajectories[j - 1].back()(0), 5e-2);
         }
       }
-
-      if (plotResult) plotResults(stateTrajectories, timeTrajectories);
     }
-#ifdef PLOTTING_ENABLED
-    if (plotResult) plot::show(true);
-#endif
   } catch (...) {
     std::cout << "Caught exception." << std::endl;
     FAIL();

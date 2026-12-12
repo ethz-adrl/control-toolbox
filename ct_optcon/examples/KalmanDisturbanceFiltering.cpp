@@ -277,71 +277,6 @@ int main(int argc, char** argv) {
     cov_est[i] = ekf.getCovarianceMatrix();
   }
 
-// plot if plotting library built.
-#ifdef PLOTTING_ENABLED
-  // some temporary containers for plotting
-  std::vector<double> time_plot;
-  std::vector<double> pos_est_plot, vel_est_plot, dist_est_plot;
-  std::vector<double> pos_plot, vel_plot, dist_plot;
-  std::vector<double> pos_meas_plot, vel_meas_plot;
-  std::vector<double> pos_var_plot_upper, pos_var_plot_lower,
-      vel_var_plot_upper, vel_var_plot_lower, dist_var_plot_upper,
-      dist_var_plot_lower;
-
-  for (size_t i = 0; i < times.size(); i++) {
-    time_plot.push_back(times[i]);
-
-    pos_plot.push_back(states[i](0));
-    pos_meas_plot.push_back(output_meas[i](0));
-    pos_est_plot.push_back(states_est[i](0));
-    pos_var_plot_upper.push_back(pos_est_plot[i] + cov_est[i](0, 0));
-    pos_var_plot_lower.push_back(pos_est_plot[i] - cov_est[i](0, 0));
-
-    vel_plot.push_back(states[i](1));
-    vel_meas_plot.push_back(output_meas[i](1));
-    vel_est_plot.push_back(states_est[i](1));
-    vel_var_plot_upper.push_back(vel_est_plot[i] + cov_est[i](1, 1));
-    vel_var_plot_lower.push_back(vel_est_plot[i] - cov_est[i](1, 1));
-
-    dist_plot.push_back(disturbance[i](0));
-    dist_est_plot.push_back(states_est[i](2));
-    dist_var_plot_upper.push_back(dist_est_plot[i] + cov_est[i](2, 2));
-    dist_var_plot_lower.push_back(dist_est_plot[i] - cov_est[i](2, 2));
-  }
-
-  // plot position
-  ct::core::plot::subplot(3, 1, 1);
-  ct::core::plot::labelPlot("pos est", time_plot, pos_est_plot, "b");
-  ct::core::plot::labelPlot("pvar_u", time_plot, pos_var_plot_upper, "b:");
-  ct::core::plot::labelPlot("pvar_l", time_plot, pos_var_plot_lower, "b:");
-  ct::core::plot::labelPlot("ground truth", time_plot, pos_plot, "r");
-  ct::core::plot::labelPlot("pos meas", time_plot, pos_meas_plot, "kx--");
-  ct::core::plot::legend();
-  ct::core::plot::ylabel("pos [m]");
-
-  // plot velocity
-  ct::core::plot::subplot(3, 1, 2);
-  ct::core::plot::labelPlot("vel est", time_plot, vel_est_plot, "b");
-  ct::core::plot::labelPlot("vvar_u", time_plot, vel_var_plot_upper, "b:");
-  ct::core::plot::labelPlot("vvar_l", time_plot, vel_var_plot_lower, "b:");
-  ct::core::plot::labelPlot("ground truth", time_plot, vel_plot, "r");
-  ct::core::plot::labelPlot("vel meas", time_plot, vel_meas_plot, "kx--");
-  ct::core::plot::ylabel("vel [m/sec]");
-  ct::core::plot::xlabel("time [sec]");
-  ct::core::plot::legend();
-
-  // plot disturbance
-  ct::core::plot::subplot(3, 1, 3);
-  ct::core::plot::labelPlot("dist est", time_plot, dist_est_plot, "b");
-  ct::core::plot::labelPlot("dvar_u", time_plot, dist_var_plot_upper, "b:");
-  ct::core::plot::labelPlot("dvar_l", time_plot, dist_var_plot_lower, "b:");
-  ct::core::plot::labelPlot("ground truth", time_plot, dist_plot, "r");
-  ct::core::plot::legend();
-  ct::core::plot::ylabel("disturbance");
-
-  ct::core::plot::show();
-
-#else  // print results to command line
   for (size_t i = 0; i < times.size(); i++) {
     std::cout << std::fixed << std::setprecision(6) << "pos:\t" << states[i][0]
               << "\t pos est:\t" << states_est[i][0] << "\t dist:\t"
@@ -350,7 +285,6 @@ int main(int argc, char** argv) {
               << states_est[i][1] << std::endl
               << std::endl;
   }
-#endif
 
   return 0;
 }

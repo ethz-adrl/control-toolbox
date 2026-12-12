@@ -160,47 +160,13 @@ int main(int argc, char** argv) {
     states_est[i] = x_est;
   }
 
-// plot if plotting library built.
-#ifdef PLOTTING_ENABLED
-
-  std::vector<double> time_plot, pos_est_plot, vel_est_plot, pos_plot, vel_plot,
-      pos_meas_plot, vel_meas_plot;
-  for (size_t i = 0; i < times.size(); i++) {
-    time_plot.push_back(times[i]);
-    pos_est_plot.push_back(states_est[i](0));
-    vel_est_plot.push_back(states_est[i](1));
-    pos_plot.push_back(states[i](0));
-    vel_plot.push_back(states[i](1));
-    pos_meas_plot.push_back(states_meas[i](0));
-    vel_meas_plot.push_back(states_meas[i](1));
-  }
-
-  // plot position
-  ct::core::plot::subplot(2, 1, 1);
-  ct::core::plot::labelPlot("pos est", time_plot, pos_est_plot);
-  ct::core::plot::labelPlot("ground truth", time_plot, pos_plot, "r--");
-  ct::core::plot::labelPlot("pos meas", time_plot, pos_meas_plot, "k--");
-  ct::core::plot::legend();
-  ct::core::plot::ylabel("pos [m]");
-
-  // plot velocity
-  ct::core::plot::subplot(2, 1, 2);
-  ct::core::plot::labelPlot("vel est", time_plot, vel_est_plot);
-  ct::core::plot::labelPlot("ground truth", time_plot, vel_plot, "r--");
-  ct::core::plot::labelPlot("vel meas", time_plot, vel_meas_plot, "k--");
-  ct::core::plot::ylabel("vel [m/sec]");
-  ct::core::plot::xlabel("time [sec]");
-  ct::core::plot::legend();
-
-  ct::core::plot::show();
-#else  // print results to command line
-  for (size_t i = 0; i < states_est.size(); ++i)
+  for (size_t i = 0; i < states_est.size(); ++i) {
     std::cout << "State\t\tState_est\n"
               << std::fixed << std::setprecision(6) << states[i][0] << "\t"
               << states_est[i][0] << std::endl
               << states[i][1] << "\t" << states_est[i][1] << std::endl
               << std::endl;
-#endif
+  }
 
   return 0;
 }

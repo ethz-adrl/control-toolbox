@@ -1,0 +1,16 @@
+@PACKAGE_INIT@
+
+cmake_policy(PUSH)
+if(POLICY CMP0167)
+  cmake_policy(SET CMP0167 NEW)
+endif()
+
+include(CMakeFindDependencyMacro)
+find_dependency(Threads)
+find_dependency(Eigen3)
+find_dependency(Boost)
+
+cmake_policy(POP)
+
+include("${CMAKE_CURRENT_LIST_DIR}/ct_coreTargets.cmake")
+check_required_components(ct_core)

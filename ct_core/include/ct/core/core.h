@@ -42,11 +42,7 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 #include "Simulation"
 #include "Switching"
 
-#include "templateDir.h"
-
-#ifdef PLOTTING_ENABLED
-#include "plot/plot.h"
-#endif
+#include <ct/core/templateDir.h>
 
 // Implementations
 #include "Common-impl"
