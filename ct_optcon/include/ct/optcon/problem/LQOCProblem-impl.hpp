@@ -164,6 +164,8 @@ void LQOCProblem<STATE_DIM, CONTROL_DIM, SCALAR>::setInputBoxConstraints(const i
     const VectorXi& sp,
     const ct::core::ControlVectorArray<CONTROL_DIM, SCALAR>& u_nom_abs)
 {
+    if (static_cast<int>(u_nom_abs.size()) < K_)
+        throw std::runtime_error("LQOCProblem setInputBoxConstraints: u_nom_abs size < K_");
     for (int i = 0; i < K_; i++)
         setInputBoxConstraint(i, nConstr, u_lb, u_ub, sp, u_nom_abs[i]);
 }
@@ -208,6 +210,8 @@ void LQOCProblem<STATE_DIM, CONTROL_DIM, SCALAR>::setIntermediateStateBoxConstra
     const VectorXi& sp,
     const ct::core::StateVectorArray<STATE_DIM, SCALAR>& x_nom_abs)
 {
+    if (static_cast<int>(x_nom_abs.size()) < K_)
+        throw std::runtime_error("LQOCProblem setIntermediateStateBoxConstraints: x_nom_abs size < K_");
     for (int i = 0; i < K_; i++)
         setIntermediateStateBoxConstraint(i, nConstr, x_lb, x_ub, sp, x_nom_abs[i]);
 }

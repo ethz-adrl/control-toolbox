@@ -1,16 +1,18 @@
-cmake_minimum_required (VERSION 3.5)
+cmake_minimum_required(VERSION 3.20...3.31)
 
-include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/compilerSettings.cmake)
-include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/explicitTemplateHelpers.cmake)
-include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/clang-cxx-dev-tools.cmake)
+if(NOT COMMAND ct_configure_explicit_templates)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/compilerSettings.cmake)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/explicitTemplateHelpers.cmake)
+    include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/clang-cxx-dev-tools.cmake)
+endif()
 
 
 project(ct_core VERSION 3.0.2 LANGUAGES CXX)
 
 
-set(CMAKE_MODULE_PATH ${PROJECT_SOURCE_DIR}/cmake)
-set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -pthread -std=c++14 -Wall -Wfatal-errors")
-set(CMAKE_EXE_LINKER_FLAGS  "${CMAKE_EXE_LINKER_FLAGS} -pthread -std=c++14 -Wall -Wfatal-errors")
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+set(CMAKE_CXX_FLAGS  "${CMAKE_CXX_FLAGS} -pthread -Wall")
+set(CMAKE_EXE_LINKER_FLAGS  "${CMAKE_EXE_LINKER_FLAGS} -pthread -Wall")
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 
 
@@ -18,7 +20,7 @@ set(ct_core_LIBS "")
 
 ## find and include required dependencies
 find_package(Eigen3 REQUIRED)
-find_package(Boost COMPONENTS REQUIRED)
+find_package(Boost REQUIRED)
 
 ## find and include optional dependencies
 find_package(LLVM QUIET)
@@ -76,7 +78,7 @@ if(${CMAKE_VERSION} VERSION_LESS "3.12.0")
     endif()
 else()
     find_package(Python COMPONENTS Development NumPy QUIET)
-    if (Python_FOUND AND ${Python_VERSION_MAJOR} EQUAL 3)
+    if(Python_FOUND AND Python_VERSION_MAJOR EQUAL 3)
         message(STATUS "Found python " ${Python_VERSION})
         list(APPEND ct_core_COMPILE_DEFINITIONS PLOTTING_ENABLED)
         set(PLOTTING_ENABLED ON)
@@ -104,7 +106,7 @@ if(${CMAKE_VERSION} VERSION_LESS "3.12.0")
         list(APPEND ct_core_target_include_dirs ${PYTHON_INCLUDE_DIRS})
     endif()
 else()
-    if(Python_FOUND AND ${Python_VERSION_MAJOR} EQUAL 3)
+    if(Python_FOUND AND Python_VERSION_MAJOR EQUAL 3)
         list(APPEND ct_core_target_include_dirs ${Python_INCLUDE_DIRS})
         list(APPEND ct_core_target_include_dirs ${Python_NumPy_INCLUDE_DIRS})
     endif()
@@ -207,7 +209,7 @@ install (EXPORT ct_core_export DESTINATION share/ct_core/cmake)
 if(NOT TARGET uninstall)
     configure_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/cmake_uninstall.cmake.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/../ct/cmake/cmake_uninstall.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake"
         IMMEDIATE @ONLY)
 
     add_custom_target(uninstall

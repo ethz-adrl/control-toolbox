@@ -2,7 +2,7 @@
 #macro for conveniently adding tests and linking against correct libs
 macro(package_add_test TESTNAME)
     add_executable(${TESTNAME} ${ARGN})
-    target_link_libraries(${TESTNAME} gtest gtest_main ct_core)
+    target_link_libraries(${TESTNAME} GTest::gtest GTest::gtest_main ct_core)
     add_test(NAME ${TESTNAME} COMMAND ${TESTNAME})
     set_target_properties(${TESTNAME} PROPERTIES FOLDER test)
     list(APPEND UNIT_TEST_TARGETS ${TESTNAME})
@@ -12,6 +12,7 @@ if(BUILD_TESTS)
 
     package_add_test(NoiseTest NoiseTest.cpp)
     package_add_test(SecondOrderSystemTest SecondOrderSystemTest.cpp)
+    package_add_test(ControlTest control/ControlTest.cpp)
     package_add_test(IntegrationTest integration/IntegrationTest.cpp)
     package_add_test(IntegratorComparison integration/IntegratorComparison.cpp)
     package_add_test(SymplecticIntegrationTest integration/SymplecticIntegrationTest.cpp)
@@ -40,10 +41,10 @@ if(BUILD_TESTS)
     
     
     # Run all unit tests post-build
-    add_custom_target(run_tests DEPENDS ${UNIT_TEST_TARGETS})
-    add_custom_command(TARGET run_tests
+    add_custom_target(run_ct_core_tests DEPENDS ${UNIT_TEST_TARGETS})
+    add_custom_command(TARGET run_ct_core_tests
         COMMENT "Running tests"
-        POST_BUILD COMMAND ${PROJECT_SOURCE_DIR}/../ct/run_tests.py ${CMAKE_CURRENT_BINARY_DIR} ${UNIT_TEST_TARGETS}
+        POST_BUILD COMMAND ${PROJECT_SOURCE_DIR}/../ct/run_ct_core_tests.py ${CMAKE_CURRENT_BINARY_DIR} ${UNIT_TEST_TARGETS}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         )
     

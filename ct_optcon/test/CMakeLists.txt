@@ -2,7 +2,7 @@
 #macro for conveniently adding tests and linking against correct libs
 macro(package_add_test TESTNAME)
     add_executable(${TESTNAME} ${ARGN})
-    target_link_libraries(${TESTNAME} gtest gtest_main ct_optcon)
+    target_link_libraries(${TESTNAME} GTest::gtest GTest::gtest_main ct_optcon)
     add_test(NAME ${TESTNAME} COMMAND ${TESTNAME})
     set_target_properties(${TESTNAME} PROPERTIES FOLDER test)
     list(APPEND UNIT_TEST_TARGETS ${TESTNAME})
@@ -35,6 +35,7 @@ if(BUILD_TESTS)
     
     ## tests
     package_add_test(LqrTest lqr/LqrTest.cpp)
+    package_add_test(FilterTest filter/FilterTest.cpp)
     package_add_test(iLQRTest nloc/nonlinear/iLQRTest.cpp)
     package_add_test(LinearSystemTest nloc/LinearSystemTest.cpp)
     package_add_test(NonlinearSystemTest nloc/nonlinear/NonlinearSystemTest.cpp)
@@ -84,10 +85,10 @@ if(BUILD_TESTS)
     
     
     # Run all unit tests post-build.
-    add_custom_target(run_tests DEPENDS ${UNIT_TEST_TARGETS})
-    add_custom_command(TARGET run_tests 
+    add_custom_target(run_ct_optcon_tests DEPENDS ${UNIT_TEST_TARGETS})
+    add_custom_command(TARGET run_ct_optcon_tests 
         COMMENT "Running tests"
-        POST_BUILD COMMAND ${PROJECT_SOURCE_DIR}/../ct/run_tests.py ${CMAKE_CURRENT_BINARY_DIR} ${UNIT_TEST_TARGETS}
+        POST_BUILD COMMAND ${CMAKE_SOURCE_DIR}/ct/run_ct_optcon_tests.py ${CMAKE_CURRENT_BINARY_DIR} ${UNIT_TEST_TARGETS}
         WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
         )
     

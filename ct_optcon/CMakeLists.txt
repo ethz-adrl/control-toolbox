@@ -1,6 +1,6 @@
-cmake_minimum_required (VERSION 3.5)
+cmake_minimum_required(VERSION 3.20...3.31)
 
-if(NOT TARGET clang-format)
+if(NOT COMMAND ct_configure_explicit_templates)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/compilerSettings.cmake)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/explicitTemplateHelpers.cmake)
 	include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/clang-cxx-dev-tools.cmake)
@@ -11,9 +11,9 @@ include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/ct-cmake-helpers.cmake)
 project(ct_optcon VERSION 3.0.2 LANGUAGES CXX)
 
 
-set(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_SOURCE_DIR}/cmake")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread -fopenmp -std=c++14 -Wno-unknown-pragmas -Wall -Wfatal-errors")
-set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pthread -std=c++14 -Wfatal-errors")
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -pthread -fopenmp -Wno-unknown-pragmas -Wall")
+set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -pthread")
 set(CMAKE_EXPORT_COMPILE_COMMANDS TRUE)
 
 
@@ -117,6 +117,7 @@ set(ct_optcon_TARGET_INCLUDE_DIRS
     ${matlab_cpp_interface_INCLUDE_DIRS}
     ${blasfeo_INCLUDE_DIRS}
     ${hpipm_INCLUDE_DIRS}
+    ${IPOPT_INCLUDE_DIRS}
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
@@ -176,7 +177,7 @@ endif()
 ###########
 
 if(BUILD_TESTS)
-    #find_package(GTest QUIET)
+    find_package(GTest REQUIRED)
     enable_testing()
     add_subdirectory(test)
 endif()
@@ -211,7 +212,7 @@ install (EXPORT ct_optcon_export DESTINATION share/ct_optcon/cmake)
 if(NOT TARGET uninstall)
     configure_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/cmake_uninstall.cmake.in"
-        "${CMAKE_CURRENT_BINARY_DIR}/../ct/cmake/cmake_uninstall.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/cmake_uninstall.cmake"
         IMMEDIATE @ONLY)
 
     add_custom_target(uninstall

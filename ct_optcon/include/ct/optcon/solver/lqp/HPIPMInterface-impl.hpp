@@ -62,11 +62,18 @@ template <int STATE_DIM, int CONTROL_DIM>
 HPIPMInterface<STATE_DIM, CONTROL_DIM>::HPIPMInterface()
     : N_(-1),
       settings_(NLOptConSettings()),
+      dim_size_(0),
       dim_mem_(nullptr),
+      dim_{},
       qp_mem_(nullptr),
+      qp_{},
       qp_sol_mem_(nullptr),
+      qp_sol_{},
       ipm_arg_mem_(nullptr),
-      ipm_mem_(nullptr)
+      arg_{},
+      ipm_mem_(nullptr),
+      workspace_{},
+      hpipm_status_(0)
 {
     hb0_.setZero();
     hr0_.setZero();
@@ -97,14 +104,14 @@ void HPIPMInterface<STATE_DIM, CONTROL_DIM>::initializeAndAllocate()
 
     // allocate ocp dimensions
     dim_size_ = d_ocp_qp_dim_memsize(N_);
-    dim_mem_ = malloc(dim_size_);
+    dim_mem_ = calloc(1, dim_size_);
     d_ocp_qp_dim_create(N_, &dim_, dim_mem_);
     d_ocp_qp_dim_set_all(
         nx_.data(), nu_.data(), nbx_.data(), nbu_.data(), ng_.data(), nsbx_.data(), nsbu_.data(), nsg_.data(), &dim_);
 
     // allocate ocp qp
     int qp_size = ::d_ocp_qp_memsize(&dim_);
-    qp_mem_ = malloc(qp_size);
+    qp_mem_ = calloc(1, qp_size);
     ::d_ocp_qp_create(&dim_, &qp_, qp_mem_);
     ::d_ocp_qp_set_all(hA_.data(), hB_.data(), hb_.data(), hQ_.data(), hS_.data(), hR_.data(), hq_.data(), hr_.data(),
         hidxbx_.data(), hlbx_.data(), hubx_.data(), hidxbu_.data(), hlbu_.data(), hubu_.data(),  // box constraints
@@ -131,12 +138,12 @@ void HPIPMInterface<STATE_DIM, CONTROL_DIM>::initializeAndAllocate()
 
     // allocation for solution
     int qp_sol_size = ::d_ocp_qp_sol_memsize(&dim_);
-    qp_sol_mem_ = malloc(qp_sol_size);
+    qp_sol_mem_ = calloc(1, qp_sol_size);
     ::d_ocp_qp_sol_create(&dim_, &qp_sol_, qp_sol_mem_);
 
     // ipm arg
     int ipm_arg_size = ::d_ocp_qp_ipm_arg_memsize(&dim_);
-    ipm_arg_mem_ = malloc(ipm_arg_size);
+    ipm_arg_mem_ = calloc(1, ipm_arg_size);
     ::d_ocp_qp_ipm_arg_create(&dim_, &arg_, ipm_arg_mem_);
 
     ::d_ocp_qp_ipm_arg_set_default(mode_, &arg_);
@@ -144,7 +151,7 @@ void HPIPMInterface<STATE_DIM, CONTROL_DIM>::initializeAndAllocate()
 
     // create workspace
     int ipm_size = ::d_ocp_qp_ipm_ws_memsize(&dim_, &arg_);
-    ipm_mem_ = malloc(ipm_size);
+    ipm_mem_ = calloc(1, ipm_size);
     ::d_ocp_qp_ipm_ws_create(&dim_, &arg_, &workspace_, ipm_mem_);
 
 
@@ -177,7 +184,8 @@ template <int STATE_DIM, int CONTROL_DIM>
 void HPIPMInterface<STATE_DIM, CONTROL_DIM>::configure(const NLOptConSettings& settings)
 {
     settings_ = settings;
-    ::d_ocp_qp_ipm_arg_set_iter_max(&settings_.lqoc_solver_settings.num_lqoc_iterations, &arg_);
+    if (ipm_arg_mem_ != nullptr)
+        ::d_ocp_qp_ipm_arg_set_iter_max(&settings_.lqoc_solver_settings.num_lqoc_iterations, &arg_);
 }
 
 

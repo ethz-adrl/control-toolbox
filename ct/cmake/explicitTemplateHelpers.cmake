@@ -65,7 +65,7 @@ function(ct_configure_explicit_templates ConfigFile ConfigDir LibPrefix)
       if(STATE_DIM_PRESPEC AND CONTROL_DIM_PRESPEC AND SCALAR_PRESPEC)
           #message(WARNING "Will configure now")
           ct_configureFiles(${ConfigDir} ${STATE_DIM_PRESPEC}, ${CONTROL_DIM_PRESPEC}, ${SCALAR_PRESPEC} ${POS_DIM_PRESPEC} ${VEL_DIM_PRESPEC})
-      elseif()
+      else()
           #message(WARNING "Nothing to configure")
       endif()
       

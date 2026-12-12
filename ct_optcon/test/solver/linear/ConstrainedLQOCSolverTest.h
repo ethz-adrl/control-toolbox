@@ -114,8 +114,8 @@ void boxConstraintsTest(ct::core::ControlVector<control_dim> u0,
         new CostFunctionQuadraticSimple<state_dim, control_dim>(Q, R, xf, u0, xf, Q));
 
     // solution variables needed later
-    ct::core::StateVectorArray<state_dim> x_nom(N, x0);
-    ct::core::ControlVectorArray<control_dim> u_nom(N - 1, u0);
+    ct::core::StateVectorArray<state_dim> x_nom(N + 1, x0);
+    ct::core::ControlVectorArray<control_dim> u_nom(N, u0);
 
     ct::core::StateVectorArray<state_dim> xSol_hpipm;
     ct::core::ControlVectorArray<control_dim> uSol_hpipm;
@@ -633,8 +633,8 @@ TEST(ConstrainedLQOCSolverTest, BoxConstraintUsingConstraintToolbox)
     ct::core::ControlVectorArray<control_dim> uSol_hpipm;
     ct::core::FeedbackArray<state_dim, control_dim> KSol_hpipm;
 
-    ct::core::StateVectorArray<state_dim> x_nom(N, x0);
-    ct::core::ControlVectorArray<control_dim> u_nom(N - 1, u0);
+    ct::core::StateVectorArray<state_dim> x_nom(N + 1, x0);
+    ct::core::ControlVectorArray<control_dim> u_nom(N, u0);
 
     if (verbose)
     {
