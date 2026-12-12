@@ -23,6 +23,10 @@ endif()
 
 option(BUILD_TESTS "Build Control Toolbox unit tests" ${CT_LIB_IS_TOP_LEVEL})
 option(CT_ENABLE_HPIPM "Enable HPIPM/BLASFEO QP solver when found" ON)
+option(CT_ENABLE_MUJOCO "Enable optional MuJoCo bridge when found" ON)
+option(CT_BUILD_CLI "Build ct-solve JSON CLI tool" ON)
+option(CT_BUILD_EXAMPLES "Build ct::ct minimal examples" ${BUILD_EXAMPLES})
+option(CT_BUILD_PYTHON "Build nanobind Python module _ct" OFF)
 
 find_package(Eigen3 REQUIRED)
 
@@ -40,6 +44,34 @@ if(CT_ENABLE_HPIPM)
     message(STATUS "ct::ct building without HPIPM (Riccati backend only)")
   endif()
 endif()
+
+set(CT_HAVE_MUJOCO FALSE)
+set(CT_MUJOCO_LINK_TARGET "")
+if(CT_ENABLE_MUJOCO)
+  find_package(mujoco QUIET)
+  if(TARGET mujoco::mujoco)
+    set(CT_HAVE_MUJOCO TRUE)
+    set(CT_MUJOCO_LINK_TARGET mujoco::mujoco)
+  else()
+    find_path(CT_MUJOCO_INCLUDE_DIR NAMES mujoco/mujoco.h)
+    find_library(CT_MUJOCO_LIBRARY NAMES mujoco)
+    if(CT_MUJOCO_INCLUDE_DIR AND CT_MUJOCO_LIBRARY)
+      set(CT_HAVE_MUJOCO TRUE)
+      add_library(ct_mujoco_lib UNKNOWN IMPORTED)
+      set_target_properties(ct_mujoco_lib PROPERTIES
+        IMPORTED_LOCATION "${CT_MUJOCO_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${CT_MUJOCO_INCLUDE_DIR}"
+      )
+      set(CT_MUJOCO_LINK_TARGET ct_mujoco_lib)
+    endif()
+  endif()
+  if(CT_HAVE_MUJOCO)
+    message(STATUS "ct::mujoco enabled")
+  endif()
+endif()
+
+include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 set(CT_SOURCES
   src/control.cpp
@@ -59,9 +91,6 @@ set_target_properties(ct PROPERTIES
   POSITION_INDEPENDENT_CODE ON
 )
 
-include(GNUInstallDirs)
-include(CMakePackageConfigHelpers)
-
 target_compile_features(ct PUBLIC cxx_std_20)
 target_include_directories(ct PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -73,6 +102,63 @@ if(CT_HAVE_HPIPM)
   target_link_libraries(ct PRIVATE ${CT_HPIPM_LIBS})
 endif()
 ct_apply_internal_compile_options(ct)
+
+if(CT_HAVE_MUJOCO)
+  add_library(ct_mujoco src/mujoco_bridge.cpp)
+  add_library(ct::mujoco ALIAS ct_mujoco)
+  set_target_properties(ct_mujoco PROPERTIES
+    EXPORT_NAME mujoco
+    POSITION_INDEPENDENT_CODE ON
+  )
+  target_link_libraries(ct_mujoco PUBLIC ct ${CT_MUJOCO_LINK_TARGET})
+  ct_apply_internal_compile_options(ct_mujoco)
+endif()
+
+if(CT_BUILD_CLI)
+  add_executable(ct-solve tools/ct_solve.cpp)
+  target_link_libraries(ct-solve PRIVATE ct)
+  ct_apply_internal_compile_options(ct-solve)
+  install(TARGETS ct-solve RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+endif()
+
+if(CT_BUILD_EXAMPLES)
+  add_executable(ct_ex_lqr_pendulum examples/lqr_pendulum.cpp)
+  target_link_libraries(ct_ex_lqr_pendulum PRIVATE ct)
+  ct_apply_internal_compile_options(ct_ex_lqr_pendulum)
+
+  add_executable(ct_ex_ilqr_box_pendulum examples/ilqr_box_pendulum.cpp)
+  target_link_libraries(ct_ex_ilqr_box_pendulum PRIVATE ct)
+  ct_apply_internal_compile_options(ct_ex_ilqr_box_pendulum)
+
+  if(CT_HAVE_MUJOCO)
+    add_executable(ct_ex_mujoco_cartpole_mpc examples/mujoco_cartpole_mpc.cpp)
+    target_link_libraries(ct_ex_mujoco_cartpole_mpc PRIVATE ct_mujoco)
+    ct_apply_internal_compile_options(ct_ex_mujoco_cartpole_mpc)
+  endif()
+endif()
+
+if(CT_BUILD_PYTHON)
+  find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
+  execute_process(
+    COMMAND "${Python_EXECUTABLE}" -m nanobind --cmake_dir
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    OUTPUT_VARIABLE NB_DIR
+    RESULT_VARIABLE NB_RES
+  )
+  if(NOT NB_RES EQUAL 0)
+    message(FATAL_ERROR "nanobind cmake directory not found")
+  endif()
+  list(APPEND CMAKE_PREFIX_PATH "${NB_DIR}")
+  find_package(nanobind CONFIG REQUIRED)
+
+  nanobind_add_module(_ct python/bindings.cpp)
+  target_link_libraries(_ct PRIVATE ct)
+  if(CT_HAVE_MUJOCO)
+    target_compile_definitions(_ct PRIVATE CT_USE_MUJOCO)
+    target_link_libraries(_ct PRIVATE ct_mujoco)
+  endif()
+  install(TARGETS _ct LIBRARY DESTINATION ct COMPONENT python)
+endif()
 
 install(DIRECTORY include/ct
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
@@ -90,6 +176,20 @@ install(EXPORT ct_export
   NAMESPACE ct::
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ct
 )
+
+if(CT_HAVE_MUJOCO)
+  install(TARGETS ct_mujoco
+    EXPORT ct_mujoco_export
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+  install(EXPORT ct_mujoco_export
+    FILE ct_mujocoTargets.cmake
+    NAMESPACE ct::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ct
+  )
+endif()
 
 configure_package_config_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/cmake/ctConfig.cmake.in
@@ -158,6 +258,17 @@ if(BUILD_TESTS)
       )
       ct_apply_internal_compile_options(ct_dyn_equivalence_test)
       add_test(NAME ct_dyn_equivalence_test COMMAND ct_dyn_equivalence_test)
+    endif()
+
+    if(CT_HAVE_MUJOCO AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_mujoco_test.cpp")
+      add_executable(ct_mujoco_test test/ct_mujoco_test.cpp)
+      target_link_libraries(ct_mujoco_test PRIVATE
+        ct::mujoco
+        GTest::gtest_main
+      )
+      ct_apply_internal_compile_options(ct_mujoco_test)
+      add_test(NAME ct_mujoco_test COMMAND ct_mujoco_test)
     endif()
   endif()
 endif()

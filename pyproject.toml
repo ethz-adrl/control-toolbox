@@ -1,0 +1,18 @@
+[build-system]
+requires = ["scikit-build-core>=0.10", "nanobind>=2.4"]
+build-backend = "scikit_build_core.build"
+
+[project]
+name = "control-toolbox"
+version = "4.0.0"
+description = "Fast, zero-allocation optimal control, MPC, LQR, iLQR, and estimation library in C++20"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.24"]
+
+[tool.scikit-build]
+cmake.source-dir = "ct"
+cmake.build-type = "Release"
+cmake.args = ["-DCT_BUILD_PYTHON=ON", "-DBUILD_TESTS=OFF", "-DCT_BUILD_CLI=OFF", "-DCT_BUILD_EXAMPLES=OFF"]
+wheel.packages = ["ct/python/ct"]
+install.components = ["python"]

@@ -11,4 +11,24 @@ if(CT_HAVE_HPIPM)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/ctTargets.cmake")
+
+set(CT_HAVE_MUJOCO @CT_HAVE_MUJOCO@)
+if(CT_HAVE_MUJOCO AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/ct_mujocoTargets.cmake")
+  find_dependency(mujoco QUIET)
+  if(NOT TARGET mujoco::mujoco)
+    find_path(_CT_MJ_INC NAMES mujoco/mujoco.h)
+    find_library(_CT_MJ_LIB NAMES mujoco)
+    if(_CT_MJ_INC AND _CT_MJ_LIB)
+      add_library(ct_mujoco_lib UNKNOWN IMPORTED)
+      set_target_properties(ct_mujoco_lib PROPERTIES
+        IMPORTED_LOCATION "${_CT_MJ_LIB}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_CT_MJ_INC}"
+      )
+    endif()
+  endif()
+  if(TARGET mujoco::mujoco OR TARGET ct_mujoco_lib)
+    include("${CMAKE_CURRENT_LIST_DIR}/ct_mujocoTargets.cmake")
+  endif()
+endif()
+
 check_required_components(ct)
