@@ -132,6 +132,38 @@ TEST(ControlTest, StateFeedbackControllerContinuousAndDiscrete)
     EXPECT_THROW(sfc.update(x_ref, bad_uff, K, t), std::runtime_error);
 }
 
+TEST(ControlTest, LTIAndDiscreteLTIObservabilityAndControllability)
+{
+    Eigen::Matrix2d A;
+    A << 0.0, 1.0, 0.0, 0.0;
+    Eigen::Matrix<double, 2, 1> B;
+    B << 0.0, 1.0;
+    // Rank-deficient C = [[1, 0], [0, 0]]: observable only when CA is stacked vertically!
+    Eigen::Matrix2d C;
+    C << 1.0, 0.0, 0.0, 0.0;
+
+    LTISystem<2, 1> lti(A, B, C);
+    EXPECT_TRUE(lti.isControllable());
+    EXPECT_TRUE(lti.isObservable());
+
+    // Unobservable system when measuring state 1 (x_dot) instead of state 0 (x)
+    Eigen::Matrix2d C_unobs;
+    C_unobs << 0.0, 1.0, 0.0, 0.0;
+    LTISystem<2, 1> lti_unobs(A, B, C_unobs);
+    EXPECT_FALSE(lti_unobs.isObservable());
+
+    Eigen::Matrix2d Ad;
+    Ad << 1.0, 0.1, 0.0, 1.0;
+    Eigen::Matrix<double, 2, 1> Bd;
+    Bd << 0.005, 0.1;
+    DiscreteLTISystem<2, 1> dlti(Ad, Bd, C);
+    EXPECT_TRUE(dlti.isControllable());
+    EXPECT_TRUE(dlti.isObservable());
+
+    DiscreteLTISystem<2, 1> dlti_unobs(Ad, Bd, C_unobs);
+    EXPECT_FALSE(dlti_unobs.isObservable());
+}
+
 }  // namespace
 }  // namespace core
 }  // namespace ct

@@ -84,20 +84,29 @@ using DisturbanceObserverSettings = StateObserverSettings<OUTPUT_DIM, STATE_DIM,
  * configuration.
  *
  */
-template <size_t STATE_DIM, typename SCALAR = double>
+template <size_t STATE_DIM, typename SCALAR = double, size_t OUTPUT_DIM = STATE_DIM>
 struct SteadyStateKalmanFilterSettings
 {
-    ct::core::StateVector<STATE_DIM> x0; /*!< Initial state estimate. */
-    size_t maxDAREIterations;            /*!< Max number of iteration for solving DARE. */
+    ct::core::StateVector<STATE_DIM, SCALAR> x0;   /*!< Initial state estimate. */
+    ct::core::StateMatrix<STATE_DIM, SCALAR> Q;    /*!< Process noise covariance Q. */
+    ct::core::OutputMatrix<OUTPUT_DIM, SCALAR> R;  /*!< Measurement noise covariance R. */
+    size_t maxDAREIterations;                      /*!< Max number of iteration for solving DARE. */
 
     //! default constructor
-    SteadyStateKalmanFilterSettings() : maxDAREIterations(1000u) {}
+    SteadyStateKalmanFilterSettings() : maxDAREIterations(1000u)
+    {
+        x0.setZero();
+        Q.setIdentity();
+        R.setIdentity();
+    }
     //! print the current settings
     void print() const
     {
-        std::cout << "State Observer Settings: " << std::endl;
-        std::cout << "=====================" << std::endl;
+        std::cout << "Steady State KF Settings: " << std::endl;
+        std::cout << "==========================" << std::endl;
         std::cout << "x0:\n" << x0 << std::endl;
+        std::cout << "Q:\n" << Q << std::endl;
+        std::cout << "R:\n" << R << std::endl;
         std::cout << "maxDAREIterations:\t" << maxDAREIterations << std::endl;
         std::cout << "              =======" << std::endl;
         std::cout << std::endl;
@@ -114,6 +123,8 @@ struct SteadyStateKalmanFilterSettings
 
         maxDAREIterations = pt.get<size_t>(ns + ".maxDAREIterations", 1000);
         ct::core::loadMatrix(filename, "x0", x0, ns);
+        ct::core::loadMatrix(filename, "Q", Q, ns);
+        ct::core::loadMatrix(filename, "R", R, ns);
 
         if (verbose)
         {
@@ -131,21 +142,31 @@ struct SteadyStateKalmanFilterSettings
  * configuration.
  *
  */
-template <size_t STATE_DIM, typename SCALAR = double>
+template <size_t STATE_DIM, typename SCALAR = double, size_t OUTPUT_DIM = STATE_DIM>
 struct ExtendedKalmanFilterSettings
 {
-    ct::core::StateVector<STATE_DIM> x0;         /*!< Initial state estimate. */
-    ct::core::StateMatrix<STATE_DIM, SCALAR> P0; /*!< Initial covariance matrix. */
+    ct::core::StateVector<STATE_DIM, SCALAR> x0;   /*!< Initial state estimate. */
+    ct::core::StateMatrix<STATE_DIM, SCALAR> P0;   /*!< Initial covariance matrix. */
+    ct::core::StateMatrix<STATE_DIM, SCALAR> Q;    /*!< Process noise covariance Q. */
+    ct::core::OutputMatrix<OUTPUT_DIM, SCALAR> R;  /*!< Measurement noise covariance R. */
 
     //! default constructor
-    ExtendedKalmanFilterSettings() {}
+    ExtendedKalmanFilterSettings()
+    {
+        x0.setZero();
+        P0.setIdentity();
+        Q.setIdentity();
+        R.setIdentity();
+    }
     //! print the current settings
     void print() const
     {
-        std::cout << "State Observer Settings: " << std::endl;
-        std::cout << "=====================" << std::endl;
+        std::cout << "ExtendedKF Settings: " << std::endl;
+        std::cout << "====================" << std::endl;
         std::cout << "x0:\n" << x0 << std::endl;
         std::cout << "P0:\n" << P0 << std::endl;
+        std::cout << "Q:\n" << Q << std::endl;
+        std::cout << "R:\n" << R << std::endl;
         std::cout << "              =======" << std::endl;
         std::cout << std::endl;
     }
@@ -154,13 +175,15 @@ struct ExtendedKalmanFilterSettings
     void load(const std::string& filename, bool verbose, const std::string& ns)
     {
         if (verbose)
-            std::cout << "Trying to load steady state KF settings from " << filename << ": " << std::endl;
+            std::cout << "Trying to load ExtendedKF settings from " << filename << ": " << std::endl;
 
         boost::property_tree::ptree pt;
         boost::property_tree::read_info(filename, pt);
 
         ct::core::loadMatrix(filename, "x0", x0, ns);
         ct::core::loadMatrix(filename, "P0", P0, ns);
+        ct::core::loadMatrix(filename, "Q", Q, ns);
+        ct::core::loadMatrix(filename, "R", R, ns);
 
         if (verbose)
         {
@@ -181,18 +204,22 @@ struct ExtendedKalmanFilterSettings
 template <size_t STATE_DIM, typename SCALAR = double>
 struct UnscentedKalmanFilterSettings
 {
-    ct::core::StateVector<STATE_DIM> x0; /*!< Initial state estimate. */
+    ct::core::StateVector<STATE_DIM, SCALAR> x0; /*!< Initial state estimate. */
     SCALAR alpha;
     SCALAR beta;
     SCALAR kappa;
     ct::core::StateMatrix<STATE_DIM, SCALAR> P0; /*!< Initial covariance matrix. */
 
     //! default constructor
-    UnscentedKalmanFilterSettings() {}
+    UnscentedKalmanFilterSettings() : alpha(SCALAR(0.5)), beta(SCALAR(2.0)), kappa(SCALAR(0.0))
+    {
+        x0.setZero();
+        P0.setIdentity();
+    }
     //! print the current settings
     void print() const
     {
-        std::cout << "State Observer Settings: " << std::endl;
+        std::cout << "UnscentedKF Settings: " << std::endl;
         std::cout << "=====================" << std::endl;
         std::cout << "x0:\n" << x0 << std::endl;
         std::cout << "alpha:\n" << alpha << std::endl;
@@ -207,7 +234,7 @@ struct UnscentedKalmanFilterSettings
     void load(const std::string& filename, bool verbose, const std::string& ns)
     {
         if (verbose)
-            std::cout << "Trying to load steady state KF settings from " << filename << ": " << std::endl;
+            std::cout << "Trying to load UnscentedKF settings from " << filename << ": " << std::endl;
 
         boost::property_tree::ptree pt;
         boost::property_tree::read_info(filename, pt);

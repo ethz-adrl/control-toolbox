@@ -168,6 +168,35 @@ TEST(FilterTest, SteadyStateKalmanFilterConverges)
     EXPECT_NEAR(x_est(1), x_true(1), 2e-2);
 }
 
+TEST(FilterTest, SettingsConstructorsAndCopyConstructionWork)
+{
+    const double dt = 0.02;
+    auto sys_model = std::make_shared<DiscreteOscillatorModel>(dt);
+    OutputStateMatrix<1, 2> C;
+    C << 1.0, 0.0;
+    auto meas_model = std::make_shared<LTIMeasurementModel<1, 2>>(C, OutputMatrix<1>::Identity());
+
+    ExtendedKalmanFilterSettings<2, double, 1> ekf_settings;
+    ekf_settings.Q = StateMatrix<2>::Identity() * 1e-3;
+    ekf_settings.R = OutputMatrix<1>::Identity() * 1e-4;
+    ekf_settings.P0 = StateMatrix<2>::Identity();
+    ekf_settings.x0.setZero();
+    ExtendedKalmanFilter<2, 1, 1> ekf(sys_model, meas_model, ekf_settings);
+    ExtendedKalmanFilter<2, 1, 1> ekf_copy(ekf);
+    EXPECT_TRUE(ekf_copy.getEstimate().isZero());
+
+    SteadyStateKalmanFilterSettings<2, double, 1> sskf_settings;
+    sskf_settings.Q = ekf_settings.Q;
+    sskf_settings.R = ekf_settings.R;
+    SteadyStateKalmanFilter<2, 1, 1> sskf(sys_model, meas_model, sskf_settings);
+    SteadyStateKalmanFilter<2, 1, 1> sskf_copy(sskf);
+    EXPECT_TRUE(sskf_copy.getEstimate().isZero());
+
+    UnscentedKalmanFilterSettings<2, double> ukf_settings;
+    UnscentedKalmanFilter<2, 1, 1> ukf(sys_model, meas_model, ukf_settings);
+    EXPECT_TRUE(ukf.getEstimate().isZero());
+}
+
 }  // namespace
 }  // namespace optcon
 }  // namespace ct

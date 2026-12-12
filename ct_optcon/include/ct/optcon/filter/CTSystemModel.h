@@ -14,8 +14,7 @@ namespace optcon {
  * \ingroup Filter
  *
  * \brief System model adapted to CT. System model encapsulates the integrator, so it is able to propagate the system,
- *        but also computes derivatives w.r.t. both state and noise. When propagating the system, CTSystemModel does not
- *        use the specified control input, but uses the assigned system controller instead.
+ *        and also computes derivatives w.r.t. both state and noise using the supplied control input.
  *
  * \todo   this needs to get unified with the system-interface from optcon
  *

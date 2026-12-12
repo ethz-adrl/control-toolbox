@@ -34,6 +34,14 @@ class DiscreteLTISystem : public DiscreteLinearSystem<STATE_DIM, CONTROL_DIM>
 public:
     EIGEN_MAKE_ALIGNED_OPERATOR_NEW
 
+    using Base = DiscreteLinearSystem<STATE_DIM, CONTROL_DIM>;
+    using time_t = typename Base::time_t;
+    using state_vector_t = typename Base::state_vector_t;
+    using control_vector_t = typename Base::control_vector_t;
+    using state_matrix_t = typename Base::state_matrix_t;
+    using state_control_matrix_t = typename Base::state_control_matrix_t;
+    using Base::getAandB;
+
     //! Constructs a discrete linear time invariant system
     /*!
      * @param A A matrix
@@ -45,13 +53,16 @@ public:
     DiscreteLTISystem(const Eigen::Matrix<double, STATE_DIM, STATE_DIM>& A,
         const Eigen::Matrix<double, STATE_DIM, CONTROL_DIM>& B,
         const Eigen::Matrix<double, STATE_DIM, STATE_DIM>& C = Eigen::Matrix<double, STATE_DIM, STATE_DIM>::Identity(),
-        const Eigen::Matrix<double, STATE_DIM, CONTROL_DIM> D = Eigen::Matrix<double, STATE_DIM, CONTROL_DIM>::Zero())
+        const Eigen::Matrix<double, STATE_DIM, CONTROL_DIM>& D = Eigen::Matrix<double, STATE_DIM, CONTROL_DIM>::Zero())
         : A_(A), B_(B), C_(C), D_(D)
     {
     }
 
     //! copy constructor
-    DiscreteLTISystem(const DiscreteLTISystem& arg) : A_(arg.A_), B_(arg.B_), C_(arg.C_), D_(arg.D_) {}
+    DiscreteLTISystem(const DiscreteLTISystem& arg)
+        : Base(arg), A_(arg.A_), B_(arg.B_), C_(arg.C_), D_(arg.D_)
+    {
+    }
     //! deep clone
     DiscreteLTISystem<STATE_DIM, CONTROL_DIM>* clone() const override
     {
@@ -66,18 +77,32 @@ public:
     Eigen::Matrix<double, STATE_DIM, STATE_DIM>& C() { return C_; }
     //! get D matrix
     Eigen::Matrix<double, STATE_DIM, CONTROL_DIM>& D() { return D_; }
+
+    //! retrieve discrete-time linear system matrices A and B
+    void getAandB(const state_vector_t& x,
+        const control_vector_t& u,
+        const state_vector_t& x_next,
+        const int n,
+        size_t subSteps,
+        state_matrix_t& A,
+        state_control_matrix_t& B) override
+    {
+        A = A_;
+        B = B_;
+    }
+
     //! computes the system dynamics
     /*!
      * Computes \f$ x_{n+1} = Ax_n + Bu_n \f$
      * @param state current state x
-     * @param t time step (gets ignored)
+     * @param n time step (gets ignored)
      * @param control control input
-     * @param derivative state derivative
+     * @param stateNext propagated state
      */
-    void propagateControlledDynamics(const Eigen::Matrix<double, STATE_DIM, 1>& state,
-        const time_t& n,
-        const Eigen::Matrix<double, CONTROL_DIM, 1>& control,
-        Eigen::Matrix<double, STATE_DIM, 1>& stateNext)
+    void propagateControlledDynamics(const state_vector_t& state,
+        const time_t n,
+        const control_vector_t& control,
+        state_vector_t& stateNext) override
     {
         stateNext = A_ * state + B_ * control;
     }
@@ -86,14 +111,14 @@ public:
     /*!
      * Computes \f$ y_{n+1} = Cx_n + Du_n \f$
      * @param state current state x
-     * @param t time step (gets ignored)
+     * @param n time step (gets ignored)
      * @param control control input
      * @param output system output (measurement)
      */
-    void computeOutput(const Eigen::Matrix<double, STATE_DIM, 1>& state,
-        const time_t& n,
-        const Eigen::Matrix<double, CONTROL_DIM, 1>& control,
-        Eigen::Matrix<double, STATE_DIM, 1>& output)
+    void computeOutput(const state_vector_t& state,
+        const time_t n,
+        const control_vector_t& control,
+        state_vector_t& output)
     {
         output = C_ * state + D_ * control;
     }
@@ -109,12 +134,12 @@ public:
      */
     void computeControllabilityMatrix(Eigen::Matrix<double, STATE_DIM, STATE_DIM * CONTROL_DIM>& CO)
     {
-        CO.block<STATE_DIM, CONTROL_DIM>(0, 0) = B_;
+        CO.template block<STATE_DIM, CONTROL_DIM>(0, 0) = B_;
 
         for (size_t i = 1; i < STATE_DIM; i++)
         {
-            CO.block<STATE_DIM, CONTROL_DIM>(0, i * CONTROL_DIM) =
-                A_ * CO.block<STATE_DIM, CONTROL_DIM>(0, (i - 1) * CONTROL_DIM);
+            CO.template block<STATE_DIM, CONTROL_DIM>(0, i * CONTROL_DIM) =
+                A_ * CO.template block<STATE_DIM, CONTROL_DIM>(0, (i - 1) * CONTROL_DIM);
         }
     }
 
@@ -170,14 +195,14 @@ public:
      * isObservable() for the full test.
      * @param O observability matrix
      */
-    void computeObservabilityMatrix(Eigen::Matrix<double, STATE_DIM, STATE_DIM * STATE_DIM>& O)
+    void computeObservabilityMatrix(Eigen::Matrix<double, STATE_DIM * STATE_DIM, STATE_DIM>& O)
     {
-        O.block<STATE_DIM, STATE_DIM>(0, 0) = C_;
+        O.template block<STATE_DIM, STATE_DIM>(0, 0) = C_;
 
         for (size_t i = 1; i < STATE_DIM; i++)
         {
-            O.block<STATE_DIM, STATE_DIM>(i * STATE_DIM, 0) =
-                O.block<STATE_DIM, STATE_DIM>(0, (i - 1) * STATE_DIM) * A_;
+            O.template block<STATE_DIM, STATE_DIM>(i * STATE_DIM, 0) =
+                O.template block<STATE_DIM, STATE_DIM>((i - 1) * STATE_DIM, 0) * A_;
         }
     }
 
@@ -220,10 +245,10 @@ public:
      */
     bool isObservable()
     {
-        Eigen::Matrix<double, STATE_DIM, STATE_DIM * STATE_DIM> O;
+        Eigen::Matrix<double, STATE_DIM * STATE_DIM, STATE_DIM> O;
         computeObservabilityMatrix(O);
 
-        Eigen::FullPivLU<Eigen::Matrix<double, STATE_DIM, STATE_DIM * STATE_DIM>> LUdecomposition(O);
+        Eigen::FullPivLU<Eigen::Matrix<double, STATE_DIM * STATE_DIM, STATE_DIM>> LUdecomposition(O);
         return LUdecomposition.rank() == STATE_DIM;
     }
 

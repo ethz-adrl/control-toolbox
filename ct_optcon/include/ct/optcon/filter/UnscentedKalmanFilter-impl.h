@@ -233,7 +233,7 @@ void UnscentedKalmanFilter<STATE_DIM, CONTROL_DIM, OUTPUT_DIM, SCALAR>::computeW
     sigmaWeights_m_[0] = W_m_0;
     sigmaWeights_c_[0] = W_c_0;
 
-    for (int i = 1; i < SigmaPointCount; ++i)
+    for (size_t i = 1; i < SigmaPointCount; ++i)
     {
         sigmaWeights_m_[i] = W_i;
         sigmaWeights_c_[i] = W_i;

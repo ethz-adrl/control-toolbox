@@ -38,7 +38,7 @@ public:
     }
 
     //! Copy constructor.
-    EstimatorBase(const EstimatorBase& arg) : f_(arg.f_->clone()), h_(arg.h_->clone()), x_est_(arg.x_est_) {}
+    EstimatorBase(const EstimatorBase& arg) : f_(arg.f_), h_(arg.h_), x_est_(arg.x_est_) {}
     virtual ~EstimatorBase() = default;
 
     //! Estimator predict method.

@@ -10,7 +10,7 @@ Licensed under the BSD-2 license (see LICENSE file in main directory)
 namespace ct {
 namespace optcon {
 
-template <size_t STATE_DIM, typename SCALAR>
+template <size_t STATE_DIM, typename SCALAR, size_t OUTPUT_DIM>
 struct ExtendedKalmanFilterSettings;
 
 /*!
@@ -43,7 +43,7 @@ public:
     //! Constructor from settings.
     ExtendedKalmanFilter(std::shared_ptr<SystemModelBase<STATE_DIM, CONTROL_DIM, SCALAR>> f,
         std::shared_ptr<LinearMeasurementModel<OUTPUT_DIM, STATE_DIM, SCALAR>> h,
-        const ExtendedKalmanFilterSettings<STATE_DIM, SCALAR>& ekf_settings);
+        const ExtendedKalmanFilterSettings<STATE_DIM, SCALAR, OUTPUT_DIM>& ekf_settings);
 
     //! Estimator predict method.
     const state_vector_t& predict(const control_vector_t& u,

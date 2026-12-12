@@ -111,8 +111,16 @@ private:
     _interpreter()
     {
         wchar_t name[] = L"plotting";  // silence compiler warning about const strings
-        Py_SetProgramName(name);   // optional but recommended
+#if PY_VERSION_HEX >= 0x03080000
+        PyConfig config;
+        PyConfig_InitPythonConfig(&config);
+        PyConfig_SetString(&config, &config.program_name, name);
+        Py_InitializeFromConfig(&config);
+        PyConfig_Clear(&config);
+#else
+        Py_SetProgramName(name);  // optional but recommended
         Py_Initialize();
+#endif
 
         PyObject* pyplotname = PyString_FromString("matplotlib.pyplot");
         PyObject* pylabname = PyString_FromString("pylab");
@@ -130,7 +138,7 @@ private:
 
         PyObject* pylabmod = PyImport_Import(pylabname);
         Py_DECREF(pylabname);
-        if (!pymod)
+        if (!pylabmod)
         {
             throw std::runtime_error("Error loading module pylab!");
         }

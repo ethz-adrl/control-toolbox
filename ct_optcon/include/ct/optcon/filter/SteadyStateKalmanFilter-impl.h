@@ -16,22 +16,27 @@ SteadyStateKalmanFilter<STATE_DIM, CONTROL_DIM, OUTPUT_DIM, SCALAR>::SteadyState
     const output_matrix_t& R,
     const state_vector_t& x0,
     size_t maxDAREIterations)
-    : Base(f, h, x0), Q_(Q), R_(R), maxDAREIterations_(maxDAREIterations)
+    : Base(f, h, x0),
+      maxDAREIterations_(maxDAREIterations),
+      P_(state_matrix_t::Zero()),
+      A_(state_matrix_t::Zero()),
+      R_(R),
+      Q_(Q)
 {
-    P_.setZero();
 }
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, size_t OUTPUT_DIM, typename SCALAR>
 SteadyStateKalmanFilter<STATE_DIM, CONTROL_DIM, OUTPUT_DIM, SCALAR>::SteadyStateKalmanFilter(
     std::shared_ptr<SystemModelBase<STATE_DIM, CONTROL_DIM, SCALAR>> f,
     std::shared_ptr<LinearMeasurementModel<OUTPUT_DIM, STATE_DIM, SCALAR>> h,
-    const SteadyStateKalmanFilterSettings<STATE_DIM, SCALAR>& sskf_settings)
+    const SteadyStateKalmanFilterSettings<STATE_DIM, SCALAR, OUTPUT_DIM>& sskf_settings)
     : Base(f, h, sskf_settings.x0),
-      Q_(sskf_settings.Q),
+      maxDAREIterations_(sskf_settings.maxDAREIterations),
+      P_(state_matrix_t::Zero()),
+      A_(state_matrix_t::Zero()),
       R_(sskf_settings.R),
-      maxDAREIterations_(sskf_settings.maxDAREIterations)
+      Q_(sskf_settings.Q)
 {
-    P_.setZero();
 }
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, size_t OUTPUT_DIM, typename SCALAR>

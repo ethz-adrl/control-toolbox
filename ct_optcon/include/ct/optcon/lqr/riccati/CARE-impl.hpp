@@ -12,13 +12,13 @@ template <size_t STATE_DIM, size_t CONTROL_DIM>
 CARE<STATE_DIM, CONTROL_DIM>::CARE()
 {
     // we have to find the optimal work size of schur reordering
-    schur_matrix_t T;
-    schur_matrix_t U;
+    schur_matrix_t T = schur_matrix_t::Zero();
+    schur_matrix_t U = schur_matrix_t::Zero();
 
-    int SELECT[2 * STATE_DIM];
+    int SELECT[2 * STATE_DIM] = {};
     int N = 2 * STATE_DIM;
-    double WR[T.ColsAtCompileTime];
-    double WI[T.ColsAtCompileTime];
+    double WR[T.ColsAtCompileTime] = {};
+    double WI[T.ColsAtCompileTime] = {};
     int MS;
     double S;
     double SEP;

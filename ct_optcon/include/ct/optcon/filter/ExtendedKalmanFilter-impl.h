@@ -24,7 +24,7 @@ template <size_t STATE_DIM, size_t CONTROL_DIM, size_t OUTPUT_DIM, typename SCAL
 ExtendedKalmanFilter<STATE_DIM, CONTROL_DIM, OUTPUT_DIM, SCALAR>::ExtendedKalmanFilter(
     std::shared_ptr<SystemModelBase<STATE_DIM, CONTROL_DIM, SCALAR>> f,
     std::shared_ptr<LinearMeasurementModel<OUTPUT_DIM, STATE_DIM, SCALAR>> h,
-    const ExtendedKalmanFilterSettings<STATE_DIM, SCALAR>& ekf_settings)
+    const ExtendedKalmanFilterSettings<STATE_DIM, SCALAR, OUTPUT_DIM>& ekf_settings)
     : Base(f, h, ekf_settings.x0), Q_(ekf_settings.Q), R_(ekf_settings.R), P_(ekf_settings.P0)
 {
 }
