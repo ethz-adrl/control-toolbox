@@ -31,7 +31,6 @@ option(CT_ENABLE_IPOPT "Enable IPOPT NLP solver when found" ON)
 list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/compilerSettings.cmake)
-include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/explicitTemplateHelpers.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/ct-cmake-helpers.cmake)
 if(CT_IS_TOP_LEVEL)
   include(CTest)

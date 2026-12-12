@@ -31,13 +31,6 @@ if(BUILD_TESTS)
     package_add_test(CodegenTests CodegenTests.cpp)
   endif()
 
-  if(USE_PRESPEC)
-    package_add_test(IntegrationTestPrespec
-      integration/IntegrationTestPrespec.cpp)
-    package_add_test(IntegratorComparisonPrespec
-      integration/IntegratorComparisonPrespec.cpp)
-  endif()
-
   add_custom_target(run_ct_core_tests DEPENDS ${UNIT_TEST_TARGETS})
   add_custom_command(TARGET run_ct_core_tests
     COMMENT "Running ct_core unit tests"

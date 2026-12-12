@@ -6,9 +6,8 @@ else()
   set(CT_CORE_IS_TOP_LEVEL FALSE)
 endif()
 
-if(NOT COMMAND ct_configure_explicit_templates)
+if(NOT COMMAND ct_apply_internal_compile_options)
   include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/compilerSettings.cmake)
-  include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/explicitTemplateHelpers.cmake)
   include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/ct-cmake-helpers.cmake)
   if(CT_CORE_IS_TOP_LEVEL)
     include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/clang-cxx-dev-tools.cmake)
@@ -90,36 +89,6 @@ set(ct_core_TARGET_INCLUDE_DIRS
   ${ct_core_OPTIONAL_INCLUDE_DIRS}
 )
 
-set(PRESPEC_LIB_NAMES "")
-if(USE_PRESPEC)
-  ct_configure_explicit_templates(
-    "${CMAKE_CURRENT_SOURCE_DIR}/../ct/config/explicit_templates.cfg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/prespec/"
-    "ct_core"
-  )
-  message(STATUS "CT Core explicit template libraries: ${PRESPEC_LIB_NAMES}")
-  foreach(lib_name IN LISTS PRESPEC_LIB_NAMES)
-    add_library(${lib_name} SHARED ${${lib_name}_SRCS})
-    target_compile_features(${lib_name} PUBLIC cxx_std_20)
-    target_include_directories(${lib_name} PUBLIC ${ct_core_TARGET_INCLUDE_DIRS})
-    target_compile_definitions(${lib_name} PUBLIC ${ct_core_COMPILE_DEFINITIONS})
-    target_link_libraries(${lib_name} PUBLIC
-      Eigen3::Eigen
-      Threads::Threads
-      ${CMAKE_DL_LIBS}
-      ${ct_core_OPTIONAL_LIBS}
-    )
-    if(TARGET Boost::headers)
-      target_link_libraries(${lib_name} PUBLIC Boost::headers)
-    elseif(TARGET Boost::boost)
-      target_link_libraries(${lib_name} PUBLIC Boost::boost)
-    else()
-      target_include_directories(${lib_name} PUBLIC ${Boost_INCLUDE_DIRS})
-    endif()
-    ct_apply_internal_compile_options(${lib_name})
-  endforeach()
-endif()
-
 add_library(ct_core INTERFACE)
 add_library(ct::core ALIAS ct_core)
 set_target_properties(ct_core PROPERTIES EXPORT_NAME core)
@@ -132,7 +101,6 @@ target_link_libraries(ct_core INTERFACE
   Threads::Threads
   ${CMAKE_DL_LIBS}
   ${ct_core_OPTIONAL_LIBS}
-  ${PRESPEC_LIB_NAMES}
 )
 if(TARGET Boost::headers)
   target_link_libraries(ct_core INTERFACE Boost::headers)
@@ -164,7 +132,7 @@ install(FILES "${ct_core_GENERATED_INCLUDE_DIR}/ct/core/templateDir.h"
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ct/core)
 
 install(
-  TARGETS ct_core ${PRESPEC_LIB_NAMES}
+  TARGETS ct_core
   EXPORT ct_core_export
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

@@ -79,20 +79,6 @@ if(BUILD_TESTS)
     endif()
   endif()
 
-  if(USE_PRESPEC)
-    package_add_test(LqrTestPrespec lqr/LqrTestPrespec.cpp)
-    package_add_test(LinearSystemTestPrespec nloc/LinearSystemTestPrespec.cpp)
-    package_add_test(constraint_test_prespec
-      constraint/ConstraintTestPrespec.cpp)
-    package_add_test(NLOC_MPCTest_prespec mpc/NLOC_MPCTest_prespec.cpp)
-    package_add_test(system_interface_test_prespec
-      system_interface/SystemInterfaceTest-Prespec.cpp)
-    if(HPIPM)
-      package_add_test(LQOCSolverTestPrespec
-        solver/linear/LQOCSolverTestPrespec.cpp)
-    endif()
-  endif()
-
   add_custom_target(run_ct_optcon_tests DEPENDS ${UNIT_TEST_TARGETS})
   add_custom_command(TARGET run_ct_optcon_tests
     COMMENT "Running ct_optcon unit tests"

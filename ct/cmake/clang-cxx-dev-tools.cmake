@@ -28,7 +28,6 @@ function(ct_get_all_srcs add_headers)
   filter_ct_directories(all_cxx_source_files "/external/")
   filter_ct_directories(all_cxx_source_files "/generated/")
   filter_ct_directories(all_cxx_source_files "/templates/")
-  filter_ct_directories(all_cxx_source_files "/prespec/")
   filter_ct_directories(all_cxx_source_files "\\.tpl\\.cpp")
 
   set(ALL_CXX_SOURCE_FILES "${all_cxx_source_files}" PARENT_SCOPE)

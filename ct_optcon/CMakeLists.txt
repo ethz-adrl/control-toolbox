@@ -6,9 +6,8 @@ else()
   set(CT_OPTCON_IS_TOP_LEVEL FALSE)
 endif()
 
-if(NOT COMMAND ct_configure_explicit_templates)
+if(NOT COMMAND ct_apply_internal_compile_options)
   include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/compilerSettings.cmake)
-  include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/explicitTemplateHelpers.cmake)
   include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/ct-cmake-helpers.cmake)
   if(CT_OPTCON_IS_TOP_LEVEL)
     include(${CMAKE_CURRENT_SOURCE_DIR}/../ct/cmake/clang-cxx-dev-tools.cmake)
@@ -110,31 +109,6 @@ set(ct_optcon_TARGET_INCLUDE_DIRS
   ${ct_optcon_OPTIONAL_INCLUDE_DIRS}
 )
 
-set(PRESPEC_LIB_NAMES "")
-if(USE_PRESPEC)
-  ct_configure_explicit_templates(
-    "${CMAKE_CURRENT_SOURCE_DIR}/../ct/config/explicit_templates.cfg"
-    "${CMAKE_CURRENT_SOURCE_DIR}/prespec/"
-    "ct_optcon"
-  )
-  message(STATUS "CT Optcon explicit template libraries: ${PRESPEC_LIB_NAMES}")
-  foreach(lib_name IN LISTS PRESPEC_LIB_NAMES)
-    add_library(${lib_name} SHARED ${${lib_name}_SRCS})
-    target_include_directories(${lib_name} PUBLIC
-      ${ct_optcon_TARGET_INCLUDE_DIRS})
-    target_compile_definitions(${lib_name} PUBLIC
-      ${ct_optcon_COMPILE_DEFINITIONS})
-    target_link_libraries(${lib_name} PUBLIC
-      ct::core
-      ${ct_optcon_OPTIONAL_LIBS}
-      ${LAPACK_LIBS}
-      ${HPIPM_LIBS}
-      ${IPOPT_LIBS}
-    )
-    ct_apply_internal_compile_options(${lib_name})
-  endforeach()
-endif()
-
 add_library(ct_optcon INTERFACE)
 add_library(ct::optcon ALIAS ct_optcon)
 set_target_properties(ct_optcon PROPERTIES EXPORT_NAME optcon)
@@ -147,7 +121,6 @@ target_link_libraries(ct_optcon INTERFACE
   ${LAPACK_LIBS}
   ${HPIPM_LIBS}
   ${IPOPT_LIBS}
-  ${PRESPEC_LIB_NAMES}
 )
 
 set(ct_optcon ct::optcon CACHE INTERNAL "ct_optcon library target.")
@@ -168,7 +141,7 @@ include(CMakePackageConfigHelpers)
 install(DIRECTORY include/ct/optcon DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/ct)
 
 install(
-  TARGETS ct_optcon ${PRESPEC_LIB_NAMES}
+  TARGETS ct_optcon
   EXPORT ct_optcon_export
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}

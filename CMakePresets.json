@@ -9,8 +9,7 @@
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
-        "BUILD_EXAMPLES": "ON",
-        "USE_PRESPEC": "OFF"
+        "BUILD_EXAMPLES": "ON"
       }
     }
   ],

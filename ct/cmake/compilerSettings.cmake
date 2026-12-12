@@ -2,7 +2,6 @@ option(USE_CLANG "Use Clang instead of GCC" OFF)
 option(USE_INTEL "Use Intel ICC compiler" OFF)
 option(BUILD_EXAMPLES "Build Control Toolbox examples" OFF)
 option(HPIPM "Enable HPIPM optimal control solver when available" ON)
-option(USE_PRESPEC "Compile explicit template prespec libraries" OFF)
 
 if(USE_CLANG AND USE_INTEL)
   message(FATAL_ERROR "Please choose either USE_INTEL or USE_CLANG, not both.")
