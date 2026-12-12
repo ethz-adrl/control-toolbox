@@ -44,3 +44,9 @@ solution.mat
 !ct_doc/doc/html/ct_doc_placeholder.txt
 
 build/
+
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/

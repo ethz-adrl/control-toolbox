@@ -6,9 +6,17 @@
 
 namespace ct {
 
-PID::PID(const Parameters& params) : params_(params) {}
+PID::PID(const Parameters& params) { SetParameters(params); }
 
-void PID::SetParameters(const Parameters& params) { params_ = params; }
+void PID::SetParameters(const Parameters& params) {
+  if (params.u_min > params.u_max) {
+    throw std::invalid_argument("PID u_min must be <= u_max");
+  }
+  if (params.dt <= 0.0) {
+    throw std::invalid_argument("PID dt must be > 0");
+  }
+  params_ = params;
+}
 
 void PID::SetSetpoint(double state, double derivative) {
   setpoint_.state = state;

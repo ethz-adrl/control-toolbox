@@ -260,6 +260,19 @@ if(BUILD_TESTS)
       add_test(NAME ct_dyn_equivalence_test COMMAND ct_dyn_equivalence_test)
     endif()
 
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_numerics_test.cpp")
+      add_executable(ct_numerics_test test/ct_numerics_test.cpp)
+      target_compile_definitions(ct_numerics_test PRIVATE
+        $<$<BOOL:${CT_HAVE_HPIPM}>:CT_USE_HPIPM>
+      )
+      target_link_libraries(ct_numerics_test PRIVATE
+        ct::ct
+        GTest::gtest_main
+      )
+      ct_apply_internal_compile_options(ct_numerics_test)
+      add_test(NAME ct_numerics_test COMMAND ct_numerics_test)
+    endif()
+
     if(CT_HAVE_MUJOCO AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_mujoco_test.cpp")
       add_executable(ct_mujoco_test test/ct_mujoco_test.cpp)
