@@ -9,6 +9,16 @@ void ct_ode(double, const double* x, const double* u, double* dx) {
   dx[1] = -9.81 * std::sin(x[0]) - 0.1 * x[1] + u[0];
 }
 
+void ct_ode_lin(double, const double* x, const double*, double* A_col_major,
+                double* B_col_major) {
+  A_col_major[0] = 0.0;
+  A_col_major[1] = -9.81 * std::cos(x[0]);
+  A_col_major[2] = 1.0;
+  A_col_major[3] = -0.1;
+  B_col_major[0] = 0.0;
+  B_col_major[1] = 1.0;
+}
+
 void ct_step(double, const double* x, const double* u, double* x_next) {
   constexpr double dt = 0.05;
   x_next[0] = x[0] + dt * x[1];

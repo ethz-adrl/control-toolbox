@@ -30,6 +30,7 @@ option(CT_ENABLE_HPIPM "Enable HPIPM/BLASFEO QP solver when found" ON)
 option(CT_ENABLE_MUJOCO "Enable optional MuJoCo bridge when found" ON)
 option(CT_BUILD_CLI "Build ct-solve JSON CLI tool" ON)
 option(CT_BUILD_EXAMPLES "Build ct::ct minimal examples" ${BUILD_EXAMPLES})
+option(CT_BUILD_BENCHMARKS "Build ct::ct standard benchmark executables" ${BUILD_EXAMPLES})
 option(CT_BUILD_PYTHON "Build nanobind Python module _ct" OFF)
 
 find_package(Eigen3 REQUIRED)
@@ -141,6 +142,18 @@ if(CT_BUILD_EXAMPLES)
     target_link_libraries(ct_ex_mujoco_cartpole_mpc PRIVATE ct_mujoco)
     ct_apply_strict_compile_options(ct_ex_mujoco_cartpole_mpc)
   endif()
+endif()
+
+if(CT_BUILD_BENCHMARKS)
+  add_executable(ct_bench_double_pendulum
+    benchmarks/double_pendulum_benchmark.cpp)
+  target_link_libraries(ct_bench_double_pendulum PRIVATE ct)
+  ct_apply_strict_compile_options(ct_bench_double_pendulum)
+
+  add_executable(ct_bench_quadrotor
+    benchmarks/quadrotor_benchmark.cpp)
+  target_link_libraries(ct_bench_quadrotor PRIVATE ct)
+  ct_apply_strict_compile_options(ct_bench_quadrotor)
 endif()
 
 if(CT_BUILD_PYTHON)
@@ -311,6 +324,11 @@ if(BUILD_TESTS)
       )
       ct_apply_strict_compile_options(ct_mujoco_test)
       add_test(NAME ct_mujoco_test COMMAND ct_mujoco_test)
+    endif()
+
+    if(CT_BUILD_BENCHMARKS)
+      add_test(NAME ct_bench_double_pendulum COMMAND ct_bench_double_pendulum)
+      add_test(NAME ct_bench_quadrotor COMMAND ct_bench_quadrotor)
     endif()
   endif()
 endif()

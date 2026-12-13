@@ -68,15 +68,32 @@ def compile_ode(
     nu: int,
     body: str,
     *,
+    lin_body: str = "",
     preamble: str = "",
     compiler: str | None = None,
     extra_cflags: Iterable[str] = (),
 ) -> RK4Integrator:
-    """Compile a C/C++ continuous ODE body into a native RK4Integrator.
+    """Compile a C/C++ continuous ODE (and optional Jacobian) into an RK4Integrator.
 
-    The snippet `body` receives `(double t, const double* x, const double* u, double* dx)`
-    and must write `nx` state derivatives into `dx[0..nx-1]`.
+    `body` receives `(double t, const double* x, const double* u, double* dx)`
+    and writes `nx` state derivatives into `dx[0..nx-1]`.
+    Optional `lin_body` receives `(double t, const double* x, const double* u, double* A, double* B)`
+    in column-major order (`A[j * nx + i]`, `B[j * nx + i]`) for exact RK4 variational sensitivities.
     """
+    lin_code = ""
+    lin_sym = ""
+    if lin_body.strip():
+        lin_sym = "ct_ode_lin"
+        lin_code = f"""
+extern "C" void ct_ode_lin(double t, const double* x, const double* u, double* A, double* B) {{
+  (void)t;
+  (void)x;
+  (void)u;
+  (void)A;
+  (void)B;
+{lin_body}
+}}
+"""
     source = f"""#include <cmath>
 #include <math.h>
 {preamble}
@@ -87,9 +104,10 @@ extern "C" void ct_ode(double t, const double* x, const double* u, double* dx) {
   (void)dx;
 {body}
 }}
+{lin_code}
 """
     so_path = _compile_shared(source, compiler, extra_cflags)
-    return RK4Integrator.from_c_library(nx, nu, str(so_path), "ct_ode")
+    return RK4Integrator.from_c_library(nx, nu, str(so_path), "ct_ode", lin_sym)
 
 
 def compile_discrete_dynamics(
@@ -100,6 +118,7 @@ def compile_discrete_dynamics(
     lin_body: str = "",
     preamble: str = "",
     fd_eps: float = 1e-6,
+    fd_scheme=None,
     compiler: str | None = None,
     extra_cflags: Iterable[str] = (),
 ) -> DiscreteDynamics:
@@ -135,5 +154,8 @@ extern "C" void ct_step(double t, const double* x, const double* u, double* x_ne
 }}
 {lin_code}
 """
+    from ._ct import FiniteDiffScheme
+
+    scheme = FiniteDiffScheme.Forward if fd_scheme is None else fd_scheme
     so_path = _compile_shared(source, compiler, extra_cflags)
-    return DiscreteDynamics.from_c_library(nx, nu, str(so_path), "ct_step", lin_sym, fd_eps)
+    return DiscreteDynamics.from_c_library(nx, nu, str(so_path), "ct_step", lin_sym, fd_eps, scheme)

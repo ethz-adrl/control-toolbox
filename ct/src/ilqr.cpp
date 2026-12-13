@@ -574,8 +574,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     lq_prob_.has_x_bounds = has_x_bounds_;
     for (int k = 0; k < horizon_; ++k) {
       const double t_k = t0 + static_cast<double>(k) * dt_;
-      dynamics_.Linearize(t_k, x_nom_[k], u_nom_[k], lq_prob_.A[k],
-                          lq_prob_.B[k]);
+      dynamics_.LinearizeAt(t_k, x_nom_[k], u_nom_[k], x_nom_[k + 1],
+                            lq_prob_.A[k], lq_prob_.B[k]);
       lq_prob_.b[k].setZero();
       cost_.QuadraticizeStage(k, t_k, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
                               lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k],

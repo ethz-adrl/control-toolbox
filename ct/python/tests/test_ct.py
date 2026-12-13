@@ -211,3 +211,24 @@ def test_trajectory_reference_analytic_cost_and_compile_ode():
     ares, _ = ilqr_a.solve(np.array([0.5, 0.0]))
     assert ares.converged
     assert np.linalg.norm(ilqr_a.x_trajectory[-1]) < 0.05
+
+    # Continuous ODE + continuous Jacobian compiled together -> exact RK4 variational sensitivities.
+    rk4_var = ct.compile_ode(
+        2,
+        1,
+        body="dx[0] = x[1]; dx[1] = -9.81 * std::sin(x[0]) - 0.1 * x[1] + u[0];",
+        lin_body=(
+            "A[0] = 0.0; A[1] = -9.81 * std::cos(x[0]); "
+            "A[2] = 1.0; A[3] = -0.1; "
+            "B[0] = 0.0; B[1] = 1.0;"
+        ),
+    )
+    assert rk4_var.has_analytic_jacobian
+    dyn_var = rk4_var.as_discrete_dynamics(dt, substeps=2)
+    assert dyn_var.has_analytic_jacobian
+    A_var, B_var = dyn_var.linearize(0.0, np.array([0.4, -0.2]), np.array([0.5]))
+    A_cen, B_cen = rk4.as_discrete_dynamics(dt, substeps=2, fd_scheme=ct.FiniteDiffScheme.Central).linearize(
+        0.0, np.array([0.4, -0.2]), np.array([0.5])
+    )
+    assert np.max(np.abs(A_var - A_cen)) < 1e-9
+    assert np.max(np.abs(B_var - B_cen)) < 1e-9

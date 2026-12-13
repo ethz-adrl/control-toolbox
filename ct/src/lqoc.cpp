@@ -597,6 +597,9 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
   return true;
 }
 
+// TODO(markusgft): Add fast bounded QP paths (see TODO.md): HPIPM
+// primal-dual warm-starting across iLQR/MPC iterations and a native
+// projected-Newton / Box-DDP solver when only input box bounds are active.
 bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
 #ifdef CT_USE_HPIPM
   const int nx = p.nx;

@@ -362,6 +362,9 @@ TEST(RealtimeNoMallocTest, CLibraryDynamicsZeroMalloc) {
   DiscreteDynamics ode_dyn = rk4.AsDiscreteDynamics(0.02, 2);
   DiscreteDynamics lin_dyn = DiscreteDynamics::FromCLibrary(
       2, 1, CT_TEST_DYN_PLUGIN_PATH, "ct_step", "ct_lin");
+  RK4Integrator rk4_jac = RK4Integrator::FromCLibrary(
+      2, 1, CT_TEST_DYN_PLUGIN_PATH, "ct_ode", "ct_ode_lin");
+  DiscreteDynamics var_dyn = rk4_jac.AsDiscreteDynamics(0.02, 2);
 
   Vector x(2), u(1), xn(2);
   x << 0.2, -0.1;
@@ -372,9 +375,11 @@ TEST(RealtimeNoMallocTest, CLibraryDynamicsZeroMalloc) {
     RealtimeNoMallocGuard guard;
     for (int k = 0; k < 10; ++k) {
       ode_dyn.Evaluate(0.0, x, u, xn);
-      ode_dyn.Linearize(0.0, x, u, A, B);
+      ode_dyn.LinearizeAt(0.0, x, u, xn, A, B);
       lin_dyn.Evaluate(0.0, x, u, xn);
       lin_dyn.Linearize(0.0, x, u, A, B);
+      var_dyn.Evaluate(0.0, x, u, xn);
+      var_dyn.Linearize(0.0, x, u, A, B);
     }
     EXPECT_EQ(g_cpp_alloc_count, 0);
   }

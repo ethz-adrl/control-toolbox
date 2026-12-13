@@ -16,6 +16,8 @@ set(_ct_format_globs
   "${_CT_DEV_ROOT}/ct/src/*.cpp"
   "${_CT_DEV_ROOT}/ct/tools/*.cpp"
   "${_CT_DEV_ROOT}/ct/examples/*.cpp"
+  "${_CT_DEV_ROOT}/ct/benchmarks/*.hpp"
+  "${_CT_DEV_ROOT}/ct/benchmarks/*.cpp"
   "${_CT_DEV_ROOT}/ct/test/*.cpp"
   "${_CT_DEV_ROOT}/ct/python/*.cpp"
 )
@@ -59,6 +61,7 @@ file(GLOB_RECURSE _CT_TIDY_FILES
   "${_CT_DEV_ROOT}/ct/src/*.cpp"
   "${_CT_DEV_ROOT}/ct/tools/*.cpp"
   "${_CT_DEV_ROOT}/ct/examples/*.cpp"
+  "${_CT_DEV_ROOT}/ct/benchmarks/*.cpp"
 )
 find_program(CLANG_TIDY_BIN NAMES clang-tidy clang-tidy-21 clang-tidy-18)
 find_program(XARGS_BIN NAMES xargs)

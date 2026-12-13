@@ -213,13 +213,19 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("u_ff", &ct::StateFeedbackPolicy::u_ff)
       .def_prop_ro("K", &ct::StateFeedbackPolicy::K);
 
+  nb::enum_<ct::FiniteDiffLinearizer::Scheme>(
+      m, "FiniteDiffScheme",
+      "Finite-difference stencil for fallback dynamics linearization.")
+      .value("Central", ct::FiniteDiffLinearizer::Scheme::kCentral)
+      .value("Forward", ct::FiniteDiffLinearizer::Scheme::kForward);
+
   nb::class_<ct::DiscreteDynamics>(
       m, "DiscreteDynamics", nb::dynamic_attr(),
       "Discrete-time dynamics x_{k+1} = f(t, x_k, u_k) and its linearization.")
       .def_static(
           "from_callable",
           [](int nx, int nu, nb::callable step_fn, nb::object linearize_fn,
-             double fd_eps) {
+             double fd_eps, ct::FiniteDiffLinearizer::Scheme fd_scheme) {
             nb::object out = nb::cast(ct::DiscreteDynamics(
                 nx, nu,
                 [](double, const ct::ConstVectorRef&, const ct::ConstVectorRef&,
@@ -232,16 +238,18 @@ NB_MODULE(_ct, m) {
             }
             nb::cast<ct::DiscreteDynamics&>(out).Configure(
                 nx, nu, WrapStepSlot(nx, std::move(step_slot)),
-                std::move(lin_cpp), fd_eps);
+                std::move(lin_cpp), fd_eps, fd_scheme);
             return out;
           },
           "nx"_a, "nu"_a, "step_fn"_a, "linearize_fn"_a = nb::none(),
           "fd_eps"_a = 1e-6,
+          "fd_scheme"_a = ct::FiniteDiffLinearizer::Scheme::kForward,
           "Construct DiscreteDynamics from Python step (and optional "
           "linearize) callables.")
       .def_static("from_c_library", &ct::DiscreteDynamics::FromCLibrary, "nx"_a,
                   "nu"_a, "library_path"_a, "step_symbol"_a = "ct_step",
                   "lin_symbol"_a = "", "fd_eps"_a = 1e-6,
+                  "fd_scheme"_a = ct::FiniteDiffLinearizer::Scheme::kForward,
                   "Load native C-ABI discrete step (and optional column-major "
                   "Jacobian) from a shared library.")
       .def_prop_ro("nx", &ct::DiscreteDynamics::nx)
@@ -274,25 +282,33 @@ NB_MODULE(_ct, m) {
       "Fixed-step 4th-order Runge-Kutta integrator for x_dot = f(t, x, u).")
       .def_static(
           "from_continuous",
-          [](int nx, int nu, nb::callable ode_fn) {
+          [](int nx, int nu, nb::callable ode_fn, nb::object jacobian_fn) {
             nb::object out = nb::cast(ct::RK4Integrator(
                 nx, nu,
                 [](double, const ct::ConstVectorRef&, const ct::ConstVectorRef&,
                    ct::VectorRef) {}));
             auto slot = AttachPyCallable(out, nb::object(ode_fn));
+            ct::LinearizeFn jac_cpp;
+            if (!jacobian_fn.is_none()) {
+              auto jac_slot = AttachPyCallable(out, jacobian_fn);
+              jac_cpp = WrapLinearizeSlot(nx, nu, std::move(jac_slot));
+            }
             nb::cast<ct::RK4Integrator&>(out).Configure(
-                nx, nu, WrapOdeSlot(nx, std::move(slot)));
+                nx, nu, WrapOdeSlot(nx, std::move(slot)), std::move(jac_cpp));
             return out;
           },
-          "nx"_a, "nu"_a, "ode_fn"_a,
-          "Construct RK4Integrator from a Python ODE callback ode_fn(t, x, u) "
-          "-> x_dot.")
+          "nx"_a, "nu"_a, "ode_fn"_a, "jacobian_fn"_a = nb::none(),
+          "Construct RK4Integrator from Python ODE callback ode_fn(t, x, u) "
+          "and optional continuous Jacobian jacobian_fn(t, x, u) -> (Ac, Bc).")
       .def_static("from_c_library", &ct::RK4Integrator::FromCLibrary, "nx"_a,
                   "nu"_a, "library_path"_a, "ode_symbol"_a = "ct_ode",
-                  "Load native C-ABI ODE void fn(double t, const double* x, "
-                  "const double* u, double* dx) with zero Python callbacks.")
+                  "lin_symbol"_a = "",
+                  "Load native C-ABI ODE and optional continuous Jacobian "
+                  "(Ac, Bc) with zero Python callbacks.")
       .def_prop_ro("nx", &ct::RK4Integrator::nx)
       .def_prop_ro("nu", &ct::RK4Integrator::nu)
+      .def_prop_ro("has_analytic_jacobian",
+                   &ct::RK4Integrator::has_analytic_jacobian)
       .def(
           "step",
           [](const ct::RK4Integrator& self, double t, double dt,
@@ -307,14 +323,15 @@ NB_MODULE(_ct, m) {
       .def(
           "as_discrete_dynamics",
           [](nb::handle_t<ct::RK4Integrator> self, double dt, int substeps,
-             double fd_eps) {
+             double fd_eps, ct::FiniteDiffLinearizer::Scheme fd_scheme) {
             nb::object out = nb::cast(
                 nb::cast<const ct::RK4Integrator&>(self).AsDiscreteDynamics(
-                    dt, substeps, fd_eps));
+                    dt, substeps, fd_eps, fd_scheme));
             InheritKeepalive(out, self);
             return nb::typed<nb::object, ct::DiscreteDynamics>(out);
           },
           "dt"_a, "substeps"_a = 1, "fd_eps"_a = 1e-6,
+          "fd_scheme"_a = ct::FiniteDiffLinearizer::Scheme::kForward,
           "Wrap this integrator with fixed (dt, substeps) as a "
           "DiscreteDynamics.");
 

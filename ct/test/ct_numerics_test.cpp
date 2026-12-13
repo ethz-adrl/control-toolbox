@@ -476,6 +476,22 @@ TEST(NumericsTest, CLibraryDynamicsAndRk4LoadAndSolve) {
   EXPECT_NEAR(A(0, 1), 0.05, 1e-12);
   EXPECT_NEAR(B(1, 0), 0.05, 1e-12);
 
+  RK4Integrator rk4_jac = RK4Integrator::FromCLibrary(
+      2, 1, CT_TEST_DYN_PLUGIN_PATH, "ct_ode", "ct_ode_lin");
+  EXPECT_TRUE(rk4_jac.has_analytic_jacobian());
+  DiscreteDynamics var_dyn = rk4_jac.AsDiscreteDynamics(0.02, 2);
+  EXPECT_TRUE(var_dyn.has_analytic_jacobian());
+  DiscreteDynamics cen_dyn = rk4.AsDiscreteDynamics(
+      0.02, 2, 1e-6, FiniteDiffLinearizer::Scheme::kCentral);
+  Matrix A_var(2, 2), B_var(2, 1), A_cen(2, 2), B_cen(2, 1);
+  Vector x_v(2), u_v(1);
+  x_v << 0.4, -0.25;
+  u_v << 0.6;
+  var_dyn.Linearize(0.0, x_v, u_v, A_var, B_var);
+  cen_dyn.Linearize(0.0, x_v, u_v, A_cen, B_cen);
+  EXPECT_LT((A_var - A_cen).cwiseAbs().maxCoeff(), 1e-9);
+  EXPECT_LT((B_var - B_cen).cwiseAbs().maxCoeff(), 1e-9);
+
   EXPECT_THROW((void)RK4Integrator::FromCLibrary(2, 1, "/nonexistent.so"),
                std::runtime_error);
   EXPECT_THROW((void)RK4Integrator::FromCLibrary(2, 1, CT_TEST_DYN_PLUGIN_PATH,
@@ -523,6 +539,49 @@ TEST(NumericsTest, LinearOscillatorOneOuterIteration) {
     EXPECT_TRUE(res.converged);
     EXPECT_EQ(res.iterations, 1);
     EXPECT_LT(res.final_step_norm, 1e-6);
+  }
+}
+
+TEST(NumericsTest, Rk4VariationalJacobianAndForwardFdMatchCentral) {
+  auto ode = [](double t, const ConstVectorRef& x, const ConstVectorRef& u,
+                VectorRef xd) {
+    xd(0) = x(1) + 0.1 * std::sin(t);
+    xd(1) = -9.81 * std::sin(x(0)) - 0.2 * x(1) + (1.0 + 0.05 * x(0)) * u(0);
+  };
+  auto jac = [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                MatrixRef Ac, MatrixRef Bc) {
+    Ac(0, 0) = 0.0;
+    Ac(0, 1) = 1.0;
+    Ac(1, 0) = -9.81 * std::cos(x(0)) + 0.05 * u(0);
+    Ac(1, 1) = -0.2;
+    Bc(0, 0) = 0.0;
+    Bc(1, 0) = 1.0 + 0.05 * x(0);
+  };
+
+  RK4Integrator rk4_var(2, 1, ode, jac);
+  RK4Integrator rk4_fd(2, 1, ode);
+  Vector x(2), u(1), xn(2);
+  x << 0.5, -0.3;
+  u << 0.8;
+
+  for (int substeps : {1, 3}) {
+    DiscreteDynamics d_var = rk4_var.AsDiscreteDynamics(0.05, substeps);
+    DiscreteDynamics d_cen = rk4_fd.AsDiscreteDynamics(
+        0.05, substeps, 1e-6, FiniteDiffLinearizer::Scheme::kCentral);
+    DiscreteDynamics d_fwd = rk4_fd.AsDiscreteDynamics(
+        0.05, substeps, 1e-6, FiniteDiffLinearizer::Scheme::kForward);
+    Matrix A_var(2, 2), B_var(2, 1);
+    Matrix A_cen(2, 2), B_cen(2, 1);
+    Matrix A_fwd(2, 2), B_fwd(2, 1);
+    d_var.Evaluate(0.2, x, u, xn);
+    d_var.Linearize(0.2, x, u, A_var, B_var);
+    d_cen.Linearize(0.2, x, u, A_cen, B_cen);
+    d_fwd.LinearizeAt(0.2, x, u, xn, A_fwd, B_fwd);
+
+    EXPECT_LT((A_var - A_cen).cwiseAbs().maxCoeff(), 1e-9);
+    EXPECT_LT((B_var - B_cen).cwiseAbs().maxCoeff(), 1e-9);
+    EXPECT_LT((A_fwd - A_var).cwiseAbs().maxCoeff(), 1e-5);
+    EXPECT_LT((B_fwd - B_var).cwiseAbs().maxCoeff(), 1e-5);
   }
 }
 

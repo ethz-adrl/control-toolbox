@@ -28,4 +28,4 @@ CheckOptions:
   - key: performance-unnecessary-value-param.AllowedTypes
     value: 'ct::VectorRef;ct::MatrixRef;VectorRef;MatrixRef;Eigen::Ref<Eigen::Matrix<double, -1, 1>>;Eigen::Ref<Eigen::Matrix<double, -1, -1>>'
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/ct/(include|src|tools|examples)/.*'
+HeaderFilterRegex: '.*/ct/(include|src|tools|examples|benchmarks)/.*'

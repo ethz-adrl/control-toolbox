@@ -57,3 +57,17 @@ cost = ct.CostModel.quadratic(np.diag([20.0, 2.0]), np.array([[0.05]]), np.diag(
 ilqr = ct.ILQR(dyn, cost, 50, 0.02)
 sol, policy = ilqr.solve(np.array([0.8, 0.0]))
 ```
+
+### Standard Benchmarks (`Double Pendulum` & `Quadrotor`)
+First-party C++ and Python (`ct.compile_ode`) benchmarks are included in `ct/benchmarks/` and built when `CT_BUILD_BENCHMARKS=ON` (enabled by `ct`, `dev`, `clang`, and `asan` presets):
+```bash
+# C++ benchmarks (also executed by CTest)
+./build/dev/ct/ct_bench_double_pendulum
+./build/dev/ct/ct_bench_quadrotor
+
+# Python JIT benchmarks (requires built/installed ct package + g++/clang++)
+python3 ct/benchmarks/double_pendulum_benchmark.py
+python3 ct/benchmarks/quadrotor_benchmark.py
+```
+
+See [TODO.md](TODO.md) for tracked solver optimization items (including bounded Box-DDP / warm-started QP backends).
