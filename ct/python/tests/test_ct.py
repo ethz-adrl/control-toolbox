@@ -266,3 +266,202 @@ def test_semi_implicit_and_implicit_integrators():
     res, _ = ilqr.solve(np.array([0.4, 0.0]))
     assert res.converged
     assert np.linalg.norm(ilqr.x_trajectory[-1]) < 0.05
+
+
+def test_phase1_lti_switched_ode45_and_auto_jacobian():
+    Ac = np.array([[0.0, 1.0], [0.0, 0.0]])
+    Bc = np.array([[0.0], [1.0]])
+    disc = ct.exact_discretize(Ac, Bc, 0.2)
+    assert np.allclose(disc.A_d, [[1.0, 0.2], [0.0, 1.0]], atol=1e-12)
+    assert np.allclose(disc.B_d, [[0.02], [0.2]], atol=1e-12)
+
+    m0 = ct.DiscreteDynamics.from_continuous_lti(Ac, Bc, 0.1)
+    m1 = ct.DiscreteDynamics.from_second_order(1, wn=2.0, zeta=0.2, dt=0.1)
+    seq = ct.PhaseSequence(0)
+    seq.add_switch(0.3, 1)
+    sw = ct.DiscreteDynamics.from_switched(2, 1, [m0, m1], seq)
+    A0, _ = sw.linearize(0.1, np.zeros(2), np.zeros(1))
+    A1, _ = sw.linearize(0.3, np.zeros(2), np.zeros(1))
+    assert not np.allclose(A0, A1)
+
+    ode = ct.compile_ode(
+        2,
+        1,
+        body="dx[0] = x[1]; dx[1] = -9.81 * sin(x[0]) + u[0];",
+        auto_jacobian=True,
+        integrator="rk4",
+    )
+    assert ode.has_analytic_jacobian
+    rk_dyn = ode.as_discrete_dynamics(0.02)
+    A_ad, B_ad = rk_dyn.linearize(0.0, np.array([0.4, -0.3]), np.array([1.2]))
+
+    ode_fd = ct.compile_ode(
+        2,
+        1,
+        body="dx[0] = x[1]; dx[1] = -9.81 * sin(x[0]) + u[0];",
+        auto_jacobian=False,
+        integrator="rk4",
+    )
+    A_fd, B_fd = ode_fd.as_discrete_dynamics(
+        0.02, fd_scheme=ct.FiniteDiffScheme.Central
+    ).linearize(0.0, np.array([0.4, -0.3]), np.array([1.2]))
+    assert np.max(np.abs(A_ad - A_fd)) < 1e-8
+    assert np.max(np.abs(B_ad - B_fd)) < 1e-8
+
+    dd_ad = ct.compile_discrete_dynamics(
+        2,
+        1,
+        step_body="x_next[0] = x[0] + 0.05 * x[1]; x_next[1] = x[1] + 0.05 * (u[0] * cos(x[0]) - x[0]);",
+        auto_jacobian=True,
+    )
+    A_d, B_d = dd_ad.linearize(0.0, np.array([0.5, 0.2]), np.array([1.5]))
+    assert np.isclose(B_d[1, 0], 0.05 * np.cos(0.5), atol=1e-12)
+
+    ode45 = ct.ODE45Integrator.from_continuous(
+        1, 1, lambda t, x, u: np.array([-2.0 * x[0] + u[0]])
+    )
+    opts = ct.ODE45Options()
+    opts.abs_tol = 1e-10
+    opts.rel_tol = 1e-9
+    ode45.set_options(opts)
+    x_end, ok = ode45.integrate(0.0, 1.5, np.array([2.0]), np.array([0.0]))
+    assert ok
+    assert np.isclose(x_end[0], 2.0 * np.exp(-3.0), atol=1e-7)
+
+    _, stopped = ode45.integrate(
+        0.0, 1.5, np.array([2.0]), np.array([0.0]), observer=lambda t, x: x[0] >= 1.0
+    )
+    assert not stopped
+
+
+def test_phase2_time_varying_costs_dob_and_io(tmp_path):
+    import json
+
+    dyn = ct.DiscreteDynamics.from_second_order(1, wn=1.5, zeta=0.2, dt=0.05)
+    Q = np.diag([15.0, 1.0])
+    R = np.array([[0.05]])
+    cost = ct.CostModel.composite(2, 1)
+    cost.add_stage_term(
+        ct.CostTerm.quadratic_time_varying(
+            Q, R, lambda t: (np.array([np.sin(2.0 * np.pi * t), 0.0]), np.zeros(1))
+        ),
+        ct.TimeActivation.linear(0.0, 2.0, 0.5, 2.0),
+    )
+    cost.add_stage_term(
+        ct.CostTerm.state_barrier(np.array([-1.5, -5.0]), np.array([1.5, 5.0]), weight=5.0),
+        ct.TimeActivation.constant(),
+    )
+    cost.add_terminal_term(ct.CostTerm.quadratic(Q, R), ct.TimeActivation.constant())
+
+    ilqr = ct.ILQR(dyn, cost, 30, 0.05)
+    res, _ = ilqr.solve(np.zeros(2))
+    assert res.converged
+
+    dob = ct.DisturbanceObserver()
+    dob.configure_linear(
+        np.array([[0.9]]),
+        np.array([[0.5]]),
+        np.array([[1.0]]),
+        np.array([[1e-4]]),
+        np.array([[1e-2]]),
+        np.array([[1e-4]]),
+        np.zeros(1),
+        np.zeros(1),
+        np.eye(2),
+    )
+    x_true = 0.0
+    for k in range(30):
+        dob.predict(0.05 * k, np.array([0.2]))
+        x_true = 0.9 * x_true + 0.5 * (0.2 + 0.5)
+        dob.update(0.05 * (k + 1), np.array([x_true]))
+    assert abs(dob.disturbance[0] - 0.5) < 0.03
+
+    rec = ct.TrajectoryRecord()
+    rec.time = [0.05 * k for k in range(31)]
+    rec.x = ilqr.x_trajectory
+    rec.u = ilqr.u_trajectory
+    diag = ct.DiagnosticsRecord()
+    diag.solver = "ILQR"
+    diag.converged = res.converged
+    diag.iterations = res.iterations
+    diag.final_cost = res.final_cost
+
+    csv_file = tmp_path / "traj.csv"
+    json_file = tmp_path / "traj.json"
+    ct.write_trajectory_csv(str(csv_file), rec)
+    ct.write_trajectory_json(str(json_file), rec, diag)
+    loaded = json.loads(json_file.read_text())
+    assert loaded["diagnostics"]["solver"] == "ILQR"
+    assert len(loaded["x"]) == 31
+    assert "t,x0,x1,u0" in csv_file.read_text()
+
+
+def test_phase3_fhdtlqr_constraints_and_gnms():
+    A = np.array([[0.0, 1.0], [0.0, 0.0]])
+    B = np.array([[0.0], [1.0]])
+    Q = np.eye(2)
+    R = np.array([[0.25]])
+    Qf = 2.0 * np.eye(2)
+
+    fh = ct.FHDTLQR(2, 1)
+    res_fh = fh.solve(A, B, Q, R, Qf, 0.0, 10.0, 200)
+    assert res_fh.converged
+    care_res = ct.lqr(A, B, Q, R)
+    assert np.max(np.abs(res_fh.K[0] - care_res.K)) < 1e-5
+
+    res_tv = fh.solve_tv(
+        2, 1, lambda t: (A, B, Q * (1.0 + 0.1 * t), R, np.zeros((2, 1))), Qf, 0.0, 1.0, 40
+    )
+    assert res_tv.converged
+    assert np.allclose(res_tv.P[-1], Qf, atol=1e-12)
+
+    dyn = ct.DiscreteDynamics.from_second_order(1, wn=1.5, zeta=0.2, dt=0.05)
+    cost = ct.CostModel.quadratic(Q, R * 0.2, Qf * 2.0)
+
+    ilqr = ct.ILQR(dyn, cost, 30, 0.05)
+    goal = np.array([0.4, 0.0])
+    ilqr.add_terminal_constraint(2, lambda t, x: x, goal, goal)
+    opts = ct.ILQROptions()
+    opts.max_iterations = 60
+    opts.constraint_tolerance = 1e-3
+    ilqr.set_options(opts)
+    r_con, _ = ilqr.solve(np.array([1.0, 0.0]))
+    assert r_con.converged
+    assert np.linalg.norm(ilqr.x_trajectory[-1] - goal) < 1e-2
+
+    gnms = ct.GNMS(dyn, cost, 25, 0.05)
+    gnms.set_initial_guess([np.array([2.5, -1.5])] * 26, [np.array([1.0])] * 25)
+    r_gnms, pol_gnms = gnms.solve(np.array([1.0, 0.0]))
+    assert r_gnms.converged
+    assert r_gnms.initial_defect_l1 > 1.0
+    assert r_gnms.final_defect_l1 < 1e-9
+    assert r_gnms.iterations == 1
+    assert np.all(np.isfinite(pol_gnms.evaluate(0.0, np.array([1.0, 0.0]))))
+
+
+def test_phase4_sparse_dms_solver():
+    assert ct.DmsSolver.has_ipopt_support() == ct.HAS_IPOPT
+    if not ct.HAS_IPOPT:
+        return
+
+    dyn = ct.DiscreteDynamics.from_second_order(1, wn=2.0, zeta=0.2, dt=0.05)
+    Q = np.eye(2) * 10.0
+    R = np.array([[0.1]])
+    Qf = np.eye(2) * 20.0
+    cost = ct.CostModel.quadratic(Q, R, Qf)
+
+    dms = ct.DmsSolver(dyn, cost, 25, 0.05)
+    res, _ = dms.solve(np.array([1.0, -0.4]))
+    assert res.converged
+    assert res.max_defect_norm < 1e-9
+
+    ilqr = ct.ILQR(dyn, cost, 25, 0.05)
+    r_ilqr, _ = ilqr.solve(np.array([1.0, -0.4]))
+    assert np.isclose(res.final_cost, r_ilqr.final_cost, atol=1e-7)
+
+    # Terminal constraint with sparse DMS
+    goal = np.array([0.4, 0.0])
+    dms.add_terminal_constraint(2, lambda t, x: x, goal, goal)
+    res_c, _ = dms.solve(np.array([0.0, 0.0]))
+    assert res_c.converged
+    assert np.linalg.norm(dms.x_trajectory[-1] - goal) < 1e-6

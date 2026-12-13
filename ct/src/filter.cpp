@@ -392,4 +392,192 @@ const Vector& SteadyStateKalmanFilter::Update(const ConstVectorRef& y) {
   return x_;
 }
 
+void DisturbanceObserver::Configure(
+    DiscreteDynamics dynamics, int ny, MeasurementFn h_fn,
+    const ConstMatrixRef& Q_x, const ConstMatrixRef& Q_d,
+    const ConstMatrixRef& R, const ConstVectorRef& x0, const ConstVectorRef& d0,
+    const ConstMatrixRef& P0, Mode mode, const ConstMatrixRef& Bd,
+    MeasurementJacobianFn dh_dx_fn, double forgetting_factor, double fd_eps) {
+  if (!h_fn) {
+    throw std::invalid_argument("DisturbanceObserver h_fn must not be empty");
+  }
+  if (!std::isfinite(forgetting_factor) || forgetting_factor <= 0.0 ||
+      forgetting_factor > 1.0) {
+    throw std::invalid_argument(
+        "DisturbanceObserver forgetting_factor must be in (0, 1]");
+  }
+
+  auto state = std::make_shared<Impl>();
+  state->nx = dynamics.nx();
+  state->nu = dynamics.nu();
+  state->ny = ny;
+  state->mode = mode;
+  state->gamma = forgetting_factor;
+  detail::CheckPositive(state->ny, "ny");
+
+  if (mode == Mode::kStateDisturbance) {
+    state->nd = state->nx;
+    state->Bd = Matrix::Identity(state->nx, state->nx);
+  } else if (mode == Mode::kInputDisturbance) {
+    state->nd = state->nu;
+    state->Bd = Matrix();
+  } else {
+    detail::CheckPositive(static_cast<int>(Bd.cols()), "Bd cols");
+    detail::CheckShape(Bd, state->nx, static_cast<int>(Bd.cols()), "Bd");
+    state->nd = static_cast<int>(Bd.cols());
+    state->Bd = Bd;
+  }
+
+  const int nx = state->nx;
+  const int nd = state->nd;
+  const int nu = state->nu;
+  detail::CheckShape(Q_x, nx, nx, "Q_x");
+  detail::CheckShape(Q_d, nd, nd, "Q_d");
+  detail::CheckShape(R, ny, ny, "R");
+  detail::CheckSize(x0, nx, "x0");
+  detail::CheckSize(d0, nd, "d0");
+
+  const int na = nx + nd;
+  detail::CheckShape(P0, na, na, "P0");
+
+  state->nom_dynamics = std::move(dynamics);
+  state->nom_h_fn = std::move(h_fn);
+  state->nom_dh_dx_fn = std::move(dh_dx_fn);
+  state->u_eff.resize(nu);
+  state->A_nom.resize(nx, nx);
+  state->B_nom.resize(nx, nu);
+  state->H_nom.resize(ny, nx);
+
+  impl_ = state;
+  x_est_.resize(nx);
+  d_est_.resize(nd);
+
+  Matrix Q_aug = Matrix::Zero(na, na);
+  Q_aug.topLeftCorner(nx, nx) = Q_x;
+  Q_aug.bottomRightCorner(nd, nd) = Q_d;
+
+  Vector xi0(na);
+  xi0.head(nx) = x0;
+  xi0.tail(nd) = d0;
+
+  DiscreteDynamics aug_dyn(
+      na, nu,
+      [state](double t, const ConstVectorRef& xi, const ConstVectorRef& u,
+              VectorRef xi_next) {
+        if (state->mode == Mode::kInputDisturbance) {
+          state->u_eff.noalias() = u + xi.tail(state->nd);
+          state->nom_dynamics.Evaluate(t, xi.head(state->nx), state->u_eff,
+                                       xi_next.head(state->nx));
+        } else {
+          state->nom_dynamics.Evaluate(t, xi.head(state->nx), u,
+                                       xi_next.head(state->nx));
+          xi_next.head(state->nx).noalias() += state->Bd * xi.tail(state->nd);
+        }
+        xi_next.tail(state->nd).noalias() = state->gamma * xi.tail(state->nd);
+      },
+      [state](double t, const ConstVectorRef& xi, const ConstVectorRef& u,
+              MatrixRef A_aug, MatrixRef B_aug) {
+        A_aug.setZero();
+        B_aug.setZero();
+        if (state->mode == Mode::kInputDisturbance) {
+          state->u_eff.noalias() = u + xi.tail(state->nd);
+          state->nom_dynamics.Linearize(t, xi.head(state->nx), state->u_eff,
+                                        MatrixRef(state->A_nom),
+                                        MatrixRef(state->B_nom));
+          A_aug.topRightCorner(state->nx, state->nd) = state->B_nom;
+        } else {
+          state->nom_dynamics.Linearize(t, xi.head(state->nx), u,
+                                        MatrixRef(state->A_nom),
+                                        MatrixRef(state->B_nom));
+          A_aug.topRightCorner(state->nx, state->nd) = state->Bd;
+        }
+        A_aug.topLeftCorner(state->nx, state->nx) = state->A_nom;
+        A_aug.bottomRightCorner(state->nd, state->nd)
+            .diagonal()
+            .setConstant(state->gamma);
+        B_aug.topRows(state->nx) = state->B_nom;
+      });
+
+  MeasurementFn aug_h = [state](double t, const ConstVectorRef& xi,
+                                VectorRef y) {
+    state->nom_h_fn(t, xi.head(state->nx), y);
+  };
+
+  MeasurementJacobianFn aug_dh;
+  if (state->nom_dh_dx_fn) {
+    aug_dh = [state](double t, const ConstVectorRef& xi, MatrixRef H_aug) {
+      H_aug.setZero();
+      state->nom_dh_dx_fn(t, xi.head(state->nx), MatrixRef(state->H_nom));
+      H_aug.leftCols(state->nx) = state->H_nom;
+    };
+  }
+
+  ekf_.Configure(std::move(aug_dyn), ny, std::move(aug_h), Q_aug, R, xi0, P0,
+                 std::move(aug_dh), fd_eps);
+  SyncViews();
+}
+
+void DisturbanceObserver::ConfigureLinear(
+    const ConstMatrixRef& A, const ConstMatrixRef& B, const ConstMatrixRef& C,
+    const ConstMatrixRef& Q_x, const ConstMatrixRef& Q_d,
+    const ConstMatrixRef& R, const ConstVectorRef& x0, const ConstVectorRef& d0,
+    const ConstMatrixRef& P0, Mode mode, const ConstMatrixRef& Bd,
+    double forgetting_factor) {
+  const int nx = static_cast<int>(A.rows());
+  const int ny = static_cast<int>(C.rows());
+  detail::CheckShape(C, ny, nx, "C");
+  DiscreteDynamics dyn = DiscreteDynamics::FromLTI(A, B);
+  Matrix C_copy = C;
+  MeasurementFn h_fn = [C_copy](double, const ConstVectorRef& x, VectorRef y) {
+    y.noalias() = C_copy * x;
+  };
+  MeasurementJacobianFn dh_fn = [C_copy](double, const ConstVectorRef&,
+                                         MatrixRef H) { H = C_copy; };
+  Configure(std::move(dyn), ny, std::move(h_fn), Q_x, Q_d, R, x0, d0, P0, mode,
+            Bd, std::move(dh_fn), forgetting_factor);
+}
+
+void DisturbanceObserver::Reset(const ConstVectorRef& x0,
+                                const ConstVectorRef& d0,
+                                const ConstMatrixRef& P0) {
+  if (!impl_) {
+    throw std::runtime_error("DisturbanceObserver is not configured");
+  }
+  detail::CheckSize(x0, impl_->nx, "x0");
+  detail::CheckSize(d0, impl_->nd, "d0");
+  detail::CheckShape(P0, impl_->nx + impl_->nd, impl_->nx + impl_->nd, "P0");
+  Vector xi0(impl_->nx + impl_->nd);
+  xi0.head(impl_->nx) = x0;
+  xi0.tail(impl_->nd) = d0;
+  ekf_.Reset(xi0, P0);
+  SyncViews();
+}
+
+const Vector& DisturbanceObserver::Predict(double t, const ConstVectorRef& u) {
+  ekf_.Predict(t, u);
+  SyncViews();
+  return x_est_;
+}
+
+bool DisturbanceObserver::TryUpdate(double t, const ConstVectorRef& y) {
+  const bool ok = ekf_.TryUpdate(t, y);
+  SyncViews();
+  return ok;
+}
+
+const Vector& DisturbanceObserver::Update(double t, const ConstVectorRef& y) {
+  ekf_.Update(t, y);
+  SyncViews();
+  return x_est_;
+}
+
+void DisturbanceObserver::SyncViews() {
+  if (!impl_) {
+    return;
+  }
+  const Vector& aug = ekf_.state();
+  x_est_ = aug.head(impl_->nx);
+  d_est_ = aug.tail(impl_->nd);
+}
+
 }  // namespace ct

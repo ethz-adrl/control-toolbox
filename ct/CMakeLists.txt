@@ -27,6 +27,7 @@ endif()
 
 option(BUILD_TESTS "Build Control Toolbox unit tests" ${CT_LIB_IS_TOP_LEVEL})
 option(CT_ENABLE_HPIPM "Enable HPIPM/BLASFEO QP solver when found" ON)
+option(CT_ENABLE_IPOPT "Enable optional IPOPT sparse DMS solver when found" ON)
 option(CT_ENABLE_MUJOCO "Enable optional MuJoCo bridge when found" ON)
 option(CT_BUILD_CLI "Build ct-solve JSON CLI tool" ON)
 option(CT_BUILD_EXAMPLES "Build ct::ct minimal examples" ${BUILD_EXAMPLES})
@@ -47,6 +48,36 @@ if(CT_ENABLE_HPIPM)
     message(STATUS "ct::ct enabled with HPIPM + BLASFEO")
   else()
     message(STATUS "ct::ct building without HPIPM (Riccati backend only)")
+  endif()
+endif()
+
+set(CT_HAVE_IPOPT FALSE)
+set(CT_IPOPT_LIBS "")
+set(CT_IPOPT_INC_DIRS "")
+set(CT_IPOPT_DEFS "")
+if(CT_ENABLE_IPOPT)
+  find_package(PkgConfig QUIET)
+  if(PkgConfig_FOUND)
+    pkg_check_modules(CT_IPOPT_PKG QUIET ipopt)
+  endif()
+  if(CT_IPOPT_PKG_FOUND)
+    set(CT_HAVE_IPOPT TRUE)
+    set(CT_IPOPT_LIBS ${CT_IPOPT_PKG_LINK_LIBRARIES})
+    set(CT_IPOPT_INC_DIRS ${CT_IPOPT_PKG_INCLUDE_DIRS})
+    set(CT_IPOPT_DEFS ${CT_IPOPT_PKG_CFLAGS_OTHER})
+    message(STATUS "ct::ct enabled with IPOPT sparse DMS solver")
+  else()
+    find_path(CT_IPOPT_INCLUDE_DIR NAMES coin-or/IpIpoptApplication.hpp)
+    find_library(CT_IPOPT_LIBRARY NAMES ipopt)
+    if(CT_IPOPT_INCLUDE_DIR AND CT_IPOPT_LIBRARY)
+      set(CT_HAVE_IPOPT TRUE)
+      set(CT_IPOPT_LIBS "${CT_IPOPT_LIBRARY}")
+      set(CT_IPOPT_INC_DIRS "${CT_IPOPT_INCLUDE_DIR}")
+      set(CT_IPOPT_DEFS "-DHAVE_CSTDDEF")
+      message(STATUS "ct::ct enabled with IPOPT sparse DMS solver")
+    else()
+      message(STATUS "ct::ct building without IPOPT (DmsSolver stub)")
+    endif()
   endif()
 endif()
 
@@ -78,10 +109,14 @@ include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
 set(CT_SOURCES
+  src/constraints.cpp
   src/control.cpp
+  src/cost.cpp
   src/dynamics.cpp
   src/filter.cpp
+  src/gnms.cpp
   src/ilqr.cpp
+  src/io.cpp
   src/lqoc.cpp
   src/lqr.cpp
   src/mpc.cpp
@@ -106,6 +141,25 @@ if(CT_HAVE_HPIPM)
   target_link_libraries(ct PRIVATE ${CT_HPIPM_LIBS})
 endif()
 ct_apply_strict_compile_options(ct)
+
+add_library(ct_dms src/dms.cpp)
+add_library(ct::dms ALIAS ct_dms)
+set_target_properties(ct_dms PROPERTIES
+  EXPORT_NAME dms
+  POSITION_INDEPENDENT_CODE ON
+)
+target_link_libraries(ct_dms PUBLIC ct)
+if(CT_HAVE_IPOPT)
+  target_compile_definitions(ct_dms PRIVATE CT_USE_IPOPT)
+  if(CT_IPOPT_DEFS)
+    target_compile_options(ct_dms PRIVATE ${CT_IPOPT_DEFS})
+  endif()
+  if(CT_IPOPT_INC_DIRS)
+    target_include_directories(ct_dms SYSTEM PRIVATE ${CT_IPOPT_INC_DIRS})
+  endif()
+  target_link_libraries(ct_dms PRIVATE ${CT_IPOPT_LIBS})
+endif()
+ct_apply_strict_compile_options(ct_dms)
 
 if(CT_HAVE_MUJOCO)
   add_library(ct_mujoco src/mujoco_bridge.cpp)
@@ -176,10 +230,13 @@ if(CT_BUILD_PYTHON)
   find_package(nanobind CONFIG REQUIRED)
 
   nanobind_add_module(_ct python/bindings.cpp)
-  target_link_libraries(_ct PRIVATE ct)
+  target_link_libraries(_ct PRIVATE ct ct_dms)
   if(CT_HAVE_MUJOCO)
     target_compile_definitions(_ct PRIVATE CT_USE_MUJOCO)
     target_link_libraries(_ct PRIVATE ct_mujoco)
+  endif()
+  if(CT_HAVE_IPOPT)
+    target_compile_definitions(_ct PRIVATE CT_USE_IPOPT)
   endif()
   install(TARGETS _ct LIBRARY DESTINATION ct COMPONENT python)
   nanobind_add_stub(
@@ -203,7 +260,7 @@ install(DIRECTORY include/ct
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
 )
 
-install(TARGETS ct
+install(TARGETS ct ct_dms
   EXPORT ct_export
   ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
   LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -318,6 +375,16 @@ if(BUILD_TESTS)
       )
       ct_apply_strict_compile_options(ct_numerics_test)
       add_test(NAME ct_numerics_test COMMAND ct_numerics_test)
+    endif()
+
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_dms_test.cpp")
+      add_executable(ct_dms_test test/ct_dms_test.cpp)
+      target_link_libraries(ct_dms_test PRIVATE
+        ct::dms
+        GTest::gtest_main
+      )
+      ct_apply_strict_compile_options(ct_dms_test)
+      add_test(NAME ct_dms_test COMMAND ct_dms_test)
     endif()
 
     if(CT_HAVE_MUJOCO AND

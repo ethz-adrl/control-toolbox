@@ -584,4 +584,190 @@ LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
   return res;
 }
 
+FHDTLQR::FHDTLQR(int nx, int nu) { Resize(nx, nu); }
+
+void FHDTLQR::Resize(int nx, int nu) {
+  detail::CheckPositive(nx, "nx");
+  detail::CheckPositive(nu, "nu");
+  nx_ = nx;
+  nu_ = nu;
+  A_buf_.resize(nx, nx);
+  B_buf_.resize(nx, nu);
+  Q_buf_.resize(nx, nx);
+  R_buf_.resize(nu, nu);
+  N_buf_.resize(nx, nu);
+  k1_.resize(nx, nx);
+  k2_.resize(nx, nx);
+  k3_.resize(nx, nx);
+  k4_.resize(nx, nx);
+  P_cur_.resize(nx, nx);
+  P_tmp_.resize(nx, nx);
+  BT_P_.resize(nu, nx);
+  K_tmp_.resize(nu, nx);
+}
+
+void FHDTLQR::EnsureSize(int nx, int nu) const {
+  if (nx_ != nx || nu_ != nu) {
+    const_cast<FHDTLQR*>(this)->Resize(nx, nu);
+  }
+}
+
+bool FHDTLQR::RiccatiRhs(double t, const ConstMatrixRef& P,
+                         const TimeVaryingModelFn& model_fn, MatrixRef P_dot,
+                         MatrixRef K_out) const {
+  A_buf_.setZero();
+  B_buf_.setZero();
+  Q_buf_.setZero();
+  R_buf_.setZero();
+  N_buf_.setZero();
+  model_fn(t, MatrixRef(A_buf_), MatrixRef(B_buf_), MatrixRef(Q_buf_),
+           MatrixRef(R_buf_), MatrixRef(N_buf_));
+
+  R_buf_ = 0.5 * (R_buf_ + R_buf_.transpose());
+  r_llt_.compute(R_buf_);
+  if (r_llt_.info() != Eigen::Success) {
+    return false;
+  }
+
+  BT_P_.noalias() = B_buf_.transpose() * P;
+  BT_P_.noalias() += N_buf_.transpose();
+  K_out = BT_P_;
+  r_llt_.solveInPlace(K_out);
+
+  // dP/d(tau) = Q + A^T P + P A - (P B + N) R^-1 (B^T P + N^T)
+  P_dot = 0.5 * (Q_buf_ + Q_buf_.transpose());
+  P_dot.noalias() += A_buf_.transpose() * P;
+  P_dot.noalias() += P * A_buf_;
+  P_dot.noalias() -= BT_P_.transpose() * K_out;
+  P_dot = 0.5 * (P_dot + P_dot.transpose());
+  return P_dot.allFinite() && K_out.allFinite();
+}
+
+FHDTLQR::Result FHDTLQR::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                               const ConstMatrixRef& Q, const ConstMatrixRef& R,
+                               const ConstMatrixRef& Qf, double t0, double tf,
+                               int num_steps, const ConstMatrixRef& N) const {
+  detail::CheckSquare(A, "A");
+  detail::CheckPositive(static_cast<int>(B.cols()), "nu");
+  const int nx = static_cast<int>(A.rows());
+  const int nu = static_cast<int>(B.cols());
+  detail::CheckShape(B, nx, nu, "B");
+  detail::CheckShape(Q, nx, nx, "Q");
+  detail::CheckShape(R, nu, nu, "R");
+  detail::CheckShape(Qf, nx, nx, "Qf");
+  if (N.size() > 0) {
+    detail::CheckShape(N, nx, nu, "N");
+  }
+
+  Matrix A_c = A;
+  Matrix B_c = B;
+  Matrix Q_c = Q;
+  Matrix R_c = R;
+  Matrix N_c = (N.size() > 0) ? Matrix(N) : Matrix::Zero(nx, nu);
+
+  return Solve(
+      nx, nu,
+      [A_c, B_c, Q_c, R_c, N_c](double /*t*/, MatrixRef Am, MatrixRef Bm,
+                                MatrixRef Qm, MatrixRef Rm, MatrixRef Nm) {
+        Am = A_c;
+        Bm = B_c;
+        Qm = Q_c;
+        Rm = R_c;
+        Nm = N_c;
+      },
+      Qf, t0, tf, num_steps);
+}
+
+FHDTLQR::Result FHDTLQR::Solve(int nx, int nu,
+                               const TimeVaryingModelFn& model_fn,
+                               const ConstMatrixRef& Qf, double t0, double tf,
+                               int num_steps) const {
+  detail::CheckPositive(nx, "nx");
+  detail::CheckPositive(nu, "nu");
+  detail::CheckPositive(num_steps, "num_steps");
+  detail::CheckShape(Qf, nx, nx, "Qf");
+  if (!model_fn) {
+    throw std::invalid_argument("FHDTLQR model_fn must not be empty");
+  }
+  if (!std::isfinite(t0) || !std::isfinite(tf) || tf <= t0) {
+    throw std::invalid_argument("FHDTLQR requires finite t0 < tf");
+  }
+
+  EnsureSize(nx, nu);
+
+  Result res;
+  res.time.resize(static_cast<std::size_t>(num_steps) + 1);
+  res.P.assign(static_cast<std::size_t>(num_steps) + 1, Matrix::Zero(nx, nx));
+  res.K.assign(static_cast<std::size_t>(num_steps) + 1, Matrix::Zero(nu, nx));
+  res.policy.Resize(nx, nu, num_steps + 1);
+
+  const double h = (tf - t0) / static_cast<double>(num_steps);
+  const double half_h = 0.5 * h;
+  const double sixth_h = h / 6.0;
+
+  P_cur_ = 0.5 * (Qf + Qf.transpose());
+  res.time[static_cast<std::size_t>(num_steps)] = tf;
+  res.P[static_cast<std::size_t>(num_steps)] = P_cur_;
+
+  if (!RiccatiRhs(tf, P_cur_, model_fn, MatrixRef(k1_),
+                  MatrixRef(res.K[static_cast<std::size_t>(num_steps)]))) {
+    res.converged = false;
+    return res;
+  }
+
+  for (int k = num_steps - 1; k >= 0; --k) {
+    const double tk = t0 + static_cast<double>(k) * h;
+    const double tk_next = tk + h;
+    const double tk_mid = tk + half_h;
+
+    if (!RiccatiRhs(tk_next, P_cur_, model_fn, MatrixRef(k1_),
+                    MatrixRef(K_tmp_))) {
+      res.converged = false;
+      return res;
+    }
+    P_tmp_.noalias() = P_cur_ + half_h * k1_;
+    if (!RiccatiRhs(tk_mid, P_tmp_, model_fn, MatrixRef(k2_),
+                    MatrixRef(K_tmp_))) {
+      res.converged = false;
+      return res;
+    }
+    P_tmp_.noalias() = P_cur_ + half_h * k2_;
+    if (!RiccatiRhs(tk_mid, P_tmp_, model_fn, MatrixRef(k3_),
+                    MatrixRef(K_tmp_))) {
+      res.converged = false;
+      return res;
+    }
+    P_tmp_.noalias() = P_cur_ + h * k3_;
+    if (!RiccatiRhs(tk, P_tmp_, model_fn, MatrixRef(k4_), MatrixRef(K_tmp_))) {
+      res.converged = false;
+      return res;
+    }
+
+    P_cur_.noalias() += sixth_h * (k1_ + 2.0 * k2_ + 2.0 * k3_ + k4_);
+    P_cur_ = 0.5 * (P_cur_ + P_cur_.transpose());
+    if (!P_cur_.allFinite()) {
+      res.converged = false;
+      return res;
+    }
+
+    const auto idx = static_cast<std::size_t>(k);
+    res.time[idx] = tk;
+    res.P[idx] = P_cur_;
+    if (!RiccatiRhs(tk, P_cur_, model_fn, MatrixRef(k1_),
+                    MatrixRef(res.K[idx]))) {
+      res.converged = false;
+      return res;
+    }
+  }
+
+  const std::vector<Vector> zeros_x(static_cast<std::size_t>(num_steps) + 1,
+                                    Vector::Zero(nx));
+  const std::vector<Vector> zeros_u(static_cast<std::size_t>(num_steps) + 1,
+                                    Vector::Zero(nu));
+  res.policy.SetTrajectory(res.time, zeros_x, zeros_u, res.K,
+                           InterpolationType::kLinear);
+  res.converged = true;
+  return res;
+}
+
 }  // namespace ct

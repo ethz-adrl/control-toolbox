@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 
 #include "ct/dynamics.hpp"
 #include "ct/lqr.hpp"
@@ -185,6 +186,80 @@ class SteadyStateKalmanFilter {
   Vector x_;
   Vector x_next_;
   Vector innov_;
+};
+
+/// Augmented-state EKF disturbance observer estimating both physical state x
+/// and unmodeled disturbance d from nominal dynamics and measurements.
+/// Zero heap allocations in Predict() and Update().
+class DisturbanceObserver {
+ public:
+  enum class Mode : std::uint8_t {
+    kStateDisturbance = 0,   // x_{k+1} = f(t, x, u) + d, d_{k+1} = gamma * d
+    kInputDisturbance = 1,   // x_{k+1} = f(t, x, u + d), d_{k+1} = gamma * d
+    kAffineDisturbance = 2,  // x_{k+1} = f(t, x, u) + Bd * d, d_{k+1} = gamma*d
+  };
+
+  DisturbanceObserver() = default;
+
+  void Configure(DiscreteDynamics dynamics, int ny, MeasurementFn h_fn,
+                 const ConstMatrixRef& Q_x, const ConstMatrixRef& Q_d,
+                 const ConstMatrixRef& R, const ConstVectorRef& x0,
+                 const ConstVectorRef& d0, const ConstMatrixRef& P0,
+                 Mode mode = Mode::kStateDisturbance,
+                 const ConstMatrixRef& Bd = Matrix(),
+                 MeasurementJacobianFn dh_dx_fn = nullptr,
+                 double forgetting_factor = 1.0, double fd_eps = 1e-6);
+
+  void ConfigureLinear(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                       const ConstMatrixRef& C, const ConstMatrixRef& Q_x,
+                       const ConstMatrixRef& Q_d, const ConstMatrixRef& R,
+                       const ConstVectorRef& x0, const ConstVectorRef& d0,
+                       const ConstMatrixRef& P0,
+                       Mode mode = Mode::kInputDisturbance,
+                       const ConstMatrixRef& Bd = Matrix(),
+                       double forgetting_factor = 1.0);
+
+  void Reset(const ConstVectorRef& x0, const ConstVectorRef& d0,
+             const ConstMatrixRef& P0);
+
+  const Vector& Predict(double t, const ConstVectorRef& u);
+  [[nodiscard]] bool TryUpdate(double t, const ConstVectorRef& y);
+  const Vector& Update(double t, const ConstVectorRef& y);
+
+  [[nodiscard]] int nx() const { return impl_ ? impl_->nx : 0; }
+  [[nodiscard]] int nd() const { return impl_ ? impl_->nd : 0; }
+  [[nodiscard]] int nu() const { return impl_ ? impl_->nu : 0; }
+  [[nodiscard]] int ny() const { return impl_ ? impl_->ny : 0; }
+
+  [[nodiscard]] const Vector& state() const { return x_est_; }
+  [[nodiscard]] const Vector& disturbance() const { return d_est_; }
+  [[nodiscard]] const Vector& augmented_state() const { return ekf_.state(); }
+  [[nodiscard]] const Matrix& covariance() const { return ekf_.covariance(); }
+
+ private:
+  struct Impl {
+    int nx = 0;
+    int nd = 0;
+    int nu = 0;
+    int ny = 0;
+    Mode mode = Mode::kStateDisturbance;
+    double gamma = 1.0;
+    DiscreteDynamics nom_dynamics;
+    MeasurementFn nom_h_fn;
+    MeasurementJacobianFn nom_dh_dx_fn;
+    Matrix Bd;
+    Vector u_eff;
+    Matrix A_nom;
+    Matrix B_nom;
+    Matrix H_nom;
+  };
+
+  void SyncViews();
+
+  std::shared_ptr<Impl> impl_;
+  ExtendedKalmanFilter ekf_;
+  Vector x_est_;
+  Vector d_est_;
 };
 
 }  // namespace ct

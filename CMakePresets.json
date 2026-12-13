@@ -35,7 +35,8 @@
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "ON",
-        "CT_ENABLE_SANITIZERS": "ON"
+        "CT_ENABLE_SANITIZERS": "ON",
+        "CT_ENABLE_IPOPT": "OFF"
       }
     },
     {

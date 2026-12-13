@@ -441,5 +441,154 @@ TEST(RealtimeNoMallocTest, SemiImplicitAndImplicitIntegratorsZeroMalloc) {
   }
 }
 
+TEST(RealtimeNoMallocTest, Phase1ModelingOde45AndAutoDiffZeroAllocations) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 2.0, 0.2, 0.02);
+  DiscreteDynamics other = DiscreteDynamics::FromSecondOrder(1, 4.0, 0.5, 0.02);
+  PhaseSequence seq(0);
+  seq.AddSwitch(0.05, 1);
+  DiscreteDynamics switched =
+      DiscreteDynamics::FromSwitched(2, 1, {lti, other}, seq);
+
+  ContinuousOdeFn spring = [](double, const ConstVectorRef& x,
+                              const ConstVectorRef& u, VectorRef dx) {
+    dx(0) = x(1);
+    dx(1) = -4.0 * x(0) - 0.5 * x(1) + u(0);
+  };
+  ODE45Integrator ode45(2, 1, spring);
+  DiscreteDynamics ode45_disc = ode45.AsDiscreteDynamics(0.05);
+
+  DiscreteDynamics ad_dyn = MakeAutoDiffDiscrete<2, 1>(
+      []<typename Scalar>(double, const Scalar* x, const Scalar* u,
+                          Scalar* xn) {
+        using std::sin;
+        xn[0] = x[0] + 0.02 * x[1];
+        xn[1] = x[1] + 0.02 * (-9.81 * sin(x[0]) + u[0]);
+      });
+
+  Vector x(2), u(1), xn(2);
+  x << 0.4, -0.3;
+  u << 0.5;
+  Matrix A(2, 2), B(2, 1);
+  // Note: std::function capturing a stateless lambda is SBO'd cleanly.
+  StepObserverFn obs = [](double, const ConstVectorRef& xs) {
+    return xs.allFinite();
+  };
+
+  {
+    RealtimeNoMallocGuard guard;
+    lti.Evaluate(0.0, x, u, xn);
+    lti.Linearize(0.0, x, u, A, B);
+    switched.Evaluate(0.06, x, u, xn);
+    switched.Linearize(0.06, x, u, A, B);
+    ode45.Integrate(0.0, 0.05, x, u, xn, obs);
+    ode45_disc.Evaluate(0.0, x, u, xn);
+    ode45_disc.Linearize(0.0, x, u, A, B);
+    ad_dyn.Evaluate(0.0, x, u, xn);
+    ad_dyn.Linearize(0.0, x, u, A, B);
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+}
+
+TEST(RealtimeNoMallocTest,
+     Phase2CompositeCostAndDisturbanceObserverZeroMalloc) {
+  Matrix Q = Matrix::Identity(2, 2);
+  Matrix R = Matrix::Identity(1, 1) * 0.1;
+  Vector lb(2), ub(2), wx(2), wu(1);
+  lb << -1.0, -2.0;
+  ub << 1.0, 2.0;
+  wx << 1.0, 0.5;
+  wu << 0.1;
+
+  CostModel cost = CostModel::Composite(2, 1);
+  cost.AddStageTerm(
+      CostTerm::QuadraticTimeVarying(Q, R,
+                                     [](double t, VectorRef xr, VectorRef ur) {
+                                       xr << std::sin(t), 0.0;
+                                       ur << 0.0;
+                                     }),
+      TimeActivation::RBFGauss({0.2, 0.6}, 0.2));
+  cost.AddStageTerm(CostTerm::StateBarrier(lb, ub, 2.0, 0.1, 0.02),
+                    TimeActivation::Barrier(0.1, 0.9));
+  cost.AddStageTerm(CostTerm::SmoothAbs(wx, wu),
+                    TimeActivation::Periodic(0.5, 0.5));
+  cost.AddTerminalTerm(CostTerm::Quadratic(Q, R), TimeActivation::Constant());
+
+  DiscreteDynamics dyn = DiscreteDynamics::FromSecondOrder(1, 2.0, 0.2, 0.02);
+  ILQR ilqr(dyn, cost, 20, 0.02);
+
+  DisturbanceObserver dob;
+  dob.ConfigureLinear(Matrix::Identity(2, 2) * 0.9, Matrix::Ones(2, 1) * 0.1,
+                      Matrix::Identity(2, 2), Matrix::Identity(2, 2) * 1e-3,
+                      Matrix::Identity(1, 1) * 1e-2,
+                      Matrix::Identity(2, 2) * 1e-3, Vector::Zero(2),
+                      Vector::Zero(1), Matrix::Identity(3, 3));
+
+  Vector x0(2), u(1), y(2);
+  x0 << 0.3, -0.1;
+  u << 0.2;
+  y << 0.3, -0.1;
+
+  StateFeedbackPolicy policy(2, 1, 20);
+  // Warm up once, then verify zero heap allocations in runtime loops.
+  (void)ilqr.Solve(x0, policy);
+  {
+    RealtimeNoMallocGuard guard;
+    const auto res = ilqr.Solve(x0, policy);
+    EXPECT_TRUE(res.converged);
+    dob.Predict(0.0, u);
+    EXPECT_TRUE(dob.TryUpdate(0.02, y));
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+}
+
+TEST(RealtimeNoMallocTest, Phase3GnmsAndConstrainedIlqrZeroMalloc) {
+  DiscreteDynamics dyn = DiscreteDynamics::FromSecondOrder(1, 2.0, 0.2, 0.04);
+  Matrix Q = Matrix::Identity(2, 2) * 5.0;
+  Matrix R = Matrix::Identity(1, 1) * 0.2;
+  Matrix Qf = Matrix::Identity(2, 2) * 10.0;
+  CostModel cost = CostModel::Quadratic(Q, R, Qf);
+
+  GNMS::Options g_opts;
+  g_opts.num_threads = 1;
+  g_opts.qp_backend = LQOCSolver::Backend::kRiccati;
+  GNMS gnms(dyn, cost, 15, 0.04, g_opts);
+
+  ILQR::Options i_opts;
+  i_opts.qp_backend = LQOCSolver::Backend::kRiccati;
+  i_opts.al_max_outer_iters = 4;
+  ILQR ilqr(dyn, cost, 15, 0.04, i_opts);
+  Vector g_lb(1), g_ub(1);
+  g_lb << -2.0;
+  g_ub << 2.0;
+  ilqr.AddPathConstraint(
+      1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+         VectorRef g) { g(0) = u(0) + 0.1 * x(0); },
+      g_lb, g_ub,
+      [](double, const ConstVectorRef&, const ConstVectorRef&, MatrixRef C,
+         MatrixRef D) {
+        C(0, 0) = 0.1;
+        C(0, 1) = 0.0;
+        D(0, 0) = 1.0;
+      });
+
+  StateFeedbackPolicy p_gnms(2, 1, 15);
+  StateFeedbackPolicy p_ilqr(2, 1, 15);
+  Vector x0(2);
+  x0 << 0.4, -0.2;
+
+  // Warm up once, then assert zero heap allocations in runtime Solve().
+  (void)gnms.Solve(x0, p_gnms);
+  (void)ilqr.Solve(x0, p_ilqr);
+  {
+    RealtimeNoMallocGuard guard;
+    const auto rg = gnms.Solve(x0, p_gnms);
+    const auto ri = ilqr.Solve(x0, p_ilqr);
+    EXPECT_TRUE(rg.converged);
+    EXPECT_TRUE(ri.converged);
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+}
+
 }  // namespace
 }  // namespace ct

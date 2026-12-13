@@ -742,5 +742,462 @@ TEST(NumericsTest, ImplicitEulerNewtonIftAndStiffStability) {
   }
 }
 
+TEST(Phase1ModelingTest, ExactDiscretizeAndLtiSecondOrderFactories) {
+  // Singular double integrator: x_dot = [[0, 1], [0, 0]] x + [[0], [1]] u
+  Matrix A_c(2, 2);
+  A_c << 0.0, 1.0, 0.0, 0.0;
+  Matrix B_c(2, 1);
+  B_c << 0.0, 1.0;
+  const double dt = 0.25;
+  const LtiDiscretization disc = ExactDiscretize(A_c, B_c, dt);
+
+  Matrix A_expected(2, 2);
+  A_expected << 1.0, dt, 0.0, 1.0;
+  Matrix B_expected(2, 1);
+  B_expected << 0.5 * dt * dt, dt;
+  EXPECT_LT((disc.A_d - A_expected).cwiseAbs().maxCoeff(), 1e-14);
+  EXPECT_LT((disc.B_d - B_expected).cwiseAbs().maxCoeff(), 1e-14);
+
+  DiscreteDynamics lti = DiscreteDynamics::FromLTI(disc.A_d, disc.B_d);
+  DiscreteDynamics clti = DiscreteDynamics::FromContinuousLTI(A_c, B_c, dt);
+  Vector x(2), u(1), x1(2), x2(2);
+  x << 1.2, -0.4;
+  u << 0.7;
+  lti.Evaluate(0.0, x, u, x1);
+  clti.Evaluate(0.0, x, u, x2);
+  EXPECT_LT((x1 - x2).norm(), 1e-14);
+
+  // Undamped unit harmonic oscillator: FromSecondOrder(nq=1, wn=2, zeta=0)
+  DiscreteDynamics osc = DiscreteDynamics::FromSecondOrder(1, 2.0, 0.0, 0.1);
+  Vector xo(2), uo(1), xn(2);
+  xo << 1.0, 0.0;
+  uo << 0.0;
+  osc.Evaluate(0.0, xo, uo, xn);
+  EXPECT_NEAR(xn(0), std::cos(0.2), 1e-12);
+  EXPECT_NEAR(xn(1), -2.0 * std::sin(0.2), 1e-12);
+}
+
+TEST(Phase1ModelingTest, SwitchedDiscreteDynamicsAndPhaseSequence) {
+  Matrix A0(1, 1), B0(1, 1), A1(1, 1), B1(1, 1);
+  A0 << 1.0;
+  B0 << 1.0;
+  A1 << 0.5;
+  B1 << 2.0;
+
+  PhaseSequence seq(0);
+  seq.AddSwitch(0.5, 1);
+  seq.AddSwitch(1.0, 0);
+
+  DiscreteDynamics switched = DiscreteDynamics::FromSwitched(
+      1, 1,
+      {DiscreteDynamics::FromLTI(A0, B0), DiscreteDynamics::FromLTI(A1, B1)},
+      seq);
+
+  Vector x(1), u(1), xn(1);
+  x << 2.0;
+  u << 1.0;
+  Matrix A(1, 1), B(1, 1);
+
+  switched.Evaluate(0.2, x, u, xn);
+  EXPECT_DOUBLE_EQ(xn(0), 3.0);
+  switched.Linearize(0.2, x, u, A, B);
+  EXPECT_DOUBLE_EQ(A(0, 0), 1.0);
+  EXPECT_DOUBLE_EQ(B(0, 0), 1.0);
+
+  switched.Evaluate(0.5, x, u, xn);
+  EXPECT_DOUBLE_EQ(xn(0), 3.0);  // 0.5*2 + 2*1 = 3
+  switched.Linearize(0.5, x, u, A, B);
+  EXPECT_DOUBLE_EQ(A(0, 0), 0.5);
+  EXPECT_DOUBLE_EQ(B(0, 0), 2.0);
+
+  switched.Evaluate(1.2, x, u, xn);
+  EXPECT_DOUBLE_EQ(xn(0), 3.0);
+  switched.Linearize(1.2, x, u, A, B);
+  EXPECT_DOUBLE_EQ(A(0, 0), 1.0);
+}
+
+TEST(Phase1ModelingTest, Ode45AndObservers) {
+  // Exponential decay x_dot = -2 x + u, u = 0 => x(t) = exp(-2 t) x0.
+  ContinuousOdeFn decay = [](double, const ConstVectorRef& x,
+                             const ConstVectorRef& u,
+                             VectorRef dx) { dx(0) = -2.0 * x(0) + u(0); };
+  ODE45Integrator ode45(1, 1, decay);
+  ODE45Integrator::Options opts;
+  opts.abs_tol = 1e-11;
+  opts.rel_tol = 1e-10;
+  opts.dt_init = 0.1;
+  ode45.SetOptions(opts);
+
+  Vector x0(1), u(1), x_out(1);
+  x0 << 1.5;
+  u << 0.0;
+  double last_t = -1.0;
+  int obs_count = 0;
+  const bool finished = ode45.Integrate(0.0, 2.0, x0, u, x_out,
+                                        [&](double t, const ConstVectorRef& x) {
+                                          EXPECT_GE(t, last_t);
+                                          last_t = t;
+                                          ++obs_count;
+                                          return x.allFinite();
+                                        });
+  EXPECT_TRUE(finished);
+  EXPECT_GT(obs_count, 2);
+  EXPECT_NEAR(x_out(0), 1.5 * std::exp(-4.0), 1e-9);
+
+  // Stop early when x drops below 0.5.
+  const bool stopped = ode45.Integrate(
+      0.0, 2.0, x0, u, x_out,
+      [&](double, const ConstVectorRef& x) { return x(0) >= 0.5; });
+  EXPECT_FALSE(stopped);
+  EXPECT_LT(x_out(0), 0.5);
+
+  // Observer on fixed-step integrators.
+  RK4Integrator rk4(1, 1, decay);
+  int rk_steps = 0;
+  const bool rk_done = rk4.StepWithObserver(
+      0.0, 1.0, x0, u, x_out, 10,
+      [&](double, const ConstVectorRef&) { return (++rk_steps < 4); });
+  EXPECT_FALSE(rk_done);
+  EXPECT_EQ(rk_steps, 4);
+}
+
+TEST(Phase1ModelingTest, HeaderAutoDiffOdeAndDiscrete) {
+  auto pendulum_ode = []<typename Scalar>(double, const Scalar* x,
+                                          const Scalar* u, Scalar* dx) {
+    using std::sin;
+    dx[0] = x[1];
+    dx[1] = -9.81 * sin(x[0]) + u[0];
+  };
+  auto [ode_fn, jac_fn] = MakeAutoDiffOde<2, 1>(pendulum_ode);
+  Vector x(2), u(1), dx(2);
+  x << 0.4, -0.7;
+  u << 1.2;
+  ode_fn(0.0, x, u, dx);
+  Matrix Ac(2, 2), Bc(2, 1);
+  jac_fn(0.0, x, u, Ac, Bc);
+
+  EXPECT_NEAR(dx(0), -0.7, 1e-14);
+  EXPECT_NEAR(dx(1), -9.81 * std::sin(0.4) + 1.2, 1e-14);
+  EXPECT_DOUBLE_EQ(Ac(0, 0), 0.0);
+  EXPECT_DOUBLE_EQ(Ac(0, 1), 1.0);
+  EXPECT_NEAR(Ac(1, 0), -9.81 * std::cos(0.4), 1e-13);
+  EXPECT_DOUBLE_EQ(Ac(1, 1), 0.0);
+  EXPECT_DOUBLE_EQ(Bc(0, 0), 0.0);
+  EXPECT_DOUBLE_EQ(Bc(1, 0), 1.0);
+
+  DiscreteDynamics dd = MakeAutoDiffDiscrete<2, 1>(
+      []<typename Scalar>(double, const Scalar* xv, const Scalar* uv,
+                          Scalar* xn) {
+        using std::cos;
+        xn[0] = xv[0] + 0.1 * xv[1];
+        xn[1] = xv[1] + 0.1 * (uv[0] * cos(xv[0]) - xv[0]);
+      });
+  Matrix Ad(2, 2), Bd(2, 1);
+  dd.Linearize(0.0, x, u, Ad, Bd);
+  EXPECT_NEAR(Ad(1, 0), 0.1 * (-1.2 * std::sin(0.4) - 1.0), 1e-13);
+  EXPECT_NEAR(Bd(1, 0), 0.1 * std::cos(0.4), 1e-13);
+}
+
+TEST(Phase2CostAndObserverTest, TimeActivationsAndCostTermAnalyticQuad) {
+  EXPECT_DOUBLE_EQ(TimeActivation::Constant(2.5).Eval(10.0), 2.5);
+  EXPECT_DOUBLE_EQ(TimeActivation::Single(0.2, 0.8, 3.0).Eval(0.5), 3.0);
+  EXPECT_DOUBLE_EQ(TimeActivation::Single(0.2, 0.8, 3.0).Eval(0.9), 0.0);
+
+  const auto barrier = TimeActivation::Barrier(0.2, 0.8, 40.0, 2.0);
+  EXPECT_GT(barrier.Eval(0.5), 1.99);
+  EXPECT_LT(barrier.Eval(0.0), 1e-2);
+  EXPECT_LT(barrier.Eval(1.0), 1e-2);
+
+  const auto lin = TimeActivation::Linear(0.0, 2.0, 1.0, 5.0);
+  EXPECT_DOUBLE_EQ(lin.Eval(-0.5), 1.0);
+  EXPECT_DOUBLE_EQ(lin.Eval(1.0), 3.0);
+  EXPECT_DOUBLE_EQ(lin.Eval(3.0), 5.0);
+
+  const auto per = TimeActivation::Periodic(1.0, 0.25, 0.1, 4.0, 0.5);
+  EXPECT_DOUBLE_EQ(per.Eval(0.2), 4.0);
+  EXPECT_DOUBLE_EQ(per.Eval(0.6), 0.5);
+  EXPECT_DOUBLE_EQ(per.Eval(1.2), 4.0);
+
+  const auto rbf = TimeActivation::RBFGauss({0.5, 1.5}, 0.2, 2.0, {1.0, 0.5});
+  EXPECT_NEAR(rbf.Eval(0.5), 2.0, 1e-5);
+  EXPECT_NEAR(rbf.Eval(1.5), 1.0, 1e-5);
+
+  // Verify analytic quadraticization matches FD on SmoothAbs + StateBarrier +
+  // Mixed + Linear + QuadraticTimeVarying inside Composite CostModel.
+  Matrix Q = Matrix::Identity(2, 2);
+  Matrix R = Matrix::Identity(1, 1) * 0.5;
+  Matrix M(1, 2);
+  M << 0.3, -0.2;
+  Vector wx(2), wu(1), lb(2), ub(2), cx(2), cu(1);
+  wx << 2.0, 1.5;
+  wu << 0.8;
+  lb << -0.5, -10.0;
+  ub << 0.5, 10.0;
+  cx << 0.4, -0.1;
+  cu << 0.2;
+
+  CostModel cost = CostModel::Composite(2, 1);
+  cost.AddStageTerm(
+      CostTerm::QuadraticTimeVarying(Q, R,
+                                     [](double t, VectorRef xr, VectorRef ur) {
+                                       xr << std::sin(t), std::cos(t);
+                                       ur << 0.1 * t;
+                                     }),
+      TimeActivation::Linear(0.0, 2.0, 0.5, 1.5));
+  cost.AddStageTerm(
+      CostTerm::SmoothAbs(wx, wu, Vector::Zero(2), Vector::Zero(1), 0.05),
+      TimeActivation::RBFGauss({0.4}, 0.3));
+  cost.AddStageTerm(CostTerm::StateBarrier(lb, ub, 5.0, 0.1, 0.03),
+                    TimeActivation::Constant());
+  cost.AddStageTerm(CostTerm::Mixed(M), TimeActivation::Periodic(1.0, 0.6));
+  cost.AddStageTerm(CostTerm::Linear(cx, cu), TimeActivation::Single(0.0, 1.0));
+  cost.AddTerminalTerm(CostTerm::Quadratic(Q * 5.0, R, Vector::Zero(2)),
+                       TimeActivation::Constant());
+
+  Vector x(2), u(1);
+  x << 0.43, -0.25;  // inside barrier margin near upper lb/ub
+  u << -0.6;
+  const double t = 0.35;
+
+  Matrix Q_ana(2, 2), R_ana(1, 1), P_ana(1, 2), Qf_ana(2, 2);
+  Vector q_ana(2), r_ana(1), qf_ana(2);
+  cost.QuadraticizeStage(0, t, x, u, Q_ana, R_ana, P_ana, q_ana, r_ana);
+  cost.QuadraticizeTerminal(t, x, Qf_ana, qf_ana);
+
+  const double h = 1e-5;
+  for (int i = 0; i < 2; ++i) {
+    Vector xp = x;
+    xp(i) += h;
+    const double fp = cost.EvaluateStage(0, t, xp, u);
+    xp(i) = x(i) - h;
+    const double fm = cost.EvaluateStage(0, t, xp, u);
+    EXPECT_NEAR(q_ana(i), (fp - fm) / (2.0 * h), 1e-7);
+
+    const double f0 = cost.EvaluateStage(0, t, x, u);
+    EXPECT_NEAR(Q_ana(i, i), (fp - 2.0 * f0 + fm) / (h * h), 1e-4);
+  }
+  {
+    Vector up = u;
+    up(0) += h;
+    const double fp = cost.EvaluateStage(0, t, x, up);
+    up(0) = u(0) - h;
+    const double fm = cost.EvaluateStage(0, t, x, up);
+    const double f0 = cost.EvaluateStage(0, t, x, u);
+    EXPECT_NEAR(r_ana(0), (fp - fm) / (2.0 * h), 1e-7);
+    EXPECT_NEAR(R_ana(0, 0), (fp - 2.0 * f0 + fm) / (h * h), 1e-4);
+  }
+
+  // Solve an ILQR time-varying waypoint problem with Composite cost.
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.5, 0.2, 0.05);
+  CostModel tv = CostModel::Composite(2, 1);
+  Matrix Q_track = Matrix::Identity(2, 2) * 10.0;
+  Matrix R_track = Matrix::Identity(1, 1) * 0.05;
+  tv.AddStageTerm(
+      CostTerm::Quadratic(Q_track, R_track, (Vector(2) << 1.0, 0.0).finished()),
+      TimeActivation::RBFGauss({0.8}, 0.15, 5.0));
+  tv.AddStageTerm(CostTerm::Quadratic(Matrix::Zero(2, 2), R_track),
+                  TimeActivation::Constant());
+  tv.AddTerminalTerm(CostTerm::Quadratic(Matrix::Identity(2, 2) * 200.0,
+                                         R_track, Vector::Zero(2)),
+                     TimeActivation::Constant());
+
+  ILQR ilqr(lti, tv, 40, 0.05);
+  StateFeedbackPolicy policy(2, 1, 40);
+  const auto res = ilqr.Solve(Vector::Zero(2), policy);
+  EXPECT_TRUE(res.converged);
+  // At t=0.8 (k=16), x[0] moves strongly toward waypoint 1.0,
+  // then returns near 0 by terminal t=2.0.
+  EXPECT_GT(ilqr.x_trajectory()[16](0), 0.4);
+  EXPECT_LT(std::abs(ilqr.x_trajectory().back()(0)), 0.15);
+}
+
+TEST(Phase2CostAndObserverTest, DisturbanceObserverAndIoExport) {
+  // x_{k+1} = 0.9 x_k + 0.5 (u_k + d_true), y_k = x_k
+  Matrix A(1, 1), B(1, 1), C(1, 1);
+  A << 0.9;
+  B << 0.5;
+  C << 1.0;
+
+  DisturbanceObserver dob;
+  dob.ConfigureLinear(A, B, C, Matrix::Identity(1, 1) * 1e-4,
+                      Matrix::Identity(1, 1) * 1e-2,
+                      Matrix::Identity(1, 1) * 1e-4, Vector::Zero(1),
+                      Vector::Zero(1), Matrix::Identity(2, 2));
+
+  double x_true = 0.0;
+  const double d_true = 0.6;
+  Vector u(1), y(1);
+  u << 0.2;
+  for (int k = 0; k < 40; ++k) {
+    dob.Predict(0.05 * k, u);
+    x_true = 0.9 * x_true + 0.5 * (u(0) + d_true);
+    y << x_true;
+    dob.Update(0.05 * (k + 1), y);
+  }
+  EXPECT_NEAR(dob.state()(0), x_true, 1e-2);
+  EXPECT_NEAR(dob.disturbance()(0), d_true, 2e-2);
+
+  io::TrajectoryRecord traj;
+  traj.time = {0.0, 0.1, 0.2};
+  traj.x = {(Vector(2) << 1.0, 0.0).finished(),
+            (Vector(2) << 0.8, -0.2).finished(),
+            (Vector(2) << 0.5, -0.3).finished()};
+  traj.u = {(Vector(1) << -0.5).finished(), (Vector(1) << 0.1).finished()};
+  io::DiagnosticsRecord diag{.solver = "ILQR",
+                             .converged = true,
+                             .iterations = 4,
+                             .initial_cost = 10.0,
+                             .final_cost = 0.25,
+                             .solve_ms = 0.42};
+  const std::string csv = io::TrajectoryToCsv(traj);
+  const std::string json = io::TrajectoryToJson(traj, &diag);
+  EXPECT_NE(csv.find("t,x0,x1,u0"), std::string::npos);
+  EXPECT_NE(csv.find("0.2,0.5,-0.3,\n"), std::string::npos);
+  EXPECT_NE(json.find("\"solver\": \"ILQR\""), std::string::npos);
+  EXPECT_NE(json.find("\"converged\": true"), std::string::npos);
+}
+
+TEST(Phase3OptimalControlTest, FiniteHorizonDifferentialLqrAndTimeVarying) {
+  // Double integrator LTI long-horizon converges to CARE solution at t=0.
+  Matrix A(2, 2), B(2, 1), Q(2, 2), R(1, 1), Qf(2, 2);
+  A << 0.0, 1.0, 0.0, 0.0;
+  B << 0.0, 1.0;
+  Q = Matrix::Identity(2, 2);
+  R << 0.25;
+  Qf = Matrix::Identity(2, 2) * 2.0;
+
+  FHDTLQR fh(2, 1);
+  const auto res = fh.Solve(A, B, Q, R, Qf, 0.0, 12.0, 240);
+  EXPECT_TRUE(res.converged);
+  const auto care_res = Lqr(A, B, Q, R);
+  EXPECT_TRUE(care_res.converged);
+  EXPECT_LT((res.P.front() - care_res.P).cwiseAbs().maxCoeff(), 1e-6);
+  EXPECT_LT((res.K.front() - care_res.K).cwiseAbs().maxCoeff(), 1e-6);
+
+  // Time-varying check: verify terminal P(tf) == Qf and policy evaluates
+  // cleanly.
+  const auto tv_res = fh.Solve(
+      2, 1,
+      [&](double t, MatrixRef Am, MatrixRef Bm, MatrixRef Qm, MatrixRef Rm,
+          MatrixRef Nm) {
+        Am = A;
+        Am(1, 0) = -0.5 * std::sin(t);
+        Bm = B;
+        Qm = Q * (1.0 + 0.5 * t);
+        Rm = R;
+        Nm.setZero();
+      },
+      Qf, 0.0, 2.0, 80);
+  EXPECT_TRUE(tv_res.converged);
+  EXPECT_LT((tv_res.P.back() - Qf).cwiseAbs().maxCoeff(), 1e-12);
+  Vector u_eval(1);
+  Vector x_q(2);
+  x_q << 0.5, -0.2;
+  tv_res.policy.Evaluate(0.73, x_q, u_eval);
+  EXPECT_TRUE(u_eval.allFinite());
+}
+
+TEST(Phase3OptimalControlTest, IlqrNonlinearPathAndTerminalConstraints) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.05);
+  Matrix Q = Matrix::Identity(2, 2);
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  Matrix Qf = Matrix::Identity(2, 2) * 5.0;
+  CostModel cost =
+      CostModel::Quadratic(Q, R, Qf, Vector::Zero(2), Vector::Zero(1));
+
+  // Terminal equality: drive state from (1, 0) to exact target (0.4, 0.0) and
+  // enforce coupled nonlinear path constraint: u + 0.2 * x[0]^2 <= 1.2
+  Vector x_goal(2);
+  x_goal << 0.4, 0.0;
+  Vector g_lb(1), g_ub(1);
+  g_lb << -10.0;
+  g_ub << 1.2;
+
+  for (auto backend :
+       {LQOCSolver::Backend::kAuto, LQOCSolver::Backend::kRiccati}) {
+    ILQR::Options opts;
+    opts.qp_backend = backend;
+    opts.max_iterations = 80;
+    opts.constraint_tolerance = 1e-3;
+    opts.al_max_outer_iters = 8;
+
+    ILQR ilqr(lti, cost, 30, 0.05, opts);
+    ilqr.AddPathConstraint(
+        1,
+        [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+           VectorRef g) { g(0) = u(0) + 0.2 * x(0) * x(0); },
+        g_lb, g_ub);
+    ilqr.AddTerminalConstraint(
+        2, [](double, const ConstVectorRef& x, VectorRef g) { g = x; }, x_goal,
+        x_goal);
+
+    StateFeedbackPolicy policy(2, 1, 30);
+    Vector x0(2);
+    x0 << 1.0, 0.0;
+    const auto res = ilqr.Solve(x0, policy);
+    EXPECT_TRUE(res.converged);
+    EXPECT_LT((ilqr.x_trajectory().back() - x_goal).norm(), 1e-2);
+    EXPECT_LE(res.max_constraint_violation, 1e-2);
+  }
+}
+
+TEST(Phase3OptimalControlTest, GnmsOneIterLinearDefectsAndMultithreaded) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 2.0, 0.2, 0.05);
+  Matrix Q = Matrix::Identity(2, 2) * 10.0;
+  Matrix R = Matrix::Identity(1, 1) * 0.1;
+  Matrix Qf = Matrix::Identity(2, 2) * 20.0;
+  CostModel cost = CostModel::Quadratic(Q, R, Qf);
+
+  Vector x0(2);
+  x0 << 1.0, -0.5;
+
+  ILQR ilqr(lti, cost, 25, 0.05);
+  StateFeedbackPolicy ilqr_pol(2, 1, 25);
+  const auto ilqr_res = ilqr.Solve(x0, ilqr_pol);
+  EXPECT_TRUE(ilqr_res.converged);
+
+  // Start GNMS with large artificial shooting defects in x_init.
+  std::vector<Vector> x_bad(26, (Vector(2) << 3.0, -2.0).finished());
+  std::vector<Vector> u_bad(25, (Vector(1) << 1.5).finished());
+
+  GNMS::Options g_opts;
+  g_opts.max_iterations = 20;
+  g_opts.num_threads = 1;
+  GNMS gnms(lti, cost, 25, 0.05, g_opts);
+  gnms.SetInitialGuess(x_bad, u_bad);
+  StateFeedbackPolicy gnms_pol(2, 1, 25);
+  const auto gnms_res = gnms.Solve(x0, gnms_pol);
+
+  EXPECT_TRUE(gnms_res.converged);
+  EXPECT_GT(gnms_res.initial_defect_l1, 5.0);
+  EXPECT_LE(gnms_res.final_defect_l1, 1e-9);
+  EXPECT_EQ(gnms_res.iterations, 1);
+  EXPECT_NEAR(gnms_res.final_cost, ilqr_res.final_cost, 1e-8);
+
+  // Multi-threaded nonlinear pendulum check: num_threads=1 vs num_threads=4.
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -9.81 * std::sin(x(0)) + u(0);
+                    });
+  DiscreteDynamics pend = rk4.AsDiscreteDynamics(0.04, 2);
+
+  CostModel pcost = CostModel::Quadratic(Q, R, Qf);
+  GNMS g1(pend, pcost, 24, 0.04);
+  GNMS::Options opts4;
+  opts4.num_threads = 4;
+  GNMS g4(pend, pcost, 24, 0.04, opts4);
+  StateFeedbackPolicy p1, p4;
+  Vector px0(2);
+  px0 << 0.8, 0.0;
+  const auto r1 = g1.Solve(px0, p1);
+  const auto r4 = g4.Solve(px0, p4);
+  EXPECT_TRUE(r1.converged);
+  EXPECT_TRUE(r4.converged);
+  EXPECT_NEAR(r1.final_cost, r4.final_cost, 1e-10);
+  EXPECT_LE(r4.final_defect_l1, 1e-8);
+}
+
 }  // namespace
 }  // namespace ct

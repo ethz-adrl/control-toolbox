@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "ct/ct.hpp"
+#include "ct/dms.hpp"
 #ifdef CT_USE_MUJOCO
 #include "ct/mujoco.hpp"
 #endif
@@ -143,6 +144,81 @@ ct::MeasurementFn WrapMeasSlot(int ny, std::shared_ptr<PyCallbackSlot> slot) {
   };
 }
 
+template <typename Solver>
+void BindNonlinearConstraints(nb::handle_t<Solver> self_h, int ng,
+                              nb::callable eval_fn, const ct::Vector& lb,
+                              const ct::Vector& ub, nb::object jac_fn,
+                              double fd_eps) {
+  auto& self = nb::cast<Solver&>(self_h);
+  const int nx = self.nx();
+  const int nu = self.nu();
+  auto e_slot = AttachPyCallable(self_h, nb::object(eval_fn));
+  ct::StageConstraintFn e_cpp = [ng, e_slot = std::move(e_slot)](
+                                    double t, const ct::ConstVectorRef& x,
+                                    const ct::ConstVectorRef& u,
+                                    ct::VectorRef g) {
+    nb::gil_scoped_acquire gil;
+    nb::object res = BorrowCallable(e_slot, "path_constraint_eval")(
+        t, ct::Vector(x), ct::Vector(u));
+    auto out = nb::cast<ct::Vector>(res);
+    ct::detail::CheckSize(out, ng, "path constraint output");
+    g = out;
+  };
+  ct::StageConstraintJacFn j_cpp;
+  if (!jac_fn.is_none()) {
+    auto j_slot = AttachPyCallable(self_h, jac_fn);
+    j_cpp = [nx, nu, ng, j_slot = std::move(j_slot)](
+                double t, const ct::ConstVectorRef& x,
+                const ct::ConstVectorRef& u, ct::MatrixRef C, ct::MatrixRef D) {
+      nb::gil_scoped_acquire gil;
+      nb::object res = BorrowCallable(j_slot, "path_constraint_jac")(
+          t, ct::Vector(x), ct::Vector(u));
+      auto [C_o, D_o] = nb::cast<std::pair<ct::Matrix, ct::Matrix>>(res);
+      ct::detail::CheckShape(C_o, ng, nx, "path constraint C");
+      ct::detail::CheckShape(D_o, ng, nu, "path constraint D");
+      C = C_o;
+      D = D_o;
+    };
+  }
+  self.AddPathConstraint(ng, std::move(e_cpp), lb, ub, std::move(j_cpp),
+                         fd_eps);
+}
+
+template <typename Solver>
+void BindTerminalConstraints(nb::handle_t<Solver> self_h, int ng,
+                             nb::callable eval_fn, const ct::Vector& lb,
+                             const ct::Vector& ub, nb::object jac_fn,
+                             double fd_eps) {
+  auto& self = nb::cast<Solver&>(self_h);
+  const int nx = self.nx();
+  auto e_slot = AttachPyCallable(self_h, nb::object(eval_fn));
+  ct::TerminalConstraintFn e_cpp = [ng, e_slot = std::move(e_slot)](
+                                       double t, const ct::ConstVectorRef& x,
+                                       ct::VectorRef g) {
+    nb::gil_scoped_acquire gil;
+    nb::object res =
+        BorrowCallable(e_slot, "terminal_constraint_eval")(t, ct::Vector(x));
+    auto out = nb::cast<ct::Vector>(res);
+    ct::detail::CheckSize(out, ng, "terminal constraint output");
+    g = out;
+  };
+  ct::TerminalConstraintJacFn j_cpp;
+  if (!jac_fn.is_none()) {
+    auto j_slot = AttachPyCallable(self_h, jac_fn);
+    j_cpp = [nx, ng, j_slot = std::move(j_slot)](
+                double t, const ct::ConstVectorRef& x, ct::MatrixRef C) {
+      nb::gil_scoped_acquire gil;
+      nb::object res =
+          BorrowCallable(j_slot, "terminal_constraint_jac")(t, ct::Vector(x));
+      auto C_o = nb::cast<ct::Matrix>(res);
+      ct::detail::CheckShape(C_o, ng, nx, "terminal constraint C");
+      C = C_o;
+    };
+  }
+  self.AddTerminalConstraint(ng, std::move(e_cpp), lb, ub, std::move(j_cpp),
+                             fd_eps);
+}
+
 }  // namespace
 
 NB_MODULE(_ct, m) {
@@ -219,6 +295,31 @@ NB_MODULE(_ct, m) {
       .value("Central", ct::FiniteDiffLinearizer::Scheme::kCentral)
       .value("Forward", ct::FiniteDiffLinearizer::Scheme::kForward);
 
+  nb::class_<ct::LtiDiscretization>(
+      m, "LtiDiscretization",
+      "Exact zero-order-hold discretized matrices (A_d, B_d).")
+      .def_rw("A_d", &ct::LtiDiscretization::A_d)
+      .def_rw("B_d", &ct::LtiDiscretization::B_d);
+
+  m.def("exact_discretize", &ct::ExactDiscretize, "A_c"_a, "B_c"_a, "dt"_a,
+        "Exact Van Loan matrix-exponential ZOH discretization of (A_c, B_c).");
+
+  nb::class_<ct::ModeSwitch>(m, "ModeSwitch",
+                             "Scheduled mode switch (time, mode).")
+      .def(nb::init<>())
+      .def_rw("time", &ct::ModeSwitch::time)
+      .def_rw("mode", &ct::ModeSwitch::mode);
+
+  nb::class_<ct::PhaseSequence>(
+      m, "PhaseSequence",
+      "Time-indexed mode schedule for switched / hybrid dynamics.")
+      .def(nb::init<>())
+      .def(nb::init<int>(), "initial_mode"_a)
+      .def("reset", &ct::PhaseSequence::Reset, "initial_mode"_a)
+      .def("add_switch", &ct::PhaseSequence::AddSwitch, "time"_a, "mode"_a)
+      .def("mode_at", &ct::PhaseSequence::ModeAt, "t"_a)
+      .def_prop_ro("switches", &ct::PhaseSequence::switches);
+
   nb::class_<ct::DiscreteDynamics>(
       m, "DiscreteDynamics", nb::dynamic_attr(),
       "Discrete-time dynamics x_{k+1} = f(t, x_k, u_k) and its linearization.")
@@ -246,6 +347,36 @@ NB_MODULE(_ct, m) {
           "fd_scheme"_a = ct::FiniteDiffLinearizer::Scheme::kForward,
           "Construct DiscreteDynamics from Python step (and optional "
           "linearize) callables.")
+      .def_static("from_lti", &ct::DiscreteDynamics::FromLTI, "A_d"_a, "B_d"_a,
+                  "Construct discrete linear time-invariant dynamics.")
+      .def_static("from_continuous_lti",
+                  &ct::DiscreteDynamics::FromContinuousLTI, "A_c"_a, "B_c"_a,
+                  "dt"_a,
+                  "Construct exact ZOH discretization of continuous LTI "
+                  "dynamics.")
+      .def_static("from_second_order", &ct::DiscreteDynamics::FromSecondOrder,
+                  "nq"_a, "wn"_a, "zeta"_a, "dt"_a, "nu"_a = -1,
+                  "Construct exact ZOH damped multi-DOF second-order LTI "
+                  "system.")
+      .def_static(
+          "from_switched",
+          [](int nx, int nu, nb::list py_modes,
+             const ct::PhaseSequence& schedule) {
+            std::vector<ct::DiscreteDynamics> modes;
+            modes.reserve(nb::len(py_modes));
+            for (nb::handle item : py_modes) {
+              modes.push_back(nb::cast<const ct::DiscreteDynamics&>(item));
+            }
+            nb::object out = nb::cast(ct::DiscreteDynamics::FromSwitched(
+                nx, nu, std::move(modes), schedule));
+            for (nb::handle item : py_modes) {
+              InheritKeepalive(out, item);
+            }
+            return nb::typed<nb::object, ct::DiscreteDynamics>(out);
+          },
+          "nx"_a, "nu"_a, "modes"_a, "schedule"_a,
+          "Construct switched discrete dynamics dispatching across modes by "
+          "PhaseSequence.")
       .def_static("from_c_library", &ct::DiscreteDynamics::FromCLibrary, "nx"_a,
                   "nu"_a, "library_path"_a, "step_symbol"_a = "ct_step",
                   "lin_symbol"_a = "", "fd_eps"_a = 1e-6,
@@ -321,6 +452,23 @@ NB_MODULE(_ct, m) {
           "Integrate continuous dynamics over interval dt with substeps RK4 "
           "steps.")
       .def(
+          "step_with_observer",
+          [](const ct::RK4Integrator& self, double t, double dt,
+             const ct::Vector& x, const ct::Vector& u, int substeps,
+             nb::callable observer) {
+            ct::Vector xn(self.nx());
+            ct::StepObserverFn obs_cpp = [observer](
+                                             double ts,
+                                             const ct::ConstVectorRef& xs) {
+              nb::gil_scoped_acquire gil;
+              return PyObject_IsTrue(observer(ts, ct::Vector(xs)).ptr()) == 1;
+            };
+            bool ok = self.StepWithObserver(t, dt, x, u, xn, substeps, obs_cpp);
+            return std::make_pair(xn, ok);
+          },
+          "t"_a, "dt"_a, "x"_a, "u"_a, "substeps"_a, "observer"_a,
+          "Integrate with observer(t, x) -> bool stopping hook.")
+      .def(
           "as_discrete_dynamics",
           [](nb::handle_t<ct::RK4Integrator> self, double dt, int substeps,
              double fd_eps, ct::FiniteDiffLinearizer::Scheme fd_scheme) {
@@ -385,6 +533,22 @@ NB_MODULE(_ct, m) {
             return xn;
           },
           "t"_a, "dt"_a, "x"_a, "u"_a, "substeps"_a = 1)
+      .def(
+          "step_with_observer",
+          [](const ct::SemiImplicitEulerIntegrator& self, double t, double dt,
+             const ct::Vector& x, const ct::Vector& u, int substeps,
+             nb::callable observer) {
+            ct::Vector xn(self.nx());
+            ct::StepObserverFn obs_cpp = [observer](
+                                             double ts,
+                                             const ct::ConstVectorRef& xs) {
+              nb::gil_scoped_acquire gil;
+              return PyObject_IsTrue(observer(ts, ct::Vector(xs)).ptr()) == 1;
+            };
+            bool ok = self.StepWithObserver(t, dt, x, u, xn, substeps, obs_cpp);
+            return std::make_pair(xn, ok);
+          },
+          "t"_a, "dt"_a, "x"_a, "u"_a, "substeps"_a, "observer"_a)
       .def(
           "as_discrete_dynamics",
           [](nb::handle_t<ct::SemiImplicitEulerIntegrator> self, double dt,
@@ -451,6 +615,22 @@ NB_MODULE(_ct, m) {
           },
           "t"_a, "dt"_a, "x"_a, "u"_a, "substeps"_a = 1)
       .def(
+          "step_with_observer",
+          [](const ct::ImplicitEulerIntegrator& self, double t, double dt,
+             const ct::Vector& x, const ct::Vector& u, int substeps,
+             nb::callable observer) {
+            ct::Vector xn(self.nx());
+            ct::StepObserverFn obs_cpp = [observer](
+                                             double ts,
+                                             const ct::ConstVectorRef& xs) {
+              nb::gil_scoped_acquire gil;
+              return PyObject_IsTrue(observer(ts, ct::Vector(xs)).ptr()) == 1;
+            };
+            bool ok = self.StepWithObserver(t, dt, x, u, xn, substeps, obs_cpp);
+            return std::make_pair(xn, ok);
+          },
+          "t"_a, "dt"_a, "x"_a, "u"_a, "substeps"_a, "observer"_a)
+      .def(
           "as_discrete_dynamics",
           [](nb::handle_t<ct::ImplicitEulerIntegrator> self, double dt,
              int substeps, double fd_eps) {
@@ -496,6 +676,59 @@ NB_MODULE(_ct, m) {
          const ct::Matrix& N) { return ct::Dlqr(A, B, Q, R, N); },
       "A"_a, "B"_a, "Q"_a, "R"_a, "N"_a,
       "Solve discrete-time LQR with state-input cross weight N.");
+
+  nb::class_<ct::FHDTLQR::Result>(
+      m, "FHDTLQRResult",
+      "Result of finite-horizon continuous-time Differential Riccati LQR.")
+      .def_ro("converged", &ct::FHDTLQR::Result::converged)
+      .def_ro("time", &ct::FHDTLQR::Result::time)
+      .def_ro("P", &ct::FHDTLQR::Result::P)
+      .def_ro("K", &ct::FHDTLQR::Result::K)
+      .def_ro("policy", &ct::FHDTLQR::Result::policy);
+
+  nb::class_<ct::FHDTLQR>(
+      m, "FHDTLQR",
+      "Finite-horizon continuous-time Differential Riccati LQR solver.")
+      .def(nb::init<>())
+      .def(nb::init<int, int>(), "nx"_a, "nu"_a)
+      .def("resize", &ct::FHDTLQR::Resize, "nx"_a, "nu"_a)
+      .def_prop_ro("nx", &ct::FHDTLQR::nx)
+      .def_prop_ro("nu", &ct::FHDTLQR::nu)
+      .def(
+          "solve",
+          [](const ct::FHDTLQR& self, const ct::Matrix& A, const ct::Matrix& B,
+             const ct::Matrix& Q, const ct::Matrix& R, const ct::Matrix& Qf,
+             double t0, double tf, int num_steps, const ct::Matrix& N) {
+            return self.Solve(A, B, Q, R, Qf, t0, tf, num_steps, N);
+          },
+          "A"_a, "B"_a, "Q"_a, "R"_a, "Qf"_a, "t0"_a, "tf"_a, "num_steps"_a,
+          "N"_a = ct::Matrix{})
+      .def(
+          "solve_tv",
+          [](const ct::FHDTLQR& self, int nx, int nu, nb::callable model_fn,
+             const ct::Matrix& Qf, double t0, double tf, int num_steps) {
+            ct::FHDTLQR::TimeVaryingModelFn cb =
+                [nx, nu, model_fn](double t, ct::MatrixRef A, ct::MatrixRef B,
+                                   ct::MatrixRef Q, ct::MatrixRef R,
+                                   ct::MatrixRef N) {
+                  nb::gil_scoped_acquire gil;
+                  auto res =
+                      nb::cast<std::tuple<ct::Matrix, ct::Matrix, ct::Matrix,
+                                          ct::Matrix, ct::Matrix>>(model_fn(t));
+                  ct::detail::CheckShape(std::get<0>(res), nx, nx, "A(t)");
+                  ct::detail::CheckShape(std::get<1>(res), nx, nu, "B(t)");
+                  ct::detail::CheckShape(std::get<2>(res), nx, nx, "Q(t)");
+                  ct::detail::CheckShape(std::get<3>(res), nu, nu, "R(t)");
+                  ct::detail::CheckShape(std::get<4>(res), nx, nu, "N(t)");
+                  A = std::get<0>(res);
+                  B = std::get<1>(res);
+                  Q = std::get<2>(res);
+                  R = std::get<3>(res);
+                  N = std::get<4>(res);
+                };
+            return self.Solve(nx, nu, cb, Qf, t0, tf, num_steps);
+          },
+          "nx"_a, "nu"_a, "model_fn"_a, "Qf"_a, "t0"_a, "tf"_a, "num_steps"_a);
 
   nb::class_<ct::LQOCProblem::Solution>(
       m, "LQOCSolution",
@@ -561,6 +794,206 @@ NB_MODULE(_ct, m) {
             return std::make_pair(ok, sol);
           },
           "prob"_a, "Solve prob and return (converged, LQOCSolution).");
+
+  nb::class_<ct::ODE45Integrator::Options>(
+      m, "ODE45Options",
+      "Adaptive tolerance and step-size options for ODE45Integrator.")
+      .def(nb::init<>())
+      .def_rw("abs_tol", &ct::ODE45Integrator::Options::abs_tol)
+      .def_rw("rel_tol", &ct::ODE45Integrator::Options::rel_tol)
+      .def_rw("dt_init", &ct::ODE45Integrator::Options::dt_init)
+      .def_rw("min_dt", &ct::ODE45Integrator::Options::min_dt)
+      .def_rw("max_steps", &ct::ODE45Integrator::Options::max_steps);
+
+  nb::class_<ct::ODE45Integrator>(
+      m, "ODE45Integrator", nb::dynamic_attr(),
+      "Adaptive 5(4) Dormand-Prince ODE integrator with observer hook.")
+      .def_static(
+          "from_continuous",
+          [](int nx, int nu, nb::callable ode_fn, nb::object jacobian_fn) {
+            nb::object out = nb::cast(ct::ODE45Integrator(
+                nx, nu,
+                [](double, const ct::ConstVectorRef&, const ct::ConstVectorRef&,
+                   ct::VectorRef) {}));
+            auto slot = AttachPyCallable(out, nb::object(ode_fn));
+            ct::LinearizeFn jac_cpp;
+            if (!jacobian_fn.is_none()) {
+              auto jac_slot = AttachPyCallable(out, jacobian_fn);
+              jac_cpp = WrapLinearizeSlot(nx, nu, std::move(jac_slot));
+            }
+            nb::cast<ct::ODE45Integrator&>(out).Configure(
+                nx, nu, WrapOdeSlot(nx, std::move(slot)), std::move(jac_cpp));
+            return out;
+          },
+          "nx"_a, "nu"_a, "ode_fn"_a, "jacobian_fn"_a = nb::none())
+      .def_static("from_c_library", &ct::ODE45Integrator::FromCLibrary, "nx"_a,
+                  "nu"_a, "library_path"_a, "ode_symbol"_a = "ct_ode",
+                  "lin_symbol"_a = "")
+      .def("set_options", &ct::ODE45Integrator::SetOptions, "opts"_a)
+      .def_prop_ro("options", &ct::ODE45Integrator::options)
+      .def_prop_ro("nx", &ct::ODE45Integrator::nx)
+      .def_prop_ro("nu", &ct::ODE45Integrator::nu)
+      .def_prop_ro("has_analytic_jacobian",
+                   &ct::ODE45Integrator::has_analytic_jacobian)
+      .def(
+          "integrate",
+          [](const ct::ODE45Integrator& self, double t0, double t1,
+             const ct::Vector& x, const ct::Vector& u, nb::object observer) {
+            ct::Vector x_out(self.nx());
+            ct::StepObserverFn obs_cpp;
+            if (!observer.is_none()) {
+              nb::callable obs_cb = nb::cast<nb::callable>(observer);
+              obs_cpp = [obs_cb](double ts, const ct::ConstVectorRef& xs) {
+                nb::gil_scoped_acquire gil;
+                return PyObject_IsTrue(obs_cb(ts, ct::Vector(xs)).ptr()) == 1;
+              };
+            }
+            bool ok = self.Integrate(t0, t1, x, u, x_out, obs_cpp);
+            return std::make_pair(x_out, ok);
+          },
+          "t0"_a, "t1"_a, "x"_a, "u"_a, "observer"_a = nb::none(),
+          "Adaptively integrate over [t0, t1] with optional observer(t, x) -> "
+          "bool; returns (x_out, completed).")
+      .def(
+          "step",
+          [](const ct::ODE45Integrator& self, double t, double dt,
+             const ct::Vector& x, const ct::Vector& u) {
+            ct::Vector xn(self.nx());
+            self.Step(t, dt, x, u, xn);
+            return xn;
+          },
+          "t"_a, "dt"_a, "x"_a, "u"_a)
+      .def(
+          "as_discrete_dynamics",
+          [](nb::handle_t<ct::ODE45Integrator> self, double dt, double fd_eps,
+             ct::FiniteDiffLinearizer::Scheme fd_scheme) {
+            nb::object out = nb::cast(
+                nb::cast<const ct::ODE45Integrator&>(self).AsDiscreteDynamics(
+                    dt, fd_eps, fd_scheme));
+            InheritKeepalive(out, self);
+            return nb::typed<nb::object, ct::DiscreteDynamics>(out);
+          },
+          "dt"_a, "fd_eps"_a = 1e-6,
+          "fd_scheme"_a = ct::FiniteDiffLinearizer::Scheme::kForward);
+
+  nb::class_<ct::TimeActivation>(
+      m, "TimeActivation", nb::dynamic_attr(),
+      "Scalar time-modulation schedule w(t) for time-varying costs.")
+      .def_static("constant", &ct::TimeActivation::Constant, "weight"_a = 1.0)
+      .def_static("single", &ct::TimeActivation::Single, "t_start"_a, "t_end"_a,
+                  "weight"_a = 1.0)
+      .def_static("barrier", &ct::TimeActivation::Barrier, "t_start"_a,
+                  "t_end"_a, "steepness"_a = 50.0, "weight"_a = 1.0)
+      .def_static("linear", &ct::TimeActivation::Linear, "t_start"_a, "t_end"_a,
+                  "v_start"_a = 0.0, "v_end"_a = 1.0, "clamp"_a = true)
+      .def_static("periodic", &ct::TimeActivation::Periodic, "period"_a,
+                  "duty"_a = 0.5, "phase"_a = 0.0, "active_weight"_a = 1.0,
+                  "inactive_weight"_a = 0.0)
+      .def_static(
+          "rbf_gauss",
+          [](std::vector<double> centers, double width, double amplitude,
+             std::vector<double> weights) {
+            return ct::TimeActivation::RBFGauss(std::move(centers), width,
+                                                amplitude, std::move(weights));
+          },
+          "centers"_a, "width"_a, "amplitude"_a = 1.0,
+          "weights"_a = std::vector<double>{})
+      .def_static(
+          "custom",
+          [](nb::callable fn) {
+            nb::object out = nb::cast(ct::TimeActivation::Constant());
+            auto slot = AttachPyCallable(out, nb::object(fn));
+            nb::cast<ct::TimeActivation&>(out) =
+                ct::TimeActivation::Custom([slot = std::move(slot)](double t) {
+                  nb::gil_scoped_acquire gil;
+                  return nb::cast<double>(
+                      BorrowCallable(slot, "activation_fn")(t));
+                });
+            return out;
+          },
+          "fn"_a)
+      .def("eval", &ct::TimeActivation::Eval, "t"_a);
+
+  nb::class_<ct::CostTerm>(
+      m, "CostTerm", nb::dynamic_attr(),
+      "Composable cost term with analytic quadraticization.")
+      .def_static(
+          "quadratic",
+          [](const ct::Matrix& Q, const ct::Matrix& R, const ct::Vector& x_ref,
+             const ct::Vector& u_ref, const ct::Matrix& P,
+             const ct::Matrix& Qf) {
+            return ct::CostTerm::Quadratic(Q, R, x_ref, u_ref, P, Qf);
+          },
+          "Q"_a, "R"_a, "x_ref"_a = ct::Vector{}, "u_ref"_a = ct::Vector{},
+          "P"_a = ct::Matrix{}, "Qf"_a = ct::Matrix{})
+      .def_static(
+          "quadratic_time_varying",
+          [](const ct::Matrix& Q, const ct::Matrix& R, nb::callable ref_fn,
+             const ct::Matrix& Qf, const ct::Matrix& P) {
+            const int nx = static_cast<int>(Q.rows());
+            const int nu = static_cast<int>(R.rows());
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TimeRefFn cpp_ref = [nx, nu, slot = std::move(slot)](
+                                                  double t, ct::VectorRef xr,
+                                                  ct::VectorRef ur) {
+              nb::gil_scoped_acquire gil;
+              nb::object res = BorrowCallable(slot, "ref_fn")(t);
+              auto [x_o, u_o] =
+                  nb::cast<std::pair<ct::Vector, ct::Vector>>(res);
+              ct::detail::CheckSize(x_o, nx, "ref_fn x_ref");
+              ct::detail::CheckSize(u_o, nu, "ref_fn u_ref");
+              xr = x_o;
+              ur = u_o;
+            };
+            nb::cast<ct::CostTerm&>(out) = ct::CostTerm::QuadraticTimeVarying(
+                Q, R, std::move(cpp_ref), Qf, P);
+            return out;
+          },
+          "Q"_a, "R"_a, "ref_fn"_a, "Qf"_a = ct::Matrix{}, "P"_a = ct::Matrix{})
+      .def_static(
+          "smooth_abs",
+          [](const ct::Vector& weights_x, const ct::Vector& weights_u,
+             const ct::Vector& x_ref, const ct::Vector& u_ref, double alpha) {
+            return ct::CostTerm::SmoothAbs(weights_x, weights_u, x_ref, u_ref,
+                                           alpha);
+          },
+          "weights_x"_a, "weights_u"_a = ct::Vector{}, "x_ref"_a = ct::Vector{},
+          "u_ref"_a = ct::Vector{}, "alpha"_a = 1e-2)
+      .def_static(
+          "state_barrier",
+          [](const ct::Vector& lb, const ct::Vector& ub, double weight,
+             double margin, double softness) {
+            return ct::CostTerm::StateBarrier(lb, ub, weight, margin, softness);
+          },
+          "lb"_a, "ub"_a, "weight"_a = 1.0, "margin"_a = 0.05,
+          "softness"_a = 0.02)
+      .def_static(
+          "mixed",
+          [](const ct::Matrix& M_xu, const ct::Vector& x_ref,
+             const ct::Vector& u_ref) {
+            return ct::CostTerm::Mixed(M_xu, x_ref, u_ref);
+          },
+          "M_xu"_a, "x_ref"_a = ct::Vector{}, "u_ref"_a = ct::Vector{})
+      .def_static(
+          "linear",
+          [](const ct::Vector& c_x, const ct::Vector& c_u) {
+            return ct::CostTerm::Linear(c_x, c_u);
+          },
+          "c_x"_a, "c_u"_a = ct::Vector{})
+      .def_prop_ro("nx", &ct::CostTerm::nx)
+      .def_prop_ro("nu", &ct::CostTerm::nu)
+      .def(
+          "evaluate_stage",
+          [](const ct::CostTerm& self, double t, const ct::Vector& x,
+             const ct::Vector& u) { return self.EvaluateStage(t, x, u); },
+          "t"_a, "x"_a, "u"_a)
+      .def(
+          "evaluate_terminal",
+          [](const ct::CostTerm& self, double t, const ct::Vector& x) {
+            return self.EvaluateTerminal(t, x);
+          },
+          "t"_a, "x"_a);
 
   nb::class_<ct::CostModel>(m, "CostModel", nb::dynamic_attr(),
                             "Stage and terminal cost specification for ILQR "
@@ -651,6 +1084,43 @@ NB_MODULE(_ct, m) {
           "fd_eps"_a = 1e-6,
           "Create custom nonlinear cost model (supply "
           "stage_quad_fn/terminal_quad_fn to avoid Python FD).")
+      .def_static("composite", &ct::CostModel::Composite, "nx"_a, "nu"_a,
+                  "Create an empty composite time-varying CostModel.")
+      .def(
+          "add_stage_term",
+          [](nb::handle_t<ct::CostModel> self, nb::handle_t<ct::CostTerm> term,
+             nb::object activation) {
+            ct::TimeActivation act_cpp =
+                activation.is_none()
+                    ? ct::TimeActivation::Constant()
+                    : nb::cast<const ct::TimeActivation&>(activation);
+            nb::cast<ct::CostModel&>(self).AddStageTerm(
+                nb::cast<const ct::CostTerm&>(term), act_cpp);
+            InheritKeepalive(self, term);
+            if (!activation.is_none()) {
+              InheritKeepalive(self, activation);
+            }
+          },
+          "term"_a, "activation"_a = nb::none())
+      .def(
+          "add_terminal_term",
+          [](nb::handle_t<ct::CostModel> self, nb::handle_t<ct::CostTerm> term,
+             nb::object activation) {
+            ct::TimeActivation act_cpp =
+                activation.is_none()
+                    ? ct::TimeActivation::Constant()
+                    : nb::cast<const ct::TimeActivation&>(activation);
+            nb::cast<ct::CostModel&>(self).AddTerminalTerm(
+                nb::cast<const ct::CostTerm&>(term), act_cpp);
+            InheritKeepalive(self, term);
+            if (!activation.is_none()) {
+              InheritKeepalive(self, activation);
+            }
+          },
+          "term"_a, "activation"_a = nb::none())
+      .def("clear_terms", &ct::CostModel::ClearTerms)
+      .def_prop_ro("num_stage_terms", &ct::CostModel::num_stage_terms)
+      .def_prop_ro("num_terminal_terms", &ct::CostModel::num_terminal_terms)
       .def_prop_ro("nx", &ct::CostModel::nx)
       .def_prop_ro("nu", &ct::CostModel::nu)
       .def(
@@ -696,7 +1166,12 @@ NB_MODULE(_ct, m) {
       .def_rw("lm_max", &ct::ILQR::Options::lm_max)
       .def_rw("qp_backend", &ct::ILQR::Options::qp_backend)
       .def_rw("hpipm_max_iter", &ct::ILQR::Options::hpipm_max_iter)
-      .def_rw("hpipm_tol", &ct::ILQR::Options::hpipm_tol);
+      .def_rw("hpipm_tol", &ct::ILQR::Options::hpipm_tol)
+      .def_rw("constraint_tolerance", &ct::ILQR::Options::constraint_tolerance)
+      .def_rw("al_rho_init", &ct::ILQR::Options::al_rho_init)
+      .def_rw("al_rho_factor", &ct::ILQR::Options::al_rho_factor)
+      .def_rw("al_rho_max", &ct::ILQR::Options::al_rho_max)
+      .def_rw("al_max_outer_iters", &ct::ILQR::Options::al_max_outer_iters);
 
   nb::class_<ct::ILQR::Result>(
       m, "ILQRResult", "Convergence telemetry returned by ILQR and MPC.")
@@ -704,7 +1179,9 @@ NB_MODULE(_ct, m) {
       .def_ro("iterations", &ct::ILQR::Result::iterations)
       .def_ro("initial_cost", &ct::ILQR::Result::initial_cost)
       .def_ro("final_cost", &ct::ILQR::Result::final_cost)
-      .def_ro("final_step_norm", &ct::ILQR::Result::final_step_norm);
+      .def_ro("final_step_norm", &ct::ILQR::Result::final_step_norm)
+      .def_ro("max_constraint_violation",
+              &ct::ILQR::Result::max_constraint_violation);
 
   nb::class_<ct::ILQR>(m, "ILQR", nb::dynamic_attr(),
                        "Iterative Linear-Quadratic Regulator with Riccati or "
@@ -754,6 +1231,16 @@ NB_MODULE(_ct, m) {
           },
           "lb"_a, "ub"_a, "Set box constraints lb <= x <= ub (uses HPIPM).")
       .def("clear_bounds", &ct::ILQR::ClearBounds)
+      .def("add_path_constraint", &BindNonlinearConstraints<ct::ILQR>, "ng"_a,
+           "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
+           "fd_eps"_a = 1e-6)
+      .def("add_terminal_constraint", &BindTerminalConstraints<ct::ILQR>,
+           "ng"_a, "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
+           "fd_eps"_a = 1e-6)
+      .def("clear_constraints", &ct::ILQR::ClearConstraints)
+      .def_prop_ro("num_path_constraints", &ct::ILQR::num_path_constraints)
+      .def_prop_ro("num_terminal_constraints",
+                   &ct::ILQR::num_terminal_constraints)
       .def("set_initial_guess", &ct::ILQR::SetInitialGuess, "u_init"_a)
       .def(
           "set_constant_initial_guess",
@@ -775,6 +1262,226 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("x_trajectory", &ct::ILQR::x_trajectory)
       .def_prop_ro("u_trajectory", &ct::ILQR::u_trajectory)
       .def_prop_ro("feedback_gains", &ct::ILQR::feedback_gains);
+
+  nb::class_<ct::GNMS::Options>(
+      m, "GNMSOptions",
+      "Configuration options for Gauss-Newton Multiple Shooting (GNMS).")
+      .def(nb::init<>())
+      .def_rw("max_iterations", &ct::GNMS::Options::max_iterations)
+      .def_rw("cost_tolerance", &ct::GNMS::Options::cost_tolerance)
+      .def_rw("step_tolerance", &ct::GNMS::Options::step_tolerance)
+      .def_rw("defect_tolerance", &ct::GNMS::Options::defect_tolerance)
+      .def_rw("constraint_tolerance", &ct::GNMS::Options::constraint_tolerance)
+      .def_rw("line_search_min_alpha",
+              &ct::GNMS::Options::line_search_min_alpha)
+      .def_rw("line_search_decay", &ct::GNMS::Options::line_search_decay)
+      .def_rw("lm_init", &ct::GNMS::Options::lm_init)
+      .def_rw("lm_factor", &ct::GNMS::Options::lm_factor)
+      .def_rw("lm_max", &ct::GNMS::Options::lm_max)
+      .def_rw("merit_penalty_init", &ct::GNMS::Options::merit_penalty_init)
+      .def_rw("al_rho_init", &ct::GNMS::Options::al_rho_init)
+      .def_rw("al_rho_factor", &ct::GNMS::Options::al_rho_factor)
+      .def_rw("al_rho_max", &ct::GNMS::Options::al_rho_max)
+      .def_rw("al_max_outer_iters", &ct::GNMS::Options::al_max_outer_iters)
+      .def_rw("num_threads", &ct::GNMS::Options::num_threads)
+      .def_rw("qp_backend", &ct::GNMS::Options::qp_backend)
+      .def_rw("hpipm_max_iter", &ct::GNMS::Options::hpipm_max_iter)
+      .def_rw("hpipm_tol", &ct::GNMS::Options::hpipm_tol);
+
+  nb::class_<ct::GNMS::Result>(m, "GNMSResult",
+                               "Convergence telemetry returned by GNMS.")
+      .def_ro("converged", &ct::GNMS::Result::converged)
+      .def_ro("iterations", &ct::GNMS::Result::iterations)
+      .def_ro("initial_cost", &ct::GNMS::Result::initial_cost)
+      .def_ro("final_cost", &ct::GNMS::Result::final_cost)
+      .def_ro("initial_defect_l1", &ct::GNMS::Result::initial_defect_l1)
+      .def_ro("final_defect_l1", &ct::GNMS::Result::final_defect_l1)
+      .def_ro("max_constraint_violation",
+              &ct::GNMS::Result::max_constraint_violation)
+      .def_ro("final_step_norm", &ct::GNMS::Result::final_step_norm);
+
+  nb::class_<ct::GNMS>(m, "GNMS", nb::dynamic_attr(),
+                       "Multi-threaded Gauss-Newton Multiple Shooting solver.")
+      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                       nb::handle_t<ct::CostModel> cost_h, int horizon,
+                       double dt) {
+             nb::object out = nb::cast(
+                 ct::GNMS(nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                          nb::cast<const ct::CostModel&>(cost_h), horizon, dt));
+             InheritKeepalive(out, dyn_h);
+             InheritKeepalive(out, cost_h);
+             return out;
+           }),
+           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a)
+      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                       nb::handle_t<ct::CostModel> cost_h, int horizon,
+                       double dt, const ct::GNMS::Options& opts) {
+             nb::object out = nb::cast(ct::GNMS(
+                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt, opts));
+             InheritKeepalive(out, dyn_h);
+             InheritKeepalive(out, cost_h);
+             return out;
+           }),
+           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
+      .def("set_options", &ct::GNMS::SetOptions, "options"_a)
+      .def_prop_ro("options", &ct::GNMS::options)
+      .def_prop_ro("nx", &ct::GNMS::nx)
+      .def_prop_ro("nu", &ct::GNMS::nu)
+      .def_prop_ro("horizon", &ct::GNMS::horizon)
+      .def_prop_ro("dt", &ct::GNMS::dt)
+      .def_prop_ro("cost_model", nb::overload_cast<>(&ct::GNMS::cost_model),
+                   nb::rv_policy::reference_internal)
+      .def(
+          "set_input_bounds",
+          [](ct::GNMS& self, const ct::Vector& lb, const ct::Vector& ub) {
+            self.SetInputBounds(lb, ub);
+          },
+          "lb"_a, "ub"_a)
+      .def(
+          "set_state_bounds",
+          [](ct::GNMS& self, const ct::Vector& lb, const ct::Vector& ub) {
+            self.SetStateBounds(lb, ub);
+          },
+          "lb"_a, "ub"_a)
+      .def("clear_bounds", &ct::GNMS::ClearBounds)
+      .def("add_path_constraint", &BindNonlinearConstraints<ct::GNMS>, "ng"_a,
+           "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
+           "fd_eps"_a = 1e-6)
+      .def("add_terminal_constraint", &BindTerminalConstraints<ct::GNMS>,
+           "ng"_a, "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
+           "fd_eps"_a = 1e-6)
+      .def("clear_constraints", &ct::GNMS::ClearConstraints)
+      .def("set_initial_guess", &ct::GNMS::SetInitialGuess, "x_init"_a,
+           "u_init"_a)
+      .def(
+          "set_control_initial_guess",
+          [](ct::GNMS& self, const ct::Vector& x0,
+             const std::vector<ct::Vector>& u_init,
+             double t0) { self.SetControlInitialGuess(x0, u_init, t0); },
+          "x0"_a, "u_init"_a, "t0"_a = 0.0)
+      .def("shift_warm_start", &ct::GNMS::ShiftWarmStart, "shift_steps"_a = 1)
+      .def(
+          "solve",
+          [](ct::GNMS& self, const ct::Vector& x0, double t0) {
+            ct::StateFeedbackPolicy policy;
+            auto res = self.Solve(x0, policy, t0);
+            return std::make_pair(res, policy);
+          },
+          "x0"_a, "t0"_a = 0.0)
+      .def_prop_ro("x_trajectory", &ct::GNMS::x_trajectory)
+      .def_prop_ro("u_trajectory", &ct::GNMS::u_trajectory)
+      .def_prop_ro("defects", &ct::GNMS::defects)
+      .def_prop_ro("feedback_gains", &ct::GNMS::feedback_gains);
+
+#ifdef CT_USE_IPOPT
+  m.attr("HAS_IPOPT") = true;
+#else
+  m.attr("HAS_IPOPT") = false;
+#endif
+
+  nb::enum_<ct::DmsSolver::HessianMode>(
+      m, "DmsHessianMode", "Hessian approximation mode for DmsSolver.")
+      .value("ExactGaussNewton", ct::DmsSolver::HessianMode::kExactGaussNewton)
+      .value("LBFGS", ct::DmsSolver::HessianMode::kLBFGS);
+
+  nb::class_<ct::DmsSolver::Options>(
+      m, "DmsOptions", "Configuration options for IPOPT-backed DmsSolver.")
+      .def(nb::init<>())
+      .def_rw("max_iterations", &ct::DmsSolver::Options::max_iterations)
+      .def_rw("tol", &ct::DmsSolver::Options::tol)
+      .def_rw("constr_viol_tol", &ct::DmsSolver::Options::constr_viol_tol)
+      .def_rw("acceptable_tol", &ct::DmsSolver::Options::acceptable_tol)
+      .def_rw("hessian_mode", &ct::DmsSolver::Options::hessian_mode)
+      .def_rw("hessian_regularization",
+              &ct::DmsSolver::Options::hessian_regularization)
+      .def_rw("print_level", &ct::DmsSolver::Options::print_level);
+
+  nb::class_<ct::DmsSolver::Result>(
+      m, "DmsResult", "Convergence telemetry returned by DmsSolver.")
+      .def_ro("converged", &ct::DmsSolver::Result::converged)
+      .def_ro("status", &ct::DmsSolver::Result::status)
+      .def_ro("iterations", &ct::DmsSolver::Result::iterations)
+      .def_ro("initial_cost", &ct::DmsSolver::Result::initial_cost)
+      .def_ro("final_cost", &ct::DmsSolver::Result::final_cost)
+      .def_ro("max_defect_norm", &ct::DmsSolver::Result::max_defect_norm)
+      .def_ro("max_constraint_violation",
+              &ct::DmsSolver::Result::max_constraint_violation);
+
+  nb::class_<ct::DmsSolver>(
+      m, "DmsSolver", nb::dynamic_attr(),
+      "Sparse IPOPT Direct Multiple Shooting solver with exact sparse "
+      "Jacobians and stagewise Gauss-Newton Hessians.")
+      .def_static("has_ipopt_support", &ct::DmsSolver::HasIpoptSupport)
+      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                       nb::handle_t<ct::CostModel> cost_h, int horizon,
+                       double dt) {
+             nb::object out = nb::cast(ct::DmsSolver(
+                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt));
+             InheritKeepalive(out, dyn_h);
+             InheritKeepalive(out, cost_h);
+             return out;
+           }),
+           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a)
+      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                       nb::handle_t<ct::CostModel> cost_h, int horizon,
+                       double dt, const ct::DmsSolver::Options& opts) {
+             nb::object out = nb::cast(ct::DmsSolver(
+                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt, opts));
+             InheritKeepalive(out, dyn_h);
+             InheritKeepalive(out, cost_h);
+             return out;
+           }),
+           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
+      .def("set_options", &ct::DmsSolver::SetOptions, "options"_a)
+      .def_prop_ro("options", &ct::DmsSolver::options)
+      .def_prop_ro("nx", &ct::DmsSolver::nx)
+      .def_prop_ro("nu", &ct::DmsSolver::nu)
+      .def_prop_ro("horizon", &ct::DmsSolver::horizon)
+      .def_prop_ro("dt", &ct::DmsSolver::dt)
+      .def_prop_ro("cost_model",
+                   nb::overload_cast<>(&ct::DmsSolver::cost_model),
+                   nb::rv_policy::reference_internal)
+      .def(
+          "set_input_bounds",
+          [](ct::DmsSolver& self, const ct::Vector& lb, const ct::Vector& ub) {
+            self.SetInputBounds(lb, ub);
+          },
+          "lb"_a, "ub"_a)
+      .def(
+          "set_state_bounds",
+          [](ct::DmsSolver& self, const ct::Vector& lb, const ct::Vector& ub) {
+            self.SetStateBounds(lb, ub);
+          },
+          "lb"_a, "ub"_a)
+      .def("clear_bounds", &ct::DmsSolver::ClearBounds)
+      .def("add_path_constraint", &BindNonlinearConstraints<ct::DmsSolver>,
+           "ng"_a, "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
+           "fd_eps"_a = 1e-6)
+      .def("add_terminal_constraint", &BindTerminalConstraints<ct::DmsSolver>,
+           "ng"_a, "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
+           "fd_eps"_a = 1e-6)
+      .def("clear_constraints", &ct::DmsSolver::ClearConstraints)
+      .def("set_initial_guess", &ct::DmsSolver::SetInitialGuess, "x_init"_a,
+           "u_init"_a)
+      .def(
+          "set_control_initial_guess",
+          [](ct::DmsSolver& self, const ct::Vector& x0,
+             const std::vector<ct::Vector>& u_init,
+             double t0) { self.SetControlInitialGuess(x0, u_init, t0); },
+          "x0"_a, "u_init"_a, "t0"_a = 0.0)
+      .def(
+          "solve",
+          [](ct::DmsSolver& self, const ct::Vector& x0, double t0) {
+            ct::StateFeedbackPolicy policy;
+            auto res = self.Solve(x0, policy, t0);
+            return std::make_pair(res, policy);
+          },
+          "x0"_a, "t0"_a = 0.0)
+      .def_prop_ro("x_trajectory", &ct::DmsSolver::x_trajectory)
+      .def_prop_ro("u_trajectory", &ct::DmsSolver::u_trajectory);
 
   nb::class_<ct::MPC>(
       m, "MPC", nb::dynamic_attr(),
@@ -922,6 +1629,122 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("state", &ct::SteadyStateKalmanFilter::state)
       .def_prop_ro("covariance", &ct::SteadyStateKalmanFilter::covariance)
       .def_prop_ro("gain", &ct::SteadyStateKalmanFilter::gain);
+
+  nb::enum_<ct::DisturbanceObserver::Mode>(
+      m, "DisturbanceMode",
+      "Disturbance injection model for DisturbanceObserver.")
+      .value("StateDisturbance",
+             ct::DisturbanceObserver::Mode::kStateDisturbance)
+      .value("InputDisturbance",
+             ct::DisturbanceObserver::Mode::kInputDisturbance)
+      .value("AffineDisturbance",
+             ct::DisturbanceObserver::Mode::kAffineDisturbance);
+
+  nb::class_<ct::DisturbanceObserver>(
+      m, "DisturbanceObserver", nb::dynamic_attr(),
+      "Augmented-state EKF disturbance observer.")
+      .def(nb::init<>())
+      .def(
+          "configure",
+          [](nb::handle_t<ct::DisturbanceObserver> self,
+             nb::handle_t<ct::DiscreteDynamics> dyn_h, int ny,
+             nb::callable h_fn, const ct::Matrix& Q_x, const ct::Matrix& Q_d,
+             const ct::Matrix& R, const ct::Vector& x0, const ct::Vector& d0,
+             const ct::Matrix& P0, ct::DisturbanceObserver::Mode mode,
+             const ct::Matrix& Bd, nb::object dh_dx_fn,
+             double forgetting_factor, double fd_eps) {
+            auto h_slot = AttachPyCallable(self, nb::object(h_fn));
+            ct::MeasurementJacobianFn dh_cpp;
+            if (!dh_dx_fn.is_none()) {
+              const int nx = nb::cast<const ct::DiscreteDynamics&>(dyn_h).nx();
+              auto dh_slot = AttachPyCallable(self, dh_dx_fn);
+              dh_cpp = [nx, ny, dh_slot = std::move(dh_slot)](
+                           double t, const ct::ConstVectorRef& x,
+                           ct::MatrixRef H) {
+                nb::gil_scoped_acquire gil;
+                nb::object res =
+                    BorrowCallable(dh_slot, "dh_dx_fn")(t, ct::Vector(x));
+                auto H_o = nb::cast<ct::Matrix>(res);
+                ct::detail::CheckShape(H_o, ny, nx, "python dh_dx_fn");
+                H = H_o;
+              };
+            }
+            nb::cast<ct::DisturbanceObserver&>(self).Configure(
+                nb::cast<const ct::DiscreteDynamics&>(dyn_h), ny,
+                WrapMeasSlot(ny, std::move(h_slot)), Q_x, Q_d, R, x0, d0, P0,
+                mode, Bd, std::move(dh_cpp), forgetting_factor, fd_eps);
+            InheritKeepalive(self, dyn_h);
+          },
+          "dynamics"_a, "ny"_a, "h_fn"_a, "Q_x"_a, "Q_d"_a, "R"_a, "x0"_a,
+          "d0"_a, "P0"_a,
+          "mode"_a = ct::DisturbanceObserver::Mode::kStateDisturbance,
+          "Bd"_a = ct::Matrix{}, "dh_dx_fn"_a = nb::none(),
+          "forgetting_factor"_a = 1.0, "fd_eps"_a = 1e-6)
+      .def(
+          "configure_linear",
+          [](ct::DisturbanceObserver& self, const ct::Matrix& A,
+             const ct::Matrix& B, const ct::Matrix& C, const ct::Matrix& Q_x,
+             const ct::Matrix& Q_d, const ct::Matrix& R, const ct::Vector& x0,
+             const ct::Vector& d0, const ct::Matrix& P0,
+             ct::DisturbanceObserver::Mode mode, const ct::Matrix& Bd,
+             double forgetting_factor) {
+            self.ConfigureLinear(A, B, C, Q_x, Q_d, R, x0, d0, P0, mode, Bd,
+                                 forgetting_factor);
+          },
+          "A"_a, "B"_a, "C"_a, "Q_x"_a, "Q_d"_a, "R"_a, "x0"_a, "d0"_a, "P0"_a,
+          "mode"_a = ct::DisturbanceObserver::Mode::kInputDisturbance,
+          "Bd"_a = ct::Matrix{}, "forgetting_factor"_a = 1.0)
+      .def(
+          "reset",
+          [](ct::DisturbanceObserver& self, const ct::Vector& x0,
+             const ct::Vector& d0,
+             const ct::Matrix& P0) { self.Reset(x0, d0, P0); },
+          "x0"_a, "d0"_a, "P0"_a)
+      .def(
+          "predict",
+          [](ct::DisturbanceObserver& self, double t, const ct::Vector& u) {
+            return self.Predict(t, u);
+          },
+          "t"_a, "u"_a)
+      .def(
+          "update",
+          [](ct::DisturbanceObserver& self, double t, const ct::Vector& y) {
+            return self.Update(t, y);
+          },
+          "t"_a, "y"_a)
+      .def_prop_ro("state", &ct::DisturbanceObserver::state)
+      .def_prop_ro("disturbance", &ct::DisturbanceObserver::disturbance)
+      .def_prop_ro("augmented_state", &ct::DisturbanceObserver::augmented_state)
+      .def_prop_ro("covariance", &ct::DisturbanceObserver::covariance);
+
+  nb::class_<ct::io::TrajectoryRecord>(
+      m, "TrajectoryRecord",
+      "Container for trajectory timestamps, states, and controls.")
+      .def(nb::init<>())
+      .def_rw("time", &ct::io::TrajectoryRecord::time)
+      .def_rw("x", &ct::io::TrajectoryRecord::x)
+      .def_rw("u", &ct::io::TrajectoryRecord::u);
+
+  nb::class_<ct::io::DiagnosticsRecord>(
+      m, "DiagnosticsRecord", "Solver telemetry metadata for JSON export.")
+      .def(nb::init<>())
+      .def_rw("solver", &ct::io::DiagnosticsRecord::solver)
+      .def_rw("converged", &ct::io::DiagnosticsRecord::converged)
+      .def_rw("iterations", &ct::io::DiagnosticsRecord::iterations)
+      .def_rw("initial_cost", &ct::io::DiagnosticsRecord::initial_cost)
+      .def_rw("final_cost", &ct::io::DiagnosticsRecord::final_cost)
+      .def_rw("solve_ms", &ct::io::DiagnosticsRecord::solve_ms)
+      .def_rw("max_defect_norm", &ct::io::DiagnosticsRecord::max_defect_norm)
+      .def_rw("max_constraint_violation",
+              &ct::io::DiagnosticsRecord::max_constraint_violation);
+
+  m.def("trajectory_to_csv", &ct::io::TrajectoryToCsv, "traj"_a);
+  m.def("write_trajectory_csv", &ct::io::WriteTrajectoryCsv, "path"_a,
+        "traj"_a);
+  m.def("trajectory_to_json", &ct::io::TrajectoryToJson, "traj"_a,
+        "diagnostics"_a = nullptr);
+  m.def("write_trajectory_json", &ct::io::WriteTrajectoryJson, "path"_a,
+        "traj"_a, "diagnostics"_a = nullptr);
 
 #ifdef CT_USE_MUJOCO
   m.attr("HAS_MUJOCO") = true;

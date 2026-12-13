@@ -21,6 +21,44 @@ using LinearizeFn =
     std::function<void(double t, const ConstVectorRef& x,
                        const ConstVectorRef& u, MatrixRef A, MatrixRef B)>;
 
+/// Optional step/substep observer callback used during multi-step ODE
+/// rollouts. Return true to continue integration, false to stop early.
+using StepObserverFn = std::function<bool(double t, const ConstVectorRef& x)>;
+
+struct LtiDiscretization {
+  Matrix A_d;
+  Matrix B_d;
+};
+
+/// Exact zero-order-hold (Van Loan) matrix-exponential discretization of
+/// continuous LTI dynamics x_dot = A_c * x + B_c * u over step dt.
+[[nodiscard]] LtiDiscretization ExactDiscretize(const ConstMatrixRef& A_c,
+                                                const ConstMatrixRef& B_c,
+                                                double dt);
+
+struct ModeSwitch {
+  double time = 0.0;
+  int mode = 0;
+};
+
+/// Time-indexed mode schedule for switched / hybrid dynamics.
+class PhaseSequence {
+ public:
+  PhaseSequence() = default;
+  explicit PhaseSequence(int initial_mode);
+
+  void Reset(int initial_mode);
+  void AddSwitch(double time, int mode);
+  [[nodiscard]] int ModeAt(double t) const;
+  [[nodiscard]] const std::vector<ModeSwitch>& switches() const {
+    return switches_;
+  }
+
+ private:
+  int initial_mode_ = 0;
+  std::vector<ModeSwitch> switches_;
+};
+
 /// Plain-C ABI callbacks for zero-overhead shared-library dynamics
 /// (column-major A [nx*nx] and B [nx*nu] matching Eigen's default memory
 /// layout).
@@ -105,6 +143,25 @@ class DiscreteDynamics {
       const std::string& lin_symbol = "", double fd_eps = 1e-6,
       FdScheme fd_scheme = FdScheme::kForward);
 
+  /// Discrete linear dynamics x_{k+1} = A_d x_k + B_d u_k with exact Jacobian.
+  [[nodiscard]] static DiscreteDynamics FromLTI(const ConstMatrixRef& A_d,
+                                                const ConstMatrixRef& B_d);
+
+  /// Continuous LTI x_dot = A_c x + B_c u exactly ZOH-discretized at step dt.
+  [[nodiscard]] static DiscreteDynamics FromContinuousLTI(
+      const ConstMatrixRef& A_c, const ConstMatrixRef& B_c, double dt);
+
+  /// Multi-DOF damped second-order system q_ddot + 2*zeta*wn*q_dot + wn^2*q =
+  /// B_v * u, exactly ZOH-discretized at step dt (states x = [q; q_dot]).
+  [[nodiscard]] static DiscreteDynamics FromSecondOrder(int nq, double wn,
+                                                        double zeta, double dt,
+                                                        int nu = -1);
+
+  /// Switched discrete-time dynamics dispatching to modes[schedule.ModeAt(t)].
+  [[nodiscard]] static DiscreteDynamics FromSwitched(
+      int nx, int nu, std::vector<DiscreteDynamics> modes,
+      const PhaseSequence& schedule);
+
   void Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
                  LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6,
                  FdScheme fd_scheme = FdScheme::kForward);
@@ -161,6 +218,12 @@ class RK4Integrator {
 
   void Step(double t, double dt, const ConstVectorRef& x,
             const ConstVectorRef& u, VectorRef x_next, int substeps = 1) const;
+
+  /// Integrates dt across substeps while invoking observer(t_cur, x_cur).
+  /// Returns false if stopped early by observer.
+  bool StepWithObserver(double t, double dt, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef x_next, int substeps,
+                        const StepObserverFn& observer) const;
 
   /// Propagates discrete sensitivities (A_d, B_d) across substeps RK4 stages
   /// using the configured continuous-time Jacobian function.
@@ -246,6 +309,10 @@ class SemiImplicitEulerIntegrator {
   void Step(double t, double dt, const ConstVectorRef& x,
             const ConstVectorRef& u, VectorRef x_next, int substeps = 1) const;
 
+  bool StepWithObserver(double t, double dt, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef x_next, int substeps,
+                        const StepObserverFn& observer) const;
+
   void LinearizeStep(double t, double dt, const ConstVectorRef& x,
                      const ConstVectorRef& u, MatrixRef A, MatrixRef B,
                      int substeps = 1) const;
@@ -326,6 +393,10 @@ class ImplicitEulerIntegrator {
   void Step(double t, double dt, const ConstVectorRef& x,
             const ConstVectorRef& u, VectorRef x_next, int substeps = 1) const;
 
+  bool StepWithObserver(double t, double dt, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef x_next, int substeps,
+                        const StepObserverFn& observer) const;
+
   void LinearizeStep(double t, double dt, const ConstVectorRef& x,
                      const ConstVectorRef& u, MatrixRef A, MatrixRef B,
                      int substeps = 1) const;
@@ -370,6 +441,71 @@ class ImplicitEulerIntegrator {
   mutable Matrix tmp_xu_;
   mutable Matrix lu_mat_;
   mutable std::vector<int> piv_;
+};
+
+/// Adaptive 5(4) Dormand-Prince ODE45 integrator (Boost-free, pre-allocated).
+class ODE45Integrator {
+ public:
+  struct Options {
+    double abs_tol = 1e-8;
+    double rel_tol = 1e-6;
+    double dt_init = 1e-3;
+    double min_dt = 1e-9;
+    int max_steps = 10000;
+  };
+
+  ODE45Integrator() = default;
+  ODE45Integrator(int nx, int nu, ContinuousOdeFn ode_fn,
+                  LinearizeFn jacobian_fn = nullptr);
+
+  [[nodiscard]] static ODE45Integrator FromCLibrary(
+      int nx, int nu, const std::string& library_path,
+      const std::string& ode_symbol = "ct_ode",
+      const std::string& lin_symbol = "");
+
+  void Configure(int nx, int nu, ContinuousOdeFn ode_fn,
+                 LinearizeFn jacobian_fn = nullptr);
+  void SetOptions(const Options& opts);
+  [[nodiscard]] const Options& options() const { return opts_; }
+
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] bool has_analytic_jacobian() const {
+    return static_cast<bool>(jacobian_fn_);
+  }
+
+  /// Integrates x over [t0, t1] adaptively with optional observer callback.
+  /// Returns false if stopped early by observer; throws if max_steps exceeded.
+  bool Integrate(double t0, double t1, const ConstVectorRef& x,
+                 const ConstVectorRef& u, VectorRef x_out,
+                 const StepObserverFn& observer = nullptr) const;
+
+  void Step(double t, double dt, const ConstVectorRef& x,
+            const ConstVectorRef& u, VectorRef x_next) const;
+
+  [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(
+      double dt, double fd_eps = 1e-6,
+      FiniteDiffLinearizer::Scheme fd_scheme =
+          FiniteDiffLinearizer::Scheme::kForward) const;
+
+ private:
+  int nx_ = 0;
+  int nu_ = 0;
+  Options opts_{};
+  ContinuousOdeFn ode_fn_;
+  LinearizeFn jacobian_fn_;
+
+  mutable Vector k1_;
+  mutable Vector k2_;
+  mutable Vector k3_;
+  mutable Vector k4_;
+  mutable Vector k5_;
+  mutable Vector k6_;
+  mutable Vector k7_;
+  mutable Vector x_cur_;
+  mutable Vector x_next_;
+  mutable Vector x_tmp_;
+  mutable Vector err_vec_;
 };
 
 }  // namespace ct

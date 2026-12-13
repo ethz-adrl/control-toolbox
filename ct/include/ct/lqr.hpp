@@ -1,6 +1,10 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <vector>
+
+#include "ct/control.hpp"
 
 #include "ct/types.hpp"
 
@@ -197,5 +201,65 @@ class DARE {
 [[nodiscard]] LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
                              const ConstMatrixRef& Q, const ConstMatrixRef& R,
                              const ConstMatrixRef& N);
+
+/// Finite-Horizon Continuous-Time Differential LQR (FHDTLQR) solver.
+/// Integrates the matrix Differential Riccati Equation backward over [t0, tf]
+/// via 4th-order Runge-Kutta and populates a linear StateFeedbackPolicy.
+class FHDTLQR {
+ public:
+  struct Result {
+    bool converged = false;
+    std::vector<double> time;
+    std::vector<Matrix> P;
+    std::vector<Matrix> K;
+    StateFeedbackPolicy policy;
+  };
+
+  using TimeVaryingModelFn =
+      std::function<void(double t, MatrixRef A, MatrixRef B, MatrixRef Q,
+                         MatrixRef R, MatrixRef N)>;
+
+  FHDTLQR() = default;
+  FHDTLQR(int nx, int nu);
+
+  void Resize(int nx, int nu);
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+
+  /// Solve LTI finite-horizon LQR over [t0, tf] with num_steps RK4 intervals.
+  [[nodiscard]] Result Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                             const ConstMatrixRef& Q, const ConstMatrixRef& R,
+                             const ConstMatrixRef& Qf, double t0, double tf,
+                             int num_steps,
+                             const ConstMatrixRef& N = Matrix()) const;
+
+  /// Solve LTV finite-horizon LQR via continuous time-varying callback.
+  [[nodiscard]] Result Solve(int nx, int nu, const TimeVaryingModelFn& model_fn,
+                             const ConstMatrixRef& Qf, double t0, double tf,
+                             int num_steps) const;
+
+ private:
+  void EnsureSize(int nx, int nu) const;
+  bool RiccatiRhs(double t, const ConstMatrixRef& P,
+                  const TimeVaryingModelFn& model_fn, MatrixRef P_dot,
+                  MatrixRef K_out) const;
+
+  mutable int nx_ = 0;
+  mutable int nu_ = 0;
+  mutable Matrix A_buf_;
+  mutable Matrix B_buf_;
+  mutable Matrix Q_buf_;
+  mutable Matrix R_buf_;
+  mutable Matrix N_buf_;
+  mutable Matrix k1_;
+  mutable Matrix k2_;
+  mutable Matrix k3_;
+  mutable Matrix k4_;
+  mutable Matrix P_cur_;
+  mutable Matrix P_tmp_;
+  mutable Matrix BT_P_;
+  mutable Matrix K_tmp_;
+  mutable Eigen::LLT<Matrix> r_llt_{Matrix::Zero(0, 0)};
+};
 
 }  // namespace ct

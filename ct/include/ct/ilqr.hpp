@@ -3,7 +3,9 @@
 #include <functional>
 #include <vector>
 
+#include "ct/constraints.hpp"
 #include "ct/control.hpp"
+#include "ct/cost.hpp"
 #include "ct/dynamics.hpp"
 #include "ct/lqoc.hpp"
 #include "ct/types.hpp"
@@ -41,6 +43,23 @@ class CostModel {
                           TerminalQuadFn terminal_quad_fn = nullptr,
                           double fd_eps = 1e-6);
 
+  /// Creates an empty composite time-varying cost model ready for
+  /// AddStageTerm / AddTerminalTerm. Zero runtime heap allocations.
+  [[nodiscard]] static CostModel Composite(int nx, int nu);
+
+  void AddStageTerm(CostTerm term,
+                    TimeActivation activation = TimeActivation::Constant());
+  void AddTerminalTerm(CostTerm term,
+                       TimeActivation activation = TimeActivation::Constant());
+  void ClearTerms();
+
+  [[nodiscard]] int num_stage_terms() const {
+    return static_cast<int>(stage_terms_.size());
+  }
+  [[nodiscard]] int num_terminal_terms() const {
+    return static_cast<int>(terminal_terms_.size());
+  }
+
   void Resize(int nx, int nu, int horizon);
   void SetReference(const ConstVectorRef& x_ref, const ConstVectorRef& u_ref);
   void SetTerminalReference(const ConstVectorRef& x_ref_terminal);
@@ -64,7 +83,13 @@ class CostModel {
                             VectorRef qf) const;
 
  private:
+  struct ActiveTerm {
+    CostTerm term;
+    TimeActivation activation;
+  };
+
   bool is_quadratic_ = true;
+  bool is_composite_ = false;
   int nx_ = 0;
   int nu_ = 0;
 
@@ -91,6 +116,16 @@ class CostModel {
   double fd_eps_ = 1e-6;
   mutable Vector x_pert_;
   mutable Vector u_pert_;
+
+  std::vector<ActiveTerm> stage_terms_;
+  std::vector<ActiveTerm> terminal_terms_;
+  mutable Matrix tmp_Q_;
+  mutable Matrix tmp_R_;
+  mutable Matrix tmp_P_;
+  mutable Vector tmp_q_;
+  mutable Vector tmp_r_;
+  mutable Matrix tmp_Qf_;
+  mutable Vector tmp_qf_;
 };
 
 /// Iterative Linear-Quadratic Regulator (iLQR) with closed-loop forward
@@ -110,6 +145,11 @@ class ILQR {
     LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
     int hpipm_max_iter = 50;
     double hpipm_tol = 1e-6;
+    double constraint_tolerance = 1e-4;
+    double al_rho_init = 10.0;
+    double al_rho_factor = 10.0;
+    double al_rho_max = 1e6;
+    int al_max_outer_iters = 6;
   };
 
   struct Result {
@@ -118,6 +158,7 @@ class ILQR {
     double initial_cost = 0.0;
     double final_cost = 0.0;
     double final_step_norm = 0.0;
+    double max_constraint_violation = 0.0;
   };
 
   ILQR() = default;
@@ -133,6 +174,22 @@ class ILQR {
   void SetInputBounds(const ConstVectorRef& u_lb, const ConstVectorRef& u_ub);
   void SetStateBounds(const ConstVectorRef& x_lb, const ConstVectorRef& x_ub);
   void ClearBounds();
+
+  void AddPathConstraint(int ng, StageConstraintFn eval_fn,
+                         const ConstVectorRef& lb, const ConstVectorRef& ub,
+                         StageConstraintJacFn jac_fn = nullptr,
+                         double fd_eps = 1e-6);
+  void AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
+                             const ConstVectorRef& lb, const ConstVectorRef& ub,
+                             TerminalConstraintJacFn jac_fn = nullptr,
+                             double fd_eps = 1e-6);
+  void ClearConstraints();
+  [[nodiscard]] int num_path_constraints() const {
+    return constraints_.total_path_ng();
+  }
+  [[nodiscard]] int num_terminal_constraints() const {
+    return constraints_.total_term_ng();
+  }
 
   void SetInitialGuess(const std::vector<Vector>& u_init);
   void SetConstantInitialGuess(const ConstVectorRef& u_init);
@@ -190,6 +247,8 @@ class ILQR {
   bool has_x_bounds_ = false;
   Vector x_lb_;
   Vector x_ub_;
+
+  ConstraintSet constraints_;
 };
 
 }  // namespace ct
