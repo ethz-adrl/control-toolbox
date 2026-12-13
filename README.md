@@ -1,11 +1,11 @@
 # Control Toolbox (CT v4)
 
-Fast, modular C++20 optimal control, estimation, and robotics library with Python bindings (`nanobind` + `.pyi` stubs), CLI solver (`ct-solve`), and optional MuJoCo integration.
+Fast, modular C++20 optimal control, estimation, and robotics library with Python bindings (`nanobind` + `.pyi` stubs), C/C++ JIT dynamics helper (`ct.compile_ode`), CLI solver (`ct-solve`), and optional MuJoCo integration.
 
 ## Modules
-- **`ct::ct`** (`ct/`): Modern compiled dynamic API (`PID`, `StateFeedbackPolicy`, `DiscreteDynamics`, `RK4Integrator`, `FiniteDiffLinearizer`, `CARE`/`DARE`/`Lqr`/`Dlqr`, `LQOCProblem`/`LQOCSolver` with Riccati & HPIPM, `ILQR`, `MPC`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`) with pre-allocated real-time zero-malloc execution paths.
+- **`ct::ct`** (`ct/`): Modern compiled dynamic API (`PID`, `StateFeedbackPolicy`, `DiscreteDynamics`, `RK4Integrator`, `FiniteDiffLinearizer`, `CARE`/`DARE`/`Lqr`/`Dlqr`, `LQOCProblem`/`LQOCSolver` with Riccati & HPIPM, `ILQR`, `MPC`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`) with pre-allocated real-time zero-malloc execution paths and C-ABI shared-library loading (`FromCLibrary`).
 - **`ct::mujoco`** (`ct/include/ct/mujoco.hpp`): Optional native MuJoCo bridge (`mj_step` + `mjd_transitionFD`).
-- **`ct` Python package**: `nanobind` bindings for NumPy with typed `.pyi` stubs (`pip install --no-build-isolation .`).
+- **`ct` Python package**: `nanobind` bindings for NumPy with typed `_ct.pyi` stubs plus `ct.compile_ode` / `ct.compile_discrete_dynamics` for zero-GIL C-speed dynamics.
 - **`ct-solve`**: Standalone zero-dependency JSON CLI for LQR, DLQR, and bounded LQOC solves.
 - **`ct::core` & `ct::optcon`**: Legacy fixed-dimension templated optimal control modules behind `-DCT_BUILD_LEGACY=ON` (`ct_rbd` and `ct_models` excluded from build).
 
@@ -35,11 +35,25 @@ cmake --preset asan && cmake --build --preset asan && ctest --preset asan
 cmake --build build/ct --target check-format check-tidy
 ```
 
-### Python Quick Example
+### Python Installation & Quick Example
+If installing with `--no-build-isolation` (offline or fast dev builds), make sure build/test dependencies are present first:
+```bash
+pip install "scikit-build-core>=0.10" "nanobind>=2.4" "numpy>=1.24" pytest
+pip install --no-build-isolation --no-deps .   # or -e . for editable development
+pytest -v ct/python/tests
+```
+
 ```python
 import numpy as np
 import ct
 
 res = ct.lqr(np.array([[0., 1.], [-2., -0.3]]), np.array([[0.], [1.]]), np.diag([10., 1.]), np.array([[0.5]]))
 print(res.K)
+
+# Zero-GIL compiled ODE in Python (no MuJoCo needed, runs at C++ speed):
+rk4 = ct.compile_ode(2, 1, body="dx[0] = x[1]; dx[1] = -9.81 * std::sin(x[0]) - 0.1 * x[1] + u[0];")
+dyn = rk4.as_discrete_dynamics(0.02, substeps=2)
+cost = ct.CostModel.quadratic(np.diag([20.0, 2.0]), np.array([[0.05]]), np.diag([200.0, 20.0]))
+ilqr = ct.ILQR(dyn, cost, 50, 0.02)
+sol, policy = ilqr.solve(np.array([0.8, 0.0]))
 ```

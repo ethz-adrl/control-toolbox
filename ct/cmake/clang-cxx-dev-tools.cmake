@@ -61,15 +61,33 @@ file(GLOB_RECURSE _CT_TIDY_FILES
   "${_CT_DEV_ROOT}/ct/examples/*.cpp"
 )
 find_program(CLANG_TIDY_BIN NAMES clang-tidy clang-tidy-21 clang-tidy-18)
+find_program(XARGS_BIN NAMES xargs)
 if(CLANG_TIDY_BIN AND NOT TARGET clang-tidy)
-  message(STATUS "Found clang-tidy: ${CLANG_TIDY_BIN}")
-  add_custom_target(clang-tidy
-    COMMAND ${CLANG_TIDY_BIN}
-      -p "${CMAKE_BINARY_DIR}"
-      --config-file=${_CT_DEV_ROOT}/.clang-tidy
-      ${_CT_TIDY_FILES}
-    COMMENT "Running clang-tidy on ct::ct targets"
-    VERBATIM
-  )
+  include(ProcessorCount)
+  ProcessorCount(_CT_NPROC)
+  if(NOT _CT_NPROC OR _CT_NPROC EQUAL 0)
+    set(_CT_NPROC 2)
+  endif()
+  message(STATUS "Found clang-tidy: ${CLANG_TIDY_BIN} (jobs=${_CT_NPROC})")
+  if(XARGS_BIN)
+    string(REPLACE ";" "\n" _CT_TIDY_NEWLINES "${_CT_TIDY_FILES}")
+    file(WRITE "${CMAKE_BINARY_DIR}/ct_tidy_files.txt" "${_CT_TIDY_NEWLINES}\n")
+    add_custom_target(clang-tidy
+      COMMAND ${XARGS_BIN} -a "${CMAKE_BINARY_DIR}/ct_tidy_files.txt" -n 1 -P ${_CT_NPROC}
+        ${CLANG_TIDY_BIN} -p "${CMAKE_BINARY_DIR}" --config-file=${_CT_DEV_ROOT}/.clang-tidy --quiet
+      COMMENT "Running clang-tidy (${_CT_NPROC} parallel jobs) on ct::ct targets"
+      VERBATIM
+    )
+  else()
+    add_custom_target(clang-tidy
+      COMMAND ${CLANG_TIDY_BIN}
+        -p "${CMAKE_BINARY_DIR}"
+        --config-file=${_CT_DEV_ROOT}/.clang-tidy
+        --quiet
+        ${_CT_TIDY_FILES}
+      COMMENT "Running clang-tidy on ct::ct targets"
+      VERBATIM
+    )
+  endif()
   add_custom_target(check-tidy DEPENDS clang-tidy)
 endif()

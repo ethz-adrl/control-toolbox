@@ -111,13 +111,103 @@ def test_mujoco_cartpole_mpc():
 
 def test_python_callback_validation_and_stubs():
     import pathlib
+    import subprocess
+    import sys
 
     pkg_dir = pathlib.Path(ct.__file__).parent
-    assert (pkg_dir / "_ct.pyi").exists()
+    ext_dir = pathlib.Path(ct._ct.__file__).parent
+    assert (ext_dir / "_ct.pyi").exists()
     assert (pkg_dir / "py.typed").exists()
+    assert ct.ILQR.__doc__
+    assert ct.MPC.__doc__
 
     bad_dyn = ct.DiscreteDynamics.from_callable(
         2, 1, lambda t, x, u: np.array([1.0])  # wrong size: expected 2
     )
     with pytest.raises(ValueError):
         bad_dyn.evaluate(0.0, np.zeros(2), np.zeros(1))
+
+    # Module-scope Python callbacks must be broken cleanly by GC without nanobind leaks.
+    leak_script = (
+        "import numpy as np, ct\n"
+        "rk4 = ct.RK4Integrator.from_continuous(2, 1, lambda t, x, u: np.array([x[1], -x[0] + u[0]]))\n"
+        "dyn = rk4.as_discrete_dynamics(0.05)\n"
+        "cost = ct.CostModel.custom(2, 1, lambda t, x, u: float(np.sum(x*x)), lambda t, x: float(np.sum(x*x)))\n"
+        "mpc = ct.MPC(dyn, cost, 10, 0.05)\n"
+        "ekf = ct.ExtendedKalmanFilter(dyn, 1, lambda t, x: np.array([x[0]]), "
+        "np.eye(2)*1e-3, np.eye(1)*1e-2, np.zeros(2), np.eye(2))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", leak_script],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "leaked" not in proc.stderr
+
+
+def test_trajectory_reference_analytic_cost_and_compile_ode():
+    dt = 0.01
+    rk4 = ct.compile_ode(
+        2,
+        1,
+        body="dx[0] = x[1]; dx[1] = -9.81 * std::sin(x[0]) - 0.1 * x[1] + u[0];",
+    )
+    dyn = rk4.as_discrete_dynamics(dt, substeps=1)
+
+    horizon = 25
+    Q = np.diag([200.0, 20.0])
+    R = np.diag([1e-3])
+    Qf = Q * 5.0
+    cost = ct.CostModel.quadratic(Q, R, Qf)
+    x_refs = [np.array([0.4 * np.sin(0.2 * k * dt), 0.0]) for k in range(horizon + 1)]
+    u_refs = [np.zeros(1) for _ in range(horizon)]
+    cost.set_trajectory_reference(x_ref=x_refs, u_ref=u_refs)
+
+    opts = ct.ILQROptions()
+    opts.max_iterations = 20
+    opts.cost_tolerance = 1e-6
+    ilqr = ct.ILQR(dyn, cost, horizon, dt, opts)
+    res, _ = ilqr.solve(x0=np.array([0.0, 0.0]), t0=0.0)
+    assert res.converged
+    assert len(ilqr.feedback_gains) == horizon
+
+    # Updating references in-place on mpc.solver.cost_model works across MPC steps.
+    mpc = ct.MPC(dyn, ct.CostModel.quadratic(Q, R, Qf), 15, dt, ct.MPC.default_options())
+    x = np.array([0.0, 0.0])
+    for k in range(10):
+        xr = [np.array([0.3, 0.0]) for _ in range(16)]
+        ur = [np.zeros(1) for _ in range(15)]
+        mpc.solver.cost_model.set_trajectory_reference(x_ref=xr, u_ref=ur)
+        u0, mres = mpc.step(t_now=k * dt, x_now=x)
+        assert np.isfinite(u0).all()
+        assert mres.iterations <= 15
+        x = dyn.evaluate(k * dt, x, u0)
+
+    # Analytic stage_quad_fn / terminal_quad_fn override on CostModel.custom.
+    disc = ct.compile_discrete_dynamics(
+        2,
+        1,
+        step_body="const double dt=0.05; x_next[0]=x[0]+dt*x[1]; x_next[1]=x[1]+dt*u[0];",
+        lin_body=(
+            "const double dt=0.05; "
+            "A[0]=1.0; A[1]=0.0; A[2]=dt; A[3]=1.0; "
+            "B[0]=0.0; B[1]=dt;"
+        ),
+    )
+    assert disc.has_analytic_jacobian
+    Qa = np.diag([50.0, 5.0])
+    Ra = np.diag([0.1])
+    Pa = np.zeros((1, 2))
+    custom_analytic = ct.CostModel.custom(
+        2,
+        1,
+        stage_fn=lambda t, x, u: float(0.5 * (x @ Qa @ x + u @ Ra @ u)),
+        terminal_fn=lambda t, x: float(0.5 * (x @ (10.0 * Qa) @ x)),
+        stage_quad_fn=lambda t, x, u: (Qa, Ra, Pa, Qa @ x, Ra @ u),
+        terminal_quad_fn=lambda t, x: (10.0 * Qa, (10.0 * Qa) @ x),
+    )
+    ilqr_a = ct.ILQR(disc, custom_analytic, 20, 0.05)
+    ares, _ = ilqr_a.solve(np.array([0.5, 0.0]))
+    assert ares.converged
+    assert np.linalg.norm(ilqr_a.x_trajectory[-1]) < 0.05

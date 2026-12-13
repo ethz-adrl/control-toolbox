@@ -105,6 +105,10 @@ jobs:
           /tmp/venv/bin/python -m pip install --upgrade pip scikit-build-core nanobind numpy pytest
           /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps .
           /tmp/venv/bin/python -m pytest -v ct/python/tests
+          /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+          /tmp/venv/bin/python -m pytest -v ct/python/tests
+          /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps -e .
+          /tmp/venv/bin/python -m pytest -v ct/python/tests
 
   legacy-ct-core-optcon:
     runs-on: ubuntu-24.04

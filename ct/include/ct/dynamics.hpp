@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <string>
 
 #include "ct/types.hpp"
 
@@ -17,6 +18,16 @@ using ContinuousOdeFn =
 using LinearizeFn =
     std::function<void(double t, const ConstVectorRef& x,
                        const ConstVectorRef& u, MatrixRef A, MatrixRef B)>;
+
+/// Plain-C ABI callbacks for zero-overhead shared-library dynamics
+/// (column-major A [nx*nx] and B [nx*nu] matching Eigen's default memory
+/// layout).
+using CDiscreteStepFn = void (*)(double t, const double* x, const double* u,
+                                 double* x_next);
+using CContinuousOdeFn = void (*)(double t, const double* x, const double* u,
+                                  double* x_dot);
+using CLinearizeFn = void (*)(double t, const double* x, const double* u,
+                              double* A_col_major, double* B_col_major);
 
 /// Finite-difference Jacobian evaluator for any R^nx x R^nu -> R^ny map.
 /// All perturbation buffers are pre-allocated at construction/Resize().
@@ -62,6 +73,11 @@ class DiscreteDynamics {
   DiscreteDynamics(int nx, int nu, DiscreteDynamicsFn step_fn,
                    LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6);
 
+  [[nodiscard]] static DiscreteDynamics FromCLibrary(
+      int nx, int nu, const std::string& library_path,
+      const std::string& step_symbol = "ct_step",
+      const std::string& lin_symbol = "", double fd_eps = 1e-6);
+
   void Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
                  LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6);
 
@@ -91,6 +107,10 @@ class RK4Integrator {
  public:
   RK4Integrator() = default;
   RK4Integrator(int nx, int nu, ContinuousOdeFn ode_fn);
+
+  [[nodiscard]] static RK4Integrator FromCLibrary(
+      int nx, int nu, const std::string& library_path,
+      const std::string& ode_symbol = "ct_ode");
 
   void Configure(int nx, int nu, ContinuousOdeFn ode_fn);
 

@@ -1,0 +1,139 @@
+"""Lightweight C/C++ shared-library compiler for zero-overhead ct dynamics."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Iterable
+
+from ._ct import DiscreteDynamics, RK4Integrator
+
+
+def _find_compiler(compiler: str | None) -> str:
+    candidates = [compiler] if compiler else [
+        os.environ.get("CXX"),
+        os.environ.get("CC"),
+        "g++",
+        "clang++",
+        "c++",
+    ]
+    for cand in candidates:
+        if cand:
+            resolved = shutil.which(cand)
+            if resolved:
+                return resolved
+    raise RuntimeError(
+        "No C++ compiler found on PATH (tried $CXX, $CC, g++, clang++, c++)."
+    )
+
+
+def _compile_shared(source: str, compiler: str | None, extra_cflags: Iterable[str]) -> Path:
+    flags = ("-O3", "-shared", "-fPIC", "-std=c++17", *extra_cflags)
+    cc = _find_compiler(compiler)
+    payload = "\n".join((cc, " ".join(flags), source)).encode("utf-8")
+    key = hashlib.sha256(payload).hexdigest()[:24]
+    cache_dir = Path(tempfile.gettempdir()) / f"ct_jit_cache_{os.getuid()}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    so_path = cache_dir / f"ct_dyn_{key}.so"
+    if so_path.exists():
+        return so_path
+
+    src_path = cache_dir / f"ct_dyn_{key}_{os.getpid()}.cpp"
+    tmp_so = cache_dir / f"ct_dyn_{key}_{os.getpid()}.so"
+    src_path.write_text(source, encoding="utf-8")
+    try:
+        proc = subprocess.run(
+            [cc, *flags, str(src_path), "-o", str(tmp_so), "-lm"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"Failed to compile C/C++ dynamics with {cc}:\n{proc.stderr.strip()}"
+            )
+        os.replace(tmp_so, so_path)
+    finally:
+        src_path.unlink(missing_ok=True)
+        tmp_so.unlink(missing_ok=True)
+    return so_path
+
+
+def compile_ode(
+    nx: int,
+    nu: int,
+    body: str,
+    *,
+    preamble: str = "",
+    compiler: str | None = None,
+    extra_cflags: Iterable[str] = (),
+) -> RK4Integrator:
+    """Compile a C/C++ continuous ODE body into a native RK4Integrator.
+
+    The snippet `body` receives `(double t, const double* x, const double* u, double* dx)`
+    and must write `nx` state derivatives into `dx[0..nx-1]`.
+    """
+    source = f"""#include <cmath>
+#include <math.h>
+{preamble}
+extern "C" void ct_ode(double t, const double* x, const double* u, double* dx) {{
+  (void)t;
+  (void)x;
+  (void)u;
+  (void)dx;
+{body}
+}}
+"""
+    so_path = _compile_shared(source, compiler, extra_cflags)
+    return RK4Integrator.from_c_library(nx, nu, str(so_path), "ct_ode")
+
+
+def compile_discrete_dynamics(
+    nx: int,
+    nu: int,
+    step_body: str,
+    *,
+    lin_body: str = "",
+    preamble: str = "",
+    fd_eps: float = 1e-6,
+    compiler: str | None = None,
+    extra_cflags: Iterable[str] = (),
+) -> DiscreteDynamics:
+    """Compile a C/C++ discrete step (and optional Jacobian) into native DiscreteDynamics.
+
+    `step_body` receives `(double t, const double* x, const double* u, double* x_next)`.
+    Optional `lin_body` receives `(double t, const double* x, const double* u, double* A, double* B)`
+    in column-major order (`A[j * nx + i]`, `B[j * nx + i]`).
+    """
+    lin_code = ""
+    lin_sym = ""
+    if lin_body.strip():
+        lin_sym = "ct_lin"
+        lin_code = f"""
+extern "C" void ct_lin(double t, const double* x, const double* u, double* A, double* B) {{
+  (void)t;
+  (void)x;
+  (void)u;
+  (void)A;
+  (void)B;
+{lin_body}
+}}
+"""
+    source = f"""#include <cmath>
+#include <math.h>
+{preamble}
+extern "C" void ct_step(double t, const double* x, const double* u, double* x_next) {{
+  (void)t;
+  (void)x;
+  (void)u;
+  (void)x_next;
+{step_body}
+}}
+{lin_code}
+"""
+    so_path = _compile_shared(source, compiler, extra_cflags)
+    return DiscreteDynamics.from_c_library(nx, nu, str(so_path), "ct_step", lin_sym, fd_eps)

@@ -25,6 +25,7 @@ from ._ct import (
     dlqr,
     lqr,
 )
+from .jit import compile_discrete_dynamics, compile_ode
 
 __all__ = [
     "CostModel",
@@ -48,6 +49,8 @@ __all__ = [
     "StateFeedbackPolicy",
     "SteadyStateKalmanFilter",
     "UnscentedKalmanFilter",
+    "compile_discrete_dynamics",
+    "compile_ode",
     "dlqr",
     "lqr",
 ]

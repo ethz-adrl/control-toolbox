@@ -2,7 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
+#include <string>
+#include <utility>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <dlfcn.h>
+#endif
 
 namespace ct {
 
@@ -188,6 +195,123 @@ DiscreteDynamics RK4Integrator::AsDiscreteDynamics(double dt, int substeps,
             integr.Step(t, dt, x, u, x_next, substeps);
           },
           nullptr, fd_eps};
+}
+
+namespace {
+
+std::shared_ptr<void> OpenSharedLibrary(const std::string& library_path) {
+#if defined(__unix__) || defined(__APPLE__)
+  if (library_path.empty()) {
+    throw std::invalid_argument("library_path must not be empty");
+  }
+  void* raw_handle = dlopen(library_path.c_str(), RTLD_NOW | RTLD_LOCAL);
+  if (raw_handle == nullptr) {
+    const char* err = dlerror();
+    throw std::runtime_error("Failed to open shared library '" + library_path +
+                             "': " + (err != nullptr ? err : "unknown error"));
+  }
+  return {raw_handle, [](void* handle) {
+            if (handle != nullptr) {
+              dlclose(handle);
+            }
+          }};
+#else
+  (void)library_path;
+  throw std::runtime_error("FromCLibrary is only supported on POSIX platforms");
+#endif
+}
+
+template <typename FnPtr>
+FnPtr LoadCSymbol(const std::shared_ptr<void>& handle,
+                  const std::string& library_path, const std::string& symbol) {
+#if defined(__unix__) || defined(__APPLE__)
+  if (symbol.empty()) {
+    throw std::invalid_argument("C symbol name must not be empty");
+  }
+  dlerror();
+  void* raw_sym = dlsym(handle.get(), symbol.c_str());
+  const char* err = dlerror();
+  if (err != nullptr || raw_sym == nullptr) {
+    throw std::runtime_error("Failed to resolve symbol '" + symbol + "' in '" +
+                             library_path +
+                             "': " + (err != nullptr ? err : "null symbol"));
+  }
+#if defined(__GNUC__) || defined(__clang__)
+  return __extension__ reinterpret_cast<FnPtr>(raw_sym);
+#else
+  return reinterpret_cast<FnPtr>(raw_sym);
+#endif
+#else
+  (void)handle;
+  (void)library_path;
+  (void)symbol;
+  return nullptr;
+#endif
+}
+
+}  // namespace
+
+DiscreteDynamics DiscreteDynamics::FromCLibrary(int nx, int nu,
+                                                const std::string& library_path,
+                                                const std::string& step_symbol,
+                                                const std::string& lin_symbol,
+                                                double fd_eps) {
+  detail::CheckPositive(nx, "nx");
+  detail::CheckPositive(nu, "nu");
+  auto lib = OpenSharedLibrary(library_path);
+  auto step_sym = LoadCSymbol<CDiscreteStepFn>(lib, library_path, step_symbol);
+
+  Vector x_buf = Vector::Zero(nx);
+  Vector u_buf = Vector::Zero(nu);
+  Vector out_buf = Vector::Zero(nx);
+  auto step_fn = [lib, step_sym, x_buf, u_buf, out_buf](
+                     double t, const ConstVectorRef& x, const ConstVectorRef& u,
+                     VectorRef x_next) mutable {
+    x_buf = x;
+    u_buf = u;
+    step_sym(t, x_buf.data(), u_buf.data(), out_buf.data());
+    x_next = out_buf;
+  };
+
+  LinearizeFn lin_fn;
+  if (!lin_symbol.empty()) {
+    auto lin_sym = LoadCSymbol<CLinearizeFn>(lib, library_path, lin_symbol);
+    Matrix A_buf = Matrix::Zero(nx, nx);
+    Matrix B_buf = Matrix::Zero(nx, nu);
+    lin_fn = [lib, lin_sym, x_buf, u_buf, A_buf, B_buf](
+                 double t, const ConstVectorRef& x, const ConstVectorRef& u,
+                 MatrixRef A, MatrixRef B) mutable {
+      x_buf = x;
+      u_buf = u;
+      lin_sym(t, x_buf.data(), u_buf.data(), A_buf.data(), B_buf.data());
+      A = A_buf;
+      B = B_buf;
+    };
+  }
+
+  return {nx, nu, std::move(step_fn), std::move(lin_fn), fd_eps};
+}
+
+RK4Integrator RK4Integrator::FromCLibrary(int nx, int nu,
+                                          const std::string& library_path,
+                                          const std::string& ode_symbol) {
+  detail::CheckPositive(nx, "nx");
+  detail::CheckPositive(nu, "nu");
+  auto lib = OpenSharedLibrary(library_path);
+  auto ode_sym = LoadCSymbol<CContinuousOdeFn>(lib, library_path, ode_symbol);
+
+  Vector x_buf = Vector::Zero(nx);
+  Vector u_buf = Vector::Zero(nu);
+  Vector out_buf = Vector::Zero(nx);
+  return {nx, nu,
+          [lib, ode_sym, x_buf, u_buf, out_buf](
+              double t, const ConstVectorRef& x, const ConstVectorRef& u,
+              VectorRef x_dot) mutable {
+            x_buf = x;
+            u_buf = u;
+            ode_sym(t, x_buf.data(), u_buf.data(), out_buf.data());
+            x_dot = out_buf;
+          }};
 }
 
 }  // namespace ct

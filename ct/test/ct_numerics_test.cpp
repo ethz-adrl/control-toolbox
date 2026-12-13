@@ -444,5 +444,45 @@ TEST(NumericsTest, FilterTryUpdateAndMpcTimeChecks) {
   EXPECT_NO_THROW((void)mpc.Step(0.05, x0, u0));
 }
 
+#ifdef CT_TEST_DYN_PLUGIN_PATH
+TEST(NumericsTest, CLibraryDynamicsAndRk4LoadAndSolve) {
+  RK4Integrator rk4 =
+      RK4Integrator::FromCLibrary(2, 1, CT_TEST_DYN_PLUGIN_PATH, "ct_ode");
+  DiscreteDynamics dyn = rk4.AsDiscreteDynamics(0.02, 2);
+
+  Matrix Q = Matrix::Zero(2, 2);
+  Q.diagonal() << 20.0, 2.0;
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  CostModel cost = CostModel::Quadratic(Q, R, Q * 50.0);
+
+  ILQR solver(dyn, cost, 50, 0.02);
+  StateFeedbackPolicy policy;
+  Vector x0(2);
+  x0 << 0.8, 0.0;
+  auto res = solver.Solve(x0, policy);
+  EXPECT_TRUE(res.converged);
+  EXPECT_LT(solver.x_trajectory().back().norm(), 0.05);
+
+  DiscreteDynamics lin_dyn = DiscreteDynamics::FromCLibrary(
+      2, 1, CT_TEST_DYN_PLUGIN_PATH, "ct_step", "ct_lin");
+  EXPECT_TRUE(lin_dyn.has_analytic_jacobian());
+  Vector x1(2), u1(1), xn(2);
+  x1 << 0.2, -0.3;
+  u1 << 0.5;
+  lin_dyn.Evaluate(0.0, x1, u1, xn);
+  EXPECT_NEAR(xn(0), 0.2 + 0.05 * (-0.3), 1e-12);
+  Matrix A(2, 2), B(2, 1);
+  lin_dyn.Linearize(0.0, x1, u1, A, B);
+  EXPECT_NEAR(A(0, 1), 0.05, 1e-12);
+  EXPECT_NEAR(B(1, 0), 0.05, 1e-12);
+
+  EXPECT_THROW((void)RK4Integrator::FromCLibrary(2, 1, "/nonexistent.so"),
+               std::runtime_error);
+  EXPECT_THROW((void)RK4Integrator::FromCLibrary(2, 1, CT_TEST_DYN_PLUGIN_PATH,
+                                                 "missing_symbol"),
+               std::runtime_error);
+}
+#endif
+
 }  // namespace
 }  // namespace ct

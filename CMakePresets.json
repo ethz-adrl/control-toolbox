@@ -55,9 +55,9 @@
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev", "jobs": 2 },
-    { "name": "ct", "configurePreset": "ct", "jobs": 2 },
-    { "name": "asan", "configurePreset": "asan", "jobs": 2 },
-    { "name": "clang", "configurePreset": "clang", "jobs": 2 }
+    { "name": "ct", "configurePreset": "ct", "jobs": 4 },
+    { "name": "asan", "configurePreset": "asan", "jobs": 4 },
+    { "name": "clang", "configurePreset": "clang", "jobs": 4 }
   ],
   "testPresets": [
     {

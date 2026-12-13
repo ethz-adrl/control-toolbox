@@ -5,6 +5,7 @@ For new C++, embedded, MuJoCo, or Python robotics tasks, prefer the compiled dyn
 
 - **Fast build**: standalone apps linking `ct::ct` compile in ~2 seconds and depend only on `Eigen3::Eigen` (plus optional HPIPM/BLASFEO embedded statically inside `libct.a`).
 - **Real-time safe**: resize/configure `PID`, `StateFeedbackPolicy`, `RK4Integrator`, `CARE`, `DARE`, `LQOCSolver`, `ILQR`, `MPC`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, and `SteadyStateKalmanFilter` at initialization; runtime `Solve` / `Step` / `Predict` / `TryUpdate` / `Evaluate` paths perform zero heap allocations. Use `LQOCSolver::Options::freeze_allocations = true` to catch dimension changes loudly.
+- **Keep hot inner loops in C++**: For sub-millisecond MPC/iLQR from Python without MuJoCo, use `ct.compile_ode` / `ct.compile_discrete_dynamics` (or `RK4Integrator.from_c_library` / `DiscreteDynamics.from_c_library`), and update time-varying references via `ilqr.cost_model.set_trajectory_reference(x_ref, u_ref)` / `mpc.solver.cost_model.set_trajectory_reference(...)` instead of Python finite-difference `CostModel.custom` closures. Note `ilqr.solve(x0, t0=0.0)` vs `mpc.step(t_now, x_now)`.
 
 ## Build, Lint & Test Commands
 - Fast `ct::ct` build & test: `cmake --preset ct && cmake --build --preset ct && ctest --preset ct --timeout 60 --output-on-failure`
@@ -12,7 +13,7 @@ For new C++, embedded, MuJoCo, or Python robotics tasks, prefer the compiled dyn
 - Sanitizers (ASan+UBSan) & Clang: `cmake --preset asan && cmake --build --preset asan && ctest --preset asan` and `cmake --preset clang && cmake --build --preset clang && ctest --preset clang`
 - Format & static analysis gates: `cmake --build build/ct --target check-format check-tidy`
 - Standalone `ct` library only: `cmake -S ct -B build/ct_standalone -DCMAKE_BUILD_TYPE=Release && cmake --build build/ct_standalone`
-- Python package (`nanobind` + `.pyi` stubs): `pip install --no-build-isolation --no-deps -e .` and `pytest ct/python/tests`
+- Python package (`nanobind` + `.pyi` stubs; requires `scikit-build-core>=0.10`, `nanobind>=2.4`, `numpy>=1.24`, `pytest` for `--no-build-isolation`): `pip install --no-build-isolation --no-deps -e . && pytest -v ct/python/tests`
 - CLI JSON solver (`lqr`, `dlqr`, `lqoc`): `ct-solve --mode dlqr < prob.json`
 - MuJoCo bridge: link `ct::mujoco` (`ct/include/ct/mujoco.hpp`) or use `ct.MuJoCoDynamics` in Python.
 

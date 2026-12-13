@@ -99,7 +99,7 @@ target_include_directories(ct PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(ct PUBLIC Eigen3::Eigen)
+target_link_libraries(ct PUBLIC Eigen3::Eigen PRIVATE ${CMAKE_DL_LIBS})
 if(CT_HAVE_HPIPM)
   target_compile_definitions(ct PRIVATE CT_USE_HPIPM)
   target_link_libraries(ct PRIVATE ${CT_HPIPM_LIBS})
@@ -236,6 +236,10 @@ if(BUILD_TESTS)
   endif()
   find_package(GTest QUIET)
   if(TARGET GTest::gtest_main)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_test_dyn_plugin.cpp")
+      add_library(ct_test_dyn_plugin SHARED test/ct_test_dyn_plugin.cpp)
+      target_compile_features(ct_test_dyn_plugin PRIVATE cxx_std_20)
+    endif()
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_rt_no_malloc_test.cpp")
       add_executable(ct_rt_no_malloc_test
         test/ct_rt_no_malloc_test.cpp
@@ -248,14 +252,19 @@ if(BUILD_TESTS)
       target_compile_definitions(ct_rt_no_malloc_test PRIVATE
         EIGEN_RUNTIME_NO_MALLOC
         $<$<BOOL:${CT_HAVE_HPIPM}>:CT_USE_HPIPM>
+        $<$<TARGET_EXISTS:ct_test_dyn_plugin>:CT_TEST_DYN_PLUGIN_PATH="$<TARGET_FILE:ct_test_dyn_plugin>">
       )
       target_compile_options(ct_rt_no_malloc_test PRIVATE -UNDEBUG)
       target_link_libraries(ct_rt_no_malloc_test PRIVATE
         Eigen3::Eigen
         ${CT_HPIPM_LIBS}
+        ${CMAKE_DL_LIBS}
         GTest::gtest_main
       )
       ct_apply_strict_compile_options(ct_rt_no_malloc_test)
+      if(TARGET ct_test_dyn_plugin)
+        add_dependencies(ct_rt_no_malloc_test ct_test_dyn_plugin)
+      endif()
       add_test(NAME ct_rt_no_malloc_test COMMAND ct_rt_no_malloc_test)
     endif()
 
@@ -280,7 +289,11 @@ if(BUILD_TESTS)
       add_executable(ct_numerics_test test/ct_numerics_test.cpp)
       target_compile_definitions(ct_numerics_test PRIVATE
         $<$<BOOL:${CT_HAVE_HPIPM}>:CT_USE_HPIPM>
+        $<$<TARGET_EXISTS:ct_test_dyn_plugin>:CT_TEST_DYN_PLUGIN_PATH="$<TARGET_FILE:ct_test_dyn_plugin>">
       )
+      if(TARGET ct_test_dyn_plugin)
+        add_dependencies(ct_numerics_test ct_test_dyn_plugin)
+      endif()
       target_link_libraries(ct_numerics_test PRIVATE
         ct::ct
         GTest::gtest_main
