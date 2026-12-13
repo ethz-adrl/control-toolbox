@@ -540,5 +540,37 @@ TEST(EquivalenceTest, LegacyBugFixesVerified) {
   EXPECT_LT((sol_x.front() - x0_new).norm(), 1e-6);
 }
 
+TEST(EquivalenceTest, LegacyGnmsEnforcesProblemInitialState) {
+  auto osc = std::make_shared<ct::core::SecondOrderSystem>(2.0, 0.05);
+  ct::core::StateMatrix<2> Q = ct::core::StateMatrix<2>::Identity();
+  ct::core::ControlMatrix<1> R = ct::core::ControlMatrix<1>::Identity() * 0.1;
+  auto cf = std::make_shared<ct::optcon::CostFunctionQuadraticSimple<2, 1>>(
+      Q, R, ct::core::StateVector<2>::Zero(),
+      ct::core::ControlVector<1>::Zero(), ct::core::StateVector<2>::Zero(), Q);
+  ct::core::StateVector<2> x0;
+  x0 << 0.5, 0.0;
+  ct::optcon::ContinuousOptConProblem<2, 1> ocp(1.0, x0, osc, cf);
+
+  ct::optcon::NLOptConSettings settings;
+  settings.dt = 0.05;
+  settings.nlocp_algorithm = ct::optcon::NLOptConSettings::GNMS;
+  settings.lqocp_solver = ct::optcon::NLOptConSettings::GNRICCATI_SOLVER;
+  settings.printSummary = false;
+
+  ct::optcon::NLOptConSolver<2, 1> solver(ocp, settings);
+  const int K = 20;
+  ct::core::StateVector<2> bogus_x0;
+  bogus_x0 << -9.9, 5.0;
+  ct::core::StateVectorArray<2> x_init(K + 1, bogus_x0);
+  ct::core::ControlVectorArray<1> u_init(K, ct::core::ControlVector<1>::Zero());
+  ct::core::FeedbackArray<2, 1> K_init(K,
+                                       ct::core::FeedbackMatrix<2, 1>::Zero());
+  solver.setInitialGuess(
+      ct::optcon::NLOptConSolver<2, 1>::Policy_t(x_init, u_init, K_init, 0.05));
+
+  ASSERT_TRUE(solver.solve());
+  EXPECT_LT((solver.getStateTrajectory().front() - x0).norm(), 1e-12);
+}
+
 }  // namespace
 }  // namespace ct

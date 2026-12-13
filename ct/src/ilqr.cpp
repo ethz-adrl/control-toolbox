@@ -395,7 +395,7 @@ void ILQR::AllocateWorkspace() {
 
   LQOCSolver::Options lq_opts;
   lq_opts.backend = opts_.qp_backend;
-  lq_opts.regularization = opts_.lm_init;
+  lq_opts.regularization = 0.0;
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
   lq_solver_.SetOptions(lq_opts);
@@ -566,7 +566,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     L.setZero();
   }
   bool have_valid_qp = false;
-  double lm_reg = opts_.lm_init;
+  double lm_reg = 0.0;
+  const double lm_floor = std::max(opts_.lm_init, 1e-6);
 
   for (int iter = 0; iter < opts_.max_iterations; ++iter) {
     lq_prob_.has_u_bounds = has_u_bounds_;
@@ -606,7 +607,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         have_valid_qp = true;
         break;
       }
-      lm_reg = std::max(lm_reg, opts_.lm_init) * opts_.lm_factor;
+      lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
     }
     if (!lq_ok) {
       break;
@@ -655,7 +656,10 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       viol_nom = best_viol;
       res.final_cost = cost_nom;
       res.iterations = iter + 1;
-      lm_reg = std::max(opts_.lm_init, lm_reg / opts_.lm_factor);
+      if (lm_reg > 0.0) {
+        const double decayed = lm_reg / opts_.lm_factor;
+        lm_reg = (decayed < lm_floor) ? 0.0 : decayed;
+      }
 
       if (rel_improv >= 0.0 && rel_improv < opts_.cost_tolerance &&
           viol_nom <= 1e-6) {
@@ -663,7 +667,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         break;
       }
     } else {
-      lm_reg = std::max(lm_reg, opts_.lm_init) * opts_.lm_factor;
+      lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
       res.iterations = iter + 1;
       if (lm_reg > opts_.lm_max) {
         break;

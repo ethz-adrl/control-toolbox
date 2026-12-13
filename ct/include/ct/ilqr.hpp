@@ -101,7 +101,7 @@ class ILQR {
   struct Options {
     int max_iterations = 50;
     double cost_tolerance = 1e-6;
-    double step_tolerance = 1e-7;
+    double step_tolerance = 1e-6;
     double line_search_min_alpha = 1e-4;
     double line_search_decay = 0.5;
     double lm_init = 1e-6;
@@ -109,7 +109,7 @@ class ILQR {
     double lm_max = 1e6;
     LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
     int hpipm_max_iter = 50;
-    double hpipm_tol = 1e-8;
+    double hpipm_tol = 1e-6;
   };
 
   struct Result {

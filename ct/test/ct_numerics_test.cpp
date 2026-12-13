@@ -484,5 +484,47 @@ TEST(NumericsTest, CLibraryDynamicsAndRk4LoadAndSolve) {
 }
 #endif
 
+TEST(NumericsTest, LinearOscillatorOneOuterIteration) {
+  const int nx = 2;
+  const int nu = 1;
+  const int N = 100;
+  const double dt = 0.02;
+  const double wn = 2.0;
+  const double zeta = 0.05;
+
+  RK4Integrator rk4(nx, nu,
+                    [wn, zeta](double, const ConstVectorRef& x,
+                               const ConstVectorRef& u, VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -(wn * wn) * x(0) - 2.0 * zeta * wn * x(1) + u(0);
+                    });
+  DiscreteDynamics dyn = rk4.AsDiscreteDynamics(dt, 1);
+
+  Matrix Q = Matrix::Zero(nx, nx);
+  Q.diagonal() << 10.0, 1.0;
+  Matrix R = Matrix::Identity(nu, nu) * 0.1;
+  Matrix Qf = 10.0 * Q;
+  CostModel cost = CostModel::Quadratic(Q, R, Qf);
+
+  Vector x0(2);
+  x0 << 1.0, 0.0;
+
+  for (auto backend :
+       {LQOCSolver::Backend::kRiccati, LQOCSolver::Backend::kHpipm}) {
+    if (backend == LQOCSolver::Backend::kHpipm &&
+        !LQOCSolver::HasHpipmSupport()) {
+      continue;
+    }
+    ILQR::Options opts;
+    opts.qp_backend = backend;
+    ILQR solver(dyn, cost, N, dt, opts);
+    StateFeedbackPolicy policy;
+    auto res = solver.Solve(x0, policy, 0.0);
+    EXPECT_TRUE(res.converged);
+    EXPECT_EQ(res.iterations, 1);
+    EXPECT_LT(res.final_step_norm, 1e-6);
+  }
+}
+
 }  // namespace
 }  // namespace ct

@@ -136,6 +136,7 @@ bool IpoptSolver<SCALAR>::get_nlp_info(Ipopt::Index& n, Ipopt::Index& m,
   nnz_jac_g = static_cast<Ipopt::Index>(this->nlp_->getNonZeroJacobianCount());
   assert(nnz_jac_g == nnz_jac_g);
 
+  nnz_h_lag = 0;
   if (settings_.hessian_approximation_ == "exact")
     nnz_h_lag = static_cast<Ipopt::Index>(this->nlp_->getNonZeroHessianCount());
 
@@ -222,7 +223,9 @@ bool IpoptSolver<SCALAR>::eval_f(Ipopt::Index n, const SCALAR* x, bool new_x,
   MapConstVecXs xVec(x, n);
   this->nlp_->extractOptimizationVars(xVec, new_x);
   obj_value = this->nlp_->evaluateCostFun();
-  assert(obj_value == obj_value);
+  if (!std::isfinite(obj_value)) {
+    return false;
+  }
 
 #ifdef DEBUG_PRINT
   std::cout << "... leaving eval_f()" << std::endl;
@@ -240,6 +243,9 @@ bool IpoptSolver<SCALAR>::eval_grad_f(Ipopt::Index n, const SCALAR* x,
   MapConstVecXs xVec(x, n);
   this->nlp_->extractOptimizationVars(xVec, new_x);
   this->nlp_->evaluateCostGradient(n, grad_fVec);
+  if (!grad_fVec.allFinite()) {
+    return false;
+  }
 
 #ifdef DEBUG_PRINT
   std::cout << "... leaving eval_grad_f()" << std::endl;
@@ -258,6 +264,9 @@ bool IpoptSolver<SCALAR>::eval_g(Ipopt::Index n, const SCALAR* x, bool new_x,
   this->nlp_->extractOptimizationVars(xVec, new_x);
   MapVecXs gVec(g, m);
   this->nlp_->evaluateConstraints(gVec);
+  if (!gVec.allFinite()) {
+    return false;
+  }
 
 #ifdef DEBUG_PRINT
   std::cout << "gVec: " << gVec.transpose() << std::endl;
@@ -292,6 +301,9 @@ bool IpoptSolver<SCALAR>::eval_jac_g(Ipopt::Index n, const SCALAR* x,
     MapConstVecXs xVec(x, n);
     this->nlp_->extractOptimizationVars(xVec, new_x);
     this->nlp_->evaluateConstraintJacobian(nele_jac, valVec);
+    if (!valVec.allFinite()) {
+      return false;
+    }
 
 #ifdef DEBUG_PRINT
     std::cout << "... leaving eval_jac_g, values != NULL" << std::endl;

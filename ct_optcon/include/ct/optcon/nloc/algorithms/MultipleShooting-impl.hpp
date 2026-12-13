@@ -112,6 +112,7 @@ bool MultipleShooting<STATE_DIM, CONTROL_DIM, P_DIM, V_DIM, SCALAR,
 
   // if first iteration, compute shots and rollout and cost!
   if (this->backend_->iteration() == 0) {
+    this->backend_->enforceInitialState();
     this->backend_->rolloutShots(0, K_shot - 1);
     this->backend_->updateCosts();
     this->backend_->computeDefectsNorm();

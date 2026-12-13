@@ -206,7 +206,21 @@ struct LQOCSolver::HpipmWorkspace {
   int nu = 0;
   int N = 0;
   int ng = 0;
+  bool active_u = false;
+  bool active_x = false;
+  bool active_g = false;
   bool allocated = false;
+
+  void* dim_ptr = nullptr;
+  void* qp_ptr = nullptr;
+  void* sol_ptr = nullptr;
+  void* arg_ptr = nullptr;
+  void* ws_ptr = nullptr;
+  size_t dim_cap = 0;
+  size_t qp_cap = 0;
+  size_t sol_cap = 0;
+  size_t arg_cap = 0;
+  size_t ws_cap = 0;
 
   std::vector<int> nx_arr;
   std::vector<int> nu_arr;
@@ -227,9 +241,6 @@ struct LQOCSolver::HpipmWorkspace {
   std::vector<Vector> ug_buf;
   std::vector<Vector> lg_mask;
   std::vector<Vector> ug_mask;
-  std::vector<Matrix> P_stage_buf;
-  std::vector<Matrix> C_stage_buf;
-  std::vector<Matrix> D_stage_buf;
 
   std::vector<int*> idxbu_ptrs;
   std::vector<int*> idxbx_ptrs;
@@ -312,10 +323,6 @@ struct LQOCSolver::HpipmWorkspace {
     lg_mask.assign(N + 1, Vector::Zero(ng));
     ug_mask.assign(N + 1, Vector::Zero(ng));
 
-    P_stage_buf.assign(N, Matrix::Zero(nu, nx));
-    C_stage_buf.assign(N + 1, Matrix::Zero(ng, nx));
-    D_stage_buf.assign(N + 1, Matrix::Zero(ng, nu));
-
     idxbu_ptrs.resize(N + 1, nullptr);
     idxbx_ptrs.resize(N + 1, nullptr);
     A_ptrs.resize(N, nullptr);
@@ -346,9 +353,9 @@ struct LQOCSolver::HpipmWorkspace {
       return aligned;
     };
 
-    const auto dim_size = static_cast<size_t>(d_ocp_qp_dim_memsize(N));
-    d_ocp_qp_dim_create(N, &dim, align64(dim_mem, dim_size));
-    // Per-stage dimension setters work across both HPIPM 0.1.3 and 0.1.4+.
+    dim_cap = static_cast<size_t>(d_ocp_qp_dim_memsize(N));
+    dim_ptr = align64(dim_mem, dim_cap);
+    d_ocp_qp_dim_create(N, &dim, dim_ptr);
     for (int k = 0; k <= N; ++k) {
       d_ocp_qp_dim_set_nx(k, nx_arr[k], &dim);
       d_ocp_qp_dim_set_nu(k, nu_arr[k], &dim);
@@ -357,19 +364,26 @@ struct LQOCSolver::HpipmWorkspace {
       d_ocp_qp_dim_set_ng(k, ng_arr[k], &dim);
     }
 
-    const auto qp_size = static_cast<size_t>(d_ocp_qp_memsize(&dim));
-    d_ocp_qp_create(&dim, &qp, align64(qp_mem, qp_size));
+    qp_cap = static_cast<size_t>(d_ocp_qp_memsize(&dim));
+    qp_ptr = align64(qp_mem, qp_cap);
+    d_ocp_qp_create(&dim, &qp, qp_ptr);
 
-    const auto sol_size = static_cast<size_t>(d_ocp_qp_sol_memsize(&dim));
-    d_ocp_qp_sol_create(&dim, &qp_sol, align64(sol_mem, sol_size));
+    sol_cap = static_cast<size_t>(d_ocp_qp_sol_memsize(&dim));
+    sol_ptr = align64(sol_mem, sol_cap);
+    d_ocp_qp_sol_create(&dim, &qp_sol, sol_ptr);
 
-    const auto arg_size = static_cast<size_t>(d_ocp_qp_ipm_arg_memsize(&dim));
-    d_ocp_qp_ipm_arg_create(&dim, &arg, align64(arg_mem, arg_size));
+    arg_cap = static_cast<size_t>(d_ocp_qp_ipm_arg_memsize(&dim));
+    arg_ptr = align64(arg_mem, arg_cap);
+    d_ocp_qp_ipm_arg_create(&dim, &arg, arg_ptr);
     d_ocp_qp_ipm_arg_set_default(SPEED, &arg);
 
-    const auto ws_size =
-        static_cast<size_t>(d_ocp_qp_ipm_ws_memsize(&dim, &arg));
-    d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, align64(ws_mem, ws_size));
+    ws_cap = static_cast<size_t>(d_ocp_qp_ipm_ws_memsize(&dim, &arg));
+    ws_ptr = align64(ws_mem, ws_cap);
+    d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, ws_ptr);
+
+    active_u = true;
+    active_x = true;
+    active_g = (ng > 0);
 
     ric_S1.resize(nx, nx);
     ric_Lr0.resize(nu, nu);
@@ -379,6 +393,42 @@ struct LQOCSolver::HpipmWorkspace {
     ric_G0.resize(nu, nx);
     ric_tmp.resize(nu, nx);
     allocated = true;
+  }
+
+  // Rebinds HPIPM stage constraint counts (nbu, nbx, ng) inside the already
+  // pre-allocated aligned buffers so inactive bound dimensions cost zero in IPM
+  // with zero heap allocations.
+  void RebindActiveConstraintsInPlace(bool use_u, bool use_x, bool use_g) {
+    if (active_u == use_u && active_x == use_x && active_g == use_g) {
+      return;
+    }
+    active_u = use_u;
+    active_x = use_x;
+    active_g = use_g;
+
+    const int nbu_val = use_u ? nu : 0;
+    const int nbx_val = use_x ? nx : 0;
+    const int ng_val = use_g ? ng : 0;
+    for (int k = 0; k <= N; ++k) {
+      nbu_arr[k] = (k < N) ? nbu_val : 0;
+      nbx_arr[k] = (k > 0) ? nbx_val : 0;
+      ng_arr[k] = ng_val;
+    }
+
+    d_ocp_qp_dim_create(N, &dim, dim_ptr);
+    for (int k = 0; k <= N; ++k) {
+      d_ocp_qp_dim_set_nx(k, nx_arr[k], &dim);
+      d_ocp_qp_dim_set_nu(k, nu_arr[k], &dim);
+      d_ocp_qp_dim_set_nbx(k, nbx_arr[k], &dim);
+      d_ocp_qp_dim_set_nbu(k, nbu_arr[k], &dim);
+      d_ocp_qp_dim_set_ng(k, ng_arr[k], &dim);
+    }
+
+    d_ocp_qp_create(&dim, &qp, qp_ptr);
+    d_ocp_qp_sol_create(&dim, &qp_sol, sol_ptr);
+    d_ocp_qp_ipm_arg_create(&dim, &arg, arg_ptr);
+    d_ocp_qp_ipm_arg_set_default(SPEED, &arg);
+    d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, ws_ptr);
   }
 #else
   void Resize(int, int, int, int) {}
@@ -562,6 +612,8 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
         "freeze_allocations=true");
   }
   w.Resize(nx, nu, N, ng);
+  w.RebindActiveConstraintsInPlace(p.has_u_bounds, p.has_x_bounds,
+                                   ng > 0 && p.has_general_constraints);
   const double cap = opts_.inf_bound_threshold;
 
   for (int k = 0; k < N; ++k) {
@@ -571,23 +623,17 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
 
     w.Q_ptrs[k] = const_cast<double*>(p.Q[k].data());
     w.R_ptrs[k] = const_cast<double*>(p.R[k].data());
-    w.P_stage_buf[k] = p.P[k];
-    w.S_ptrs[k] = w.P_stage_buf[k].data();
+    w.S_ptrs[k] = const_cast<double*>(p.P[k].data());
     w.q_ptrs[k] = const_cast<double*>(p.q[k].data());
     w.r_ptrs[k] = const_cast<double*>(p.r[k].data());
 
-    w.idxbu_ptrs[k] = w.idxbu[k].data();
     if (p.has_u_bounds) {
+      w.idxbu_ptrs[k] = w.idxbu[k].data();
       FillBoundMasks(p.du_lb[k], p.du_ub[k], cap, w.lbu_buf[k], w.ubu_buf[k],
                      w.lbu_mask[k], w.ubu_mask[k]);
-    } else {
-      w.lbu_buf[k].setZero();
-      w.ubu_buf[k].setZero();
-      w.lbu_mask[k].setZero();
-      w.ubu_mask[k].setZero();
+      w.lbu_ptrs[k] = w.lbu_buf[k].data();
+      w.ubu_ptrs[k] = w.ubu_buf[k].data();
     }
-    w.lbu_ptrs[k] = w.lbu_buf[k].data();
-    w.ubu_ptrs[k] = w.ubu_buf[k].data();
   }
 
   w.Q_ptrs[N] = const_cast<double*>(p.Q[N].data());
@@ -595,49 +641,28 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   w.R_ptrs[N] = nullptr;
   w.S_ptrs[N] = nullptr;
   w.r_ptrs[N] = nullptr;
-  w.idxbu_ptrs[N] = nullptr;
-  w.lbu_ptrs[N] = nullptr;
-  w.ubu_ptrs[N] = nullptr;
 
-  w.idxbx_ptrs[0] = nullptr;
-  w.lbx_ptrs[0] = nullptr;
-  w.ubx_ptrs[0] = nullptr;
-  for (int k = 1; k <= N; ++k) {
-    w.idxbx_ptrs[k] = w.idxbx[k].data();
-    if (p.has_x_bounds) {
+  if (p.has_x_bounds) {
+    w.idxbx_ptrs[0] = nullptr;
+    w.lbx_ptrs[0] = nullptr;
+    w.ubx_ptrs[0] = nullptr;
+    for (int k = 1; k <= N; ++k) {
+      w.idxbx_ptrs[k] = w.idxbx[k].data();
       FillBoundMasks(p.dx_lb[k], p.dx_ub[k], cap, w.lbx_buf[k], w.ubx_buf[k],
                      w.lbx_mask[k], w.ubx_mask[k]);
-    } else {
-      w.lbx_buf[k].setZero();
-      w.ubx_buf[k].setZero();
-      w.lbx_mask[k].setZero();
-      w.ubx_mask[k].setZero();
+      w.lbx_ptrs[k] = w.lbx_buf[k].data();
+      w.ubx_ptrs[k] = w.ubx_buf[k].data();
     }
-    w.lbx_ptrs[k] = w.lbx_buf[k].data();
-    w.ubx_ptrs[k] = w.ubx_buf[k].data();
   }
 
-  for (int k = 0; k <= N; ++k) {
-    if (ng > 0 && p.has_general_constraints) {
-      w.C_stage_buf[k] = p.C[k];
-      w.C_ptrs[k] = w.C_stage_buf[k].data();
-      if (k < N) {
-        w.D_stage_buf[k] = p.D[k];
-        w.D_ptrs[k] = w.D_stage_buf[k].data();
-      } else {
-        w.D_ptrs[k] = nullptr;
-      }
+  if (ng > 0 && p.has_general_constraints) {
+    for (int k = 0; k <= N; ++k) {
+      w.C_ptrs[k] = const_cast<double*>(p.C[k].data());
+      w.D_ptrs[k] = (k < N) ? const_cast<double*>(p.D[k].data()) : nullptr;
       FillBoundMasks(p.d_lb[k], p.d_ub[k], cap, w.lg_buf[k], w.ug_buf[k],
                      w.lg_mask[k], w.ug_mask[k]);
       w.lg_ptrs[k] = w.lg_buf[k].data();
       w.ug_ptrs[k] = w.ug_buf[k].data();
-    } else {
-      w.C_ptrs[k] = nullptr;
-      w.D_ptrs[k] = nullptr;
-      w.lg_ptrs[k] = nullptr;
-      w.ug_ptrs[k] = nullptr;
-      w.lg_mask[k].setZero();
-      w.ug_mask[k].setZero();
     }
   }
 

@@ -169,6 +169,11 @@ class NLOCBackendBase {
   void changeInitialState(const core::StateVector<STATE_DIM, SCALAR>& x0);
 
   /*!
+   * \brief Enforce the problem initial state x0 at stage 0 before first rollout
+   */
+  void enforceInitialState();
+
+  /*!
    * \brief Change the cost function
    */
   void changeCostFunction(
@@ -585,8 +590,10 @@ class NLOCBackendBase {
   Settings_t settings_;
 
   int K_;  //! the number of stages in the overall OptConProblem
-  ct::core::tpl::TimeArray<SCALAR> t_;  //! the time trajectory
-  StateVectorArray x_;                  //! state array variables
+  ct::core::tpl::TimeArray<SCALAR> t_;       //! the time trajectory
+  core::StateVector<STATE_DIM, SCALAR> x0_;  //! fixed initial state from OCP
+  bool has_x0_ = false;
+  StateVectorArray x_;  //! state array variables
   StateVectorArray
       xShot_;           //! rolled-out state (at the end of a time step forward)
   StateVectorArray d_;  //! defects in between end of rollouts and subsequent

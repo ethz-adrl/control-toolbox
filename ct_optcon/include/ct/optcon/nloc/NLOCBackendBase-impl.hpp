@@ -250,11 +250,20 @@ template <size_t STATE_DIM, size_t CONTROL_DIM, size_t P_DIM, size_t V_DIM,
           typename SCALAR, bool CONTINUOUS>
 void NLOCBackendBase<STATE_DIM, CONTROL_DIM, P_DIM, V_DIM, SCALAR, CONTINUOUS>::
     changeInitialState(const core::StateVector<STATE_DIM, SCALAR>& x0) {
+  x0_ = x0;
+  has_x0_ = true;
   if (x_.size() == 0) x_.resize(1);
 
-  x_[0] = x0;
+  x_[0] = x0_;
   reset();  // since initial state changed, we have to start fresh, i.e. with a
             // rollout
+}
+
+template <size_t STATE_DIM, size_t CONTROL_DIM, size_t P_DIM, size_t V_DIM,
+          typename SCALAR, bool CONTINUOUS>
+void NLOCBackendBase<STATE_DIM, CONTROL_DIM, P_DIM, V_DIM, SCALAR,
+                     CONTINUOUS>::enforceInitialState() {
+  if (has_x0_ && x_.size() > 0) x_[0] = x0_;
 }
 
 template <size_t STATE_DIM, size_t CONTROL_DIM, size_t P_DIM, size_t V_DIM,
