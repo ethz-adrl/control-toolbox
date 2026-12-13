@@ -1,20 +1,53 @@
 #!/bin/bash
+set -euo pipefail
 
-yes Y | sudo apt-get install llvm
+CPPAD_VERSION="${CPPAD_VERSION:-20260000.0}"
+CPPADCG_VERSION="${CPPADCG_VERSION:-v2.5.0}"
+INSTALL_PREFIX="${INSTALL_PREFIX:-/usr/local}"
+INSTALL_LLVM="${INSTALL_LLVM:-0}"
 
-mkdir -p /tmp/cppadcg_deps
-cd /tmp/cppadcg_deps || exit 1
-wget https://github.com/coin-or/CppAD/archive/20200000.3.tar.gz
-tar -xzf 20200000.3.tar.gz
-cd CppAD-20200000.3 || exit 1
-mkdir -p build && cd build || exit 1
-cmake -Dcppad_prefix:PATH="/usr/local" ..
-sudo make install
+if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+  SUDO="sudo"
+else
+  SUDO=""
+fi
 
-git clone https://github.com/joaoleal/CppADCodeGen.git /tmp/CppADCodeGen
-cd /tmp/CppADCodeGen || exit 1
-git checkout v2.4.3
-mkdir -p build && cd build || exit 1
-cmake ..
-make
-sudo make install
+if [[ "${INSTALL_LLVM}" == "1" ]] && command -v apt-get >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get update
+  DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y llvm
+fi
+
+jobs="$(nproc 2>/dev/null || echo 2)"
+workdir="$(mktemp -d /tmp/ct_cppadcg_build.XXXXXX)"
+trap 'rm -rf "${workdir}"' EXIT
+
+${SUDO} rm -rf "${INSTALL_PREFIX}/include/cppad" \
+  "${INSTALL_PREFIX}/include/cppadcg" \
+  "${INSTALL_PREFIX}/lib"/libcppad_lib* \
+  "${INSTALL_PREFIX}/lib/pkgconfig/cppad.pc" \
+  "${INSTALL_PREFIX}/share/pkgconfig/cppad.pc" \
+  "${INSTALL_PREFIX}/share/pkgconfig/cppadcg.pc" \
+  "${INSTALL_PREFIX}/share/cppadcg"
+
+echo "Installing CppAD ${CPPAD_VERSION} to ${INSTALL_PREFIX}..."
+git clone --depth 1 --branch "${CPPAD_VERSION}" https://github.com/coin-or/CppAD.git "${workdir}/cppad"
+cmake -S "${workdir}/cppad" -B "${workdir}/cppad/build" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -Dcppad_prefix="${INSTALL_PREFIX}" \
+  -Dinclude_cppad_eigen=YES \
+  -Dcppad_cxx_flags="-std=c++20"
+cmake --build "${workdir}/cppad/build" --target cppad_lib -j"${jobs}"
+${SUDO} cmake --install "${workdir}/cppad/build"
+${SUDO} ldconfig
+
+echo "Installing CppADCodeGen ${CPPADCG_VERSION} to ${INSTALL_PREFIX}..."
+git clone --depth 1 --branch "${CPPADCG_VERSION}" https://github.com/joaoleal/CppADCodeGen.git "${workdir}/cppadcg"
+cmake -S "${workdir}/cppadcg" -B "${workdir}/cppadcg/build" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_INSTALL_PREFIX="${INSTALL_PREFIX}" \
+  -DCMAKE_PREFIX_PATH="${INSTALL_PREFIX}" \
+  -DCPPAD_INCLUDE_DIRS="${INSTALL_PREFIX}/include" \
+  -DGOOGLETEST_GIT=OFF \
+  -DENABLE_THREAD_POOL=OFF
+cmake --build "${workdir}/cppadcg/build" -j"${jobs}"
+${SUDO} cmake --install "${workdir}/cppadcg/build"
