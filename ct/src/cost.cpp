@@ -35,6 +35,46 @@ void SoftplusDerivs(double z, double mu, double* val, double* d1, double* d2) {
   *d2 = (sig * (1.0 - sig)) / mu;
 }
 
+double EvaluateSoftBarrier(const ConstVectorRef& z, const ConstVectorRef& lb,
+                           const ConstVectorRef& ub, double weight,
+                           double margin, double softness) {
+  double v = 0.0;
+  for (int i = 0; i < z.size(); ++i) {
+    if (std::isfinite(ub(i))) {
+      double sp = 0.0, d1 = 0.0, d2 = 0.0;
+      SoftplusDerivs(z(i) - (ub(i) - margin), softness, &sp, &d1, &d2);
+      v += 0.5 * weight * sp * sp;
+    }
+    if (std::isfinite(lb(i))) {
+      double sp = 0.0, d1 = 0.0, d2 = 0.0;
+      SoftplusDerivs((lb(i) + margin) - z(i), softness, &sp, &d1, &d2);
+      v += 0.5 * weight * sp * sp;
+    }
+  }
+  return v;
+}
+
+void AccumulateSoftBarrierQuad(const ConstVectorRef& z,
+                               const ConstVectorRef& lb,
+                               const ConstVectorRef& ub, double weight,
+                               double margin, double softness, MatrixRef H,
+                               VectorRef g) {
+  for (int i = 0; i < z.size(); ++i) {
+    if (std::isfinite(ub(i))) {
+      double sp = 0.0, d1 = 0.0, d2 = 0.0;
+      SoftplusDerivs(z(i) - (ub(i) - margin), softness, &sp, &d1, &d2);
+      g(i) += weight * sp * d1;
+      H(i, i) += weight * (d1 * d1 + sp * d2);
+    }
+    if (std::isfinite(lb(i))) {
+      double sp = 0.0, d1 = 0.0, d2 = 0.0;
+      SoftplusDerivs((lb(i) + margin) - z(i), softness, &sp, &d1, &d2);
+      g(i) -= weight * sp * d1;
+      H(i, i) += weight * (d1 * d1 + sp * d2);
+    }
+  }
+}
+
 void FDQuadraticizeStage(const CostTerm::StageCostFn& fn, int nx, int nu,
                          double fd_eps, double t, const ConstVectorRef& x,
                          const ConstVectorRef& u, VectorRef x_pert,
@@ -449,6 +489,30 @@ CostTerm CostTerm::StateBarrier(const ConstVectorRef& lb,
   return term;
 }
 
+CostTerm CostTerm::ControlBarrier(const ConstVectorRef& lb,
+                                  const ConstVectorRef& ub, double weight,
+                                  double margin, double softness) {
+  const int nu = static_cast<int>(lb.size());
+  detail::CheckPositive(nu, "lb size");
+  detail::CheckSize(ub, nu, "ub");
+  if (weight < 0.0 || margin < 0.0 || softness <= 0.0) {
+    throw std::invalid_argument(
+        "CostTerm::ControlBarrier requires weight >= 0, margin >= 0, "
+        "softness > 0");
+  }
+
+  CostTerm term;
+  term.kind_ = Kind::kControlBarrier;
+  term.nx_ = 0;
+  term.nu_ = nu;
+  term.lb_ = lb;
+  term.ub_ = ub;
+  term.scalar1_ = weight;
+  term.scalar2_ = margin;
+  term.scalar3_ = softness;
+  return term;
+}
+
 CostTerm CostTerm::Mixed(const ConstMatrixRef& M_xu,
                          const ConstVectorRef& x_ref,
                          const ConstVectorRef& u_ref) {
@@ -516,7 +580,9 @@ CostTerm CostTerm::Custom(int nx, int nu, StageCostFn stage_fn,
 
 double CostTerm::EvaluateStage(double t, const ConstVectorRef& x,
                                const ConstVectorRef& u) const {
-  detail::CheckSize(x, nx_, "x");
+  if (nx_ > 0) {
+    detail::CheckSize(x, nx_, "x");
+  }
   if (nu_ > 0) {
     detail::CheckSize(u, nu_, "u");
   }
@@ -564,22 +630,10 @@ double CostTerm::EvaluateStage(double t, const ConstVectorRef& x,
       }
       return v;
     }
-    case Kind::kStateBarrier: {
-      double v = 0.0;
-      for (int i = 0; i < nx_; ++i) {
-        if (std::isfinite(ub_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs(x(i) - (ub_(i) - scalar2_), scalar3_, &sp, &d1, &d2);
-          v += 0.5 * scalar1_ * sp * sp;
-        }
-        if (std::isfinite(lb_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs((lb_(i) + scalar2_) - x(i), scalar3_, &sp, &d1, &d2);
-          v += 0.5 * scalar1_ * sp * sp;
-        }
-      }
-      return v;
-    }
+    case Kind::kStateBarrier:
+      return EvaluateSoftBarrier(x, lb_, ub_, scalar1_, scalar2_, scalar3_);
+    case Kind::kControlBarrier:
+      return EvaluateSoftBarrier(u, lb_, ub_, scalar1_, scalar2_, scalar3_);
     case Kind::kMixed: {
       dx_.noalias() = x - x_ref_;
       du_.noalias() = u - u_ref_;
@@ -600,7 +654,9 @@ double CostTerm::EvaluateStage(double t, const ConstVectorRef& x,
 }
 
 double CostTerm::EvaluateTerminal(double t, const ConstVectorRef& x) const {
-  detail::CheckSize(x, nx_, "x");
+  if (nx_ > 0) {
+    detail::CheckSize(x, nx_, "x");
+  }
   switch (kind_) {
     case Kind::kQuadratic: {
       dx_.noalias() = x - x_ref_;
@@ -625,22 +681,9 @@ double CostTerm::EvaluateTerminal(double t, const ConstVectorRef& x) const {
       }
       return v;
     }
-    case Kind::kStateBarrier: {
-      double v = 0.0;
-      for (int i = 0; i < nx_; ++i) {
-        if (std::isfinite(ub_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs(x(i) - (ub_(i) - scalar2_), scalar3_, &sp, &d1, &d2);
-          v += 0.5 * scalar1_ * sp * sp;
-        }
-        if (std::isfinite(lb_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs((lb_(i) + scalar2_) - x(i), scalar3_, &sp, &d1, &d2);
-          v += 0.5 * scalar1_ * sp * sp;
-        }
-      }
-      return v;
-    }
+    case Kind::kStateBarrier:
+      return EvaluateSoftBarrier(x, lb_, ub_, scalar1_, scalar2_, scalar3_);
+    case Kind::kControlBarrier:
     case Kind::kMixed:
       return 0.0;
     case Kind::kLinear:
@@ -715,23 +758,16 @@ void CostTerm::QuadraticizeStage(double t, const ConstVectorRef& x,
       }
       return;
     }
-    case Kind::kStateBarrier: {
-      for (int i = 0; i < nx_; ++i) {
-        if (std::isfinite(ub_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs(x(i) - (ub_(i) - scalar2_), scalar3_, &sp, &d1, &d2);
-          q(i) += scalar1_ * sp * d1;
-          Q(i, i) += scalar1_ * (d1 * d1 + sp * d2);
-        }
-        if (std::isfinite(lb_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs((lb_(i) + scalar2_) - x(i), scalar3_, &sp, &d1, &d2);
-          q(i) -= scalar1_ * sp * d1;
-          Q(i, i) += scalar1_ * (d1 * d1 + sp * d2);
-        }
+    case Kind::kStateBarrier:
+      AccumulateSoftBarrierQuad(x, lb_, ub_, scalar1_, scalar2_, scalar3_, Q,
+                                q);
+      return;
+    case Kind::kControlBarrier:
+      if (target_nu == nu_) {
+        AccumulateSoftBarrierQuad(u, lb_, ub_, scalar1_, scalar2_, scalar3_, R,
+                                  r);
       }
       return;
-    }
     case Kind::kMixed: {
       dx_.noalias() = x - x_ref_;
       du_.noalias() = u - u_ref_;
@@ -788,23 +824,11 @@ void CostTerm::QuadraticizeTerminal(double t, const ConstVectorRef& x,
       }
       return;
     }
-    case Kind::kStateBarrier: {
-      for (int i = 0; i < nx_; ++i) {
-        if (std::isfinite(ub_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs(x(i) - (ub_(i) - scalar2_), scalar3_, &sp, &d1, &d2);
-          qf(i) += scalar1_ * sp * d1;
-          Qf(i, i) += scalar1_ * (d1 * d1 + sp * d2);
-        }
-        if (std::isfinite(lb_(i))) {
-          double sp = 0.0, d1 = 0.0, d2 = 0.0;
-          SoftplusDerivs((lb_(i) + scalar2_) - x(i), scalar3_, &sp, &d1, &d2);
-          qf(i) -= scalar1_ * sp * d1;
-          Qf(i, i) += scalar1_ * (d1 * d1 + sp * d2);
-        }
-      }
+    case Kind::kStateBarrier:
+      AccumulateSoftBarrierQuad(x, lb_, ub_, scalar1_, scalar2_, scalar3_, Qf,
+                                qf);
       return;
-    }
+    case Kind::kControlBarrier:
     case Kind::kMixed:
       return;
     case Kind::kLinear:

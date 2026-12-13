@@ -455,9 +455,18 @@ void LQOCSolver::EnsureRiccatiSize(int nx, int nu, int horizon) {
   nx_ = nx;
   nu_ = nu;
   horizon_ = horizon;
+  has_riccati_factor_ = false;
 
   S_.assign(horizon + 1, Matrix::Zero(nx, nx));
   sv_.assign(horizon + 1, Vector::Zero(nx));
+  G_k_.assign(horizon, Matrix::Zero(nu, nx));
+  L_k_.assign(horizon, Matrix::Zero(nu, nx));
+  h_llt_k_.clear();
+  h_llt_k_.reserve(static_cast<std::size_t>(horizon));
+  const Matrix id_nu = Matrix::Identity(nu, nu);
+  for (int k = 0; k < horizon; ++k) {
+    h_llt_k_.emplace_back(id_nu);
+  }
   G_.resize(nu, nx);
   gv_.resize(nu);
   H_.resize(nu, nu);
@@ -480,7 +489,8 @@ void LQOCSolver::Resize(int nx, int nu, int horizon, int max_ng) {
   hpipm_ws_->Resize(nx, nu, horizon, max_ng);
 }
 
-bool LQOCSolver::Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol) {
+LQOCSolver::Backend LQOCSolver::PrepareSolve(const LQOCProblem& problem,
+                                             LQOCProblem::Solution& sol) {
   ValidateProblem(problem);
   if (static_cast<int>(sol.dx.size()) != problem.horizon + 1 ||
       static_cast<int>(sol.dx[0].size()) != problem.nx ||
@@ -503,15 +513,51 @@ bool LQOCSolver::Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol) {
     backend =
         HasActiveConstraints(problem) ? Backend::kHpipm : Backend::kRiccati;
   }
+  if (backend == Backend::kHpipm && !HasHpipmSupport()) {
+    throw std::runtime_error(
+        "LQOCSolver::Backend::kHpipm requested, but built without HPIPM");
+  }
+  return backend;
+}
 
-  if (backend == Backend::kHpipm) {
-    if (!HasHpipmSupport()) {
-      throw std::runtime_error(
-          "LQOCSolver::Backend::kHpipm requested, but built without HPIPM");
-    }
+bool LQOCSolver::Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol) {
+  if (PrepareSolve(problem, sol) == Backend::kHpipm) {
+    has_riccati_factor_ = false;
     return SolveHpipm(problem, sol);
   }
   return SolveRiccati(problem, sol);
+}
+
+bool LQOCSolver::SolveWithFixedFactorization(const LQOCProblem& problem,
+                                             LQOCProblem::Solution& sol) {
+  if (PrepareSolve(problem, sol) == Backend::kHpipm) {
+    return SolveHpipm(problem, sol);
+  }
+  if (has_riccati_factor_ && factor_nx_ == problem.nx &&
+      factor_nu_ == problem.nu && factor_horizon_ == problem.horizon &&
+      factor_reg_ == opts_.regularization) {
+    return SolveRiccatiRHS(problem, sol);
+  }
+  return SolveRiccati(problem, sol);
+}
+
+void LQOCSolver::RunRiccatiForwardPass(const LQOCProblem& p,
+                                       LQOCProblem::Solution& sol) {
+  const int N = p.horizon;
+  sol.dx[0].setZero();
+  sol.lam[0] = sv_[0];
+  for (int k = 0; k < N; ++k) {
+    sol.du[k] = sol.lv[k];
+    sol.du[k].noalias() += sol.L[k] * sol.dx[k];
+
+    sol.dx[k + 1] = p.b[k];
+    sol.dx[k + 1].noalias() += p.A[k] * sol.dx[k];
+    sol.dx[k + 1].noalias() += p.B[k] * sol.du[k];
+
+    sol.lam[k + 1] = sv_[k + 1];
+    sol.lam[k + 1].noalias() += S_[k + 1] * sol.dx[k + 1];
+  }
+  sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
 }
 
 bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
@@ -520,6 +566,7 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
   const int nu = p.nu;
   const int N = p.horizon;
   EnsureRiccatiSize(nx, nu, N);
+  has_riccati_factor_ = false;
 
   S_[N] = 0.5 * (p.Q[N] + p.Q[N].transpose());
   sv_[N] = p.q[N];
@@ -536,26 +583,27 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
       H_.diagonal().array() += reg;
     }
 
-    h_llt_.compute(H_);
-    if (h_llt_.info() != Eigen::Success) {
+    auto& llt = h_llt_k_[k];
+    llt.compute(H_);
+    if (llt.info() != Eigen::Success) {
       double local_reg = std::max(reg, opts_.lm_regularization_step);
       for (int attempt = 0; attempt < 8; ++attempt) {
         L_H_ = H_;
         L_H_.diagonal().array() += local_reg;
-        h_llt_.compute(L_H_);
-        if (h_llt_.info() == Eigen::Success) {
+        llt.compute(L_H_);
+        if (llt.info() == Eigen::Success) {
           H_ = L_H_;
           break;
         }
         local_reg *= 10.0;
       }
-      if (h_llt_.info() != Eigen::Success) {
+      if (llt.info() != Eigen::Success) {
         return false;
       }
     }
 
-    G_ = p.P[k];
-    G_.noalias() += B_T_S_ * p.A[k];
+    G_k_[k] = p.P[k];
+    G_k_[k].noalias() += B_T_S_ * p.A[k];
 
     sv_Sb_ = sv_[k + 1];
     sv_Sb_.noalias() += S_[k + 1] * p.b[k];
@@ -563,37 +611,53 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
     gv_ = p.r[k];
     gv_.noalias() += p.B[k].transpose() * sv_Sb_;
 
-    sol.L[k] = -G_;
-    h_llt_.solveInPlace(sol.L[k]);
+    L_k_[k] = -G_k_[k];
+    llt.solveInPlace(L_k_[k]);
+    sol.L[k] = L_k_[k];
 
     sol.lv[k] = -gv_;
-    h_llt_.solveInPlace(sol.lv[k]);
+    llt.solveInPlace(sol.lv[k]);
 
     S_[k] = p.Q[k];
     S_[k].noalias() += A_T_S_ * p.A[k];
-    P_T_L_.noalias() = G_.transpose() * sol.L[k];
+    P_T_L_.noalias() = G_k_[k].transpose() * sol.L[k];
     S_[k] += P_T_L_;
     S_[k] = 0.5 * (S_[k] + S_[k].transpose());
 
     sv_[k] = p.q[k];
     sv_[k].noalias() += p.A[k].transpose() * sv_Sb_;
-    sv_[k].noalias() += G_.transpose() * sol.lv[k];
+    sv_[k].noalias() += G_k_[k].transpose() * sol.lv[k];
   }
 
-  sol.dx[0].setZero();
-  sol.lam[0] = sv_[0];
-  for (int k = 0; k < N; ++k) {
-    sol.du[k] = sol.lv[k];
-    sol.du[k].noalias() += sol.L[k] * sol.dx[k];
+  RunRiccatiForwardPass(p, sol);
+  has_riccati_factor_ = true;
+  factor_nx_ = nx;
+  factor_nu_ = nu;
+  factor_horizon_ = N;
+  factor_reg_ = reg;
+  return true;
+}
 
-    sol.dx[k + 1] = p.b[k];
-    sol.dx[k + 1].noalias() += p.A[k] * sol.dx[k];
-    sol.dx[k + 1].noalias() += p.B[k] * sol.du[k];
+bool LQOCSolver::SolveRiccatiRHS(const LQOCProblem& p,
+                                 LQOCProblem::Solution& sol) {
+  const int N = p.horizon;
+  sv_[N] = p.q[N];
+  for (int k = N - 1; k >= 0; --k) {
+    sol.L[k] = L_k_[k];
+    sv_Sb_ = sv_[k + 1];
+    sv_Sb_.noalias() += S_[k + 1] * p.b[k];
 
-    sol.lam[k + 1] = sv_[k + 1];
-    sol.lam[k + 1].noalias() += S_[k + 1] * sol.dx[k + 1];
+    gv_ = p.r[k];
+    gv_.noalias() += p.B[k].transpose() * sv_Sb_;
+
+    sol.lv[k] = -gv_;
+    h_llt_k_[k].solveInPlace(sol.lv[k]);
+
+    sv_[k] = p.q[k];
+    sv_[k].noalias() += p.A[k].transpose() * sv_Sb_;
+    sv_[k].noalias() += G_k_[k].transpose() * sol.lv[k];
   }
-  sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+  RunRiccatiForwardPass(p, sol);
   return true;
 }
 

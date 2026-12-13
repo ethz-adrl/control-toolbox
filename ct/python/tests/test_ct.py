@@ -491,3 +491,38 @@ def test_gnms_multithreaded_python_callback_gil_and_composite_ref_guard():
     res, _ = gnms.solve(np.zeros(2))
     assert res.converged
     assert res.final_defect_l1 < 1e-9
+
+
+def test_gnms_funnel_control_barrier_and_gnms_mpc():
+    dt = 0.04
+    rk4 = ct.RK4Integrator.from_continuous(
+        2, 1, lambda t, x, u: np.array([x[1], -9.81 * np.sin(x[0]) - 0.1 * x[1] + u[0]])
+    )
+    dyn = rk4.as_discrete_dynamics(dt, 2)
+    cost = ct.CostModel.composite(2, 1)
+    Q = np.diag([15.0, 1.5])
+    R = np.array([[0.05]])
+    Qf = np.diag([30.0, 3.0])
+    cost.add_stage_term(ct.CostTerm.quadratic(Q, R, Qf=Qf))
+    cost.add_terminal_term(ct.CostTerm.quadratic(Q, R, Qf=Qf))
+    cost.add_stage_term(
+        ct.CostTerm.control_barrier(np.array([-7.0]), np.array([7.0]), weight=5.0, margin=0.5, softness=0.25)
+    )
+
+    for opts in (ct.GNMSOptions.mpc(), ct.GNMSOptions.mpc_rti()):
+        opts.dx_trust_radius = 0.8
+        opts.qp_backend = ct.LQOCBackend.HPIPM
+        mpc = ct.GnmsMPC(dyn, cost, 25, dt, opts)
+        mpc.set_input_bounds(np.array([-12.0]), np.array([12.0]))
+        x = np.array([1.1, 0.0])
+        is_rti = opts.globalization == ct.GNMSGlobalizationMode.NONE
+        for k in range(60):
+            t_now = k * dt
+            if is_rti:
+                mpc.prepare(t_now)
+                u0 = mpc.feedback(x)
+            else:
+                u0, _ = mpc.step(t_now, x)
+            assert abs(u0[0]) <= 12.0 + 1e-8
+            x = dyn.evaluate(t_now, x, u0)
+        assert np.linalg.norm(x) < 0.1

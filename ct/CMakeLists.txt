@@ -215,6 +215,11 @@ if(CT_BUILD_BENCHMARKS)
   ct_apply_strict_compile_options(ct_bench_integrators)
 endif()
 
+  add_executable(ct_bench_gnms_globalization
+    benchmarks/gnms_globalization_benchmark.cpp)
+  target_link_libraries(ct_bench_gnms_globalization PRIVATE ct)
+  ct_apply_strict_compile_options(ct_bench_gnms_globalization)
+
 if(CT_BUILD_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
   execute_process(
@@ -402,6 +407,7 @@ if(BUILD_TESTS)
       add_test(NAME ct_bench_double_pendulum COMMAND ct_bench_double_pendulum)
       add_test(NAME ct_bench_quadrotor COMMAND ct_bench_quadrotor)
       add_test(NAME ct_bench_integrators COMMAND ct_bench_integrators)
+      add_test(NAME ct_bench_gnms_globalization COMMAND ct_bench_gnms_globalization)
     endif()
   endif()
 endif()

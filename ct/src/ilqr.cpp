@@ -127,7 +127,7 @@ void CostModel::AddStageTerm(CostTerm term, TimeActivation activation) {
           "Cannot add composite terms to CostModel::Custom");
     }
   }
-  if (term.nx() != nx_) {
+  if (term.nx() != 0 && term.nx() != nx_) {
     throw std::invalid_argument("Stage CostTerm nx mismatch");
   }
   if (term.nu() != 0 && term.nu() != nu_) {

@@ -68,6 +68,14 @@ class ConstraintSet {
                            const std::vector<Vector>& u_nom,
                            LQOCProblem& prob) const;
 
+  /// Shifts linearized constraint bounds d_lb/d_ub for Second-Order
+  /// Correction (SOC) using the curvature residual at (x_try, u_try).
+  void ApplySocBoundOffset(double t0, double dt,
+                           const std::vector<Vector>& x_try,
+                           const std::vector<Vector>& u_try,
+                           const LQOCProblem::Solution& sol,
+                           LQOCProblem& prob) const;
+
   /// Evaluates total Rockafellar-Wets Augmented Lagrangian term across stages
   /// and terminal state.
   [[nodiscard]] double EvaluateAugmentedLagrangian(

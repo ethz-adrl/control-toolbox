@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ct/gnms.hpp"
 #include "ct/ilqr.hpp"
 
 namespace ct {
@@ -32,6 +33,59 @@ class MPC {
  private:
   ILQR solver_;
   StateFeedbackPolicy policy_;
+  bool has_last_time_ = false;
+  double last_time_ = 0.0;
+};
+
+/// Real-time receding-horizon Model Predictive Controller wrapping GNMS with
+/// warm-start shifting, split Prepare/Feedback RTI execution, and zero runtime
+/// heap allocation (when solver().options().num_threads == 1).
+class GnmsMPC {
+ public:
+  [[nodiscard]] static GNMS::Options DefaultOptions() {
+    return GNMS::Options::Mpc();
+  }
+  [[nodiscard]] static GNMS::Options DefaultRtiOptions() {
+    return GNMS::Options::MpcRti();
+  }
+
+  GnmsMPC() = default;
+  GnmsMPC(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt);
+  GnmsMPC(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt,
+          const GNMS::Options& opts);
+
+  void Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
+                 double dt);
+  void Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
+                 double dt, const GNMS::Options& opts);
+
+  GNMS& solver() { return solver_; }
+  [[nodiscard]] const GNMS& solver() const { return solver_; }
+
+  void Reset(const ConstVectorRef& u_init = Vector());
+  void Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
+             double t0 = 0.0);
+  void Reset(const std::vector<Vector>& x_init,
+             const std::vector<Vector>& u_init);
+
+  GNMS::Result Step(double t_now, const ConstVectorRef& x_now, VectorRef u0);
+
+  /// Split-phase RTI execution: Prepare() shifts warm-start and solves using
+  /// the predicted nominal state before measurement arrival, then Feedback()
+  /// evaluates the affine feedback policy in O(nx * nu) time when x_now
+  /// arrives.
+  GNMS::Result Prepare(double t_now);
+  void Feedback(const ConstVectorRef& x_now, VectorRef u0) const;
+
+  [[nodiscard]] const StateFeedbackPolicy& policy() const { return policy_; }
+
+ private:
+  int UpdateClockAndShift(double t_now);
+
+  GNMS solver_;
+  StateFeedbackPolicy policy_;
+  Vector zero_u_;
+  Vector x_pred_;
   bool has_last_time_ = false;
   double last_time_ = 0.0;
 };

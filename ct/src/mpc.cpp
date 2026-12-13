@@ -1,9 +1,30 @@
 #include "ct/mpc.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace ct {
+
+namespace {
+
+int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
+                      double dt) {
+  int shift = 0;
+  if (*has_last_time) {
+    if (t_now < *last_time) {
+      throw std::invalid_argument(
+          "MPC time moved backwards; call Reset() before replaying");
+    }
+    shift = static_cast<int>(std::llround((t_now - *last_time) / dt));
+  }
+  *last_time = t_now;
+  *has_last_time = true;
+  return shift;
+}
+
+}  // namespace
 
 ILQR::Options MPC::DefaultOptions() {
   ILQR::Options opts;
@@ -49,23 +70,104 @@ ILQR::Result MPC::Step(double t_now, const ConstVectorRef& x_now,
   detail::CheckSize(x_now, solver_.nx(), "x_now");
   detail::CheckSize(u0, solver_.nu(), "u0");
 
-  if (has_last_time_) {
-    if (t_now < last_time_) {
-      throw std::invalid_argument(
-          "MPC::Step time moved backwards; call Reset() before replaying");
-    }
-    const int shift =
-        static_cast<int>(std::llround((t_now - last_time_) / solver_.dt()));
-    if (shift > 0) {
-      solver_.ShiftWarmStart(shift);
-    }
+  const int shift =
+      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, solver_.dt());
+  if (shift > 0) {
+    solver_.ShiftWarmStart(shift);
   }
-  last_time_ = t_now;
-  has_last_time_ = true;
 
   ILQR::Result res = solver_.Solve(x_now, policy_, t_now);
   policy_.Evaluate(t_now, x_now, u0);
   return res;
+}
+
+GnmsMPC::GnmsMPC(DiscreteDynamics dynamics, CostModel cost, int horizon,
+                 double dt)
+    : GnmsMPC(std::move(dynamics), std::move(cost), horizon, dt,
+              DefaultOptions()) {}
+
+GnmsMPC::GnmsMPC(DiscreteDynamics dynamics, CostModel cost, int horizon,
+                 double dt, const GNMS::Options& opts) {
+  Configure(std::move(dynamics), std::move(cost), horizon, dt, opts);
+}
+
+void GnmsMPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
+                        double dt) {
+  Configure(std::move(dynamics), std::move(cost), horizon, dt,
+            DefaultOptions());
+}
+
+void GnmsMPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
+                        double dt, const GNMS::Options& opts) {
+  solver_.Configure(std::move(dynamics), std::move(cost), horizon, dt, opts);
+  policy_.Resize(solver_.nx(), solver_.nu(), horizon);
+  zero_u_ = Vector::Zero(solver_.nu());
+  x_pred_ = Vector::Zero(solver_.nx());
+  has_last_time_ = false;
+  last_time_ = 0.0;
+}
+
+void GnmsMPC::Reset(const ConstVectorRef& u_init) {
+  has_last_time_ = false;
+  last_time_ = 0.0;
+  const Vector& u0 = (u_init.size() > 0) ? Vector(u_init) : zero_u_;
+  detail::CheckSize(u0, solver_.nu(), "u_init");
+  std::vector<Vector> u_seq(static_cast<std::size_t>(solver_.horizon()), u0);
+  const Vector& x_cur = solver_.x_trajectory()[0];
+  solver_.SetControlInitialGuess(x_cur, u_seq, 0.0);
+}
+
+void GnmsMPC::Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
+                    double t0) {
+  has_last_time_ = false;
+  last_time_ = 0.0;
+  solver_.SetControlInitialGuess(x0, u_init, t0);
+}
+
+void GnmsMPC::Reset(const std::vector<Vector>& x_init,
+                    const std::vector<Vector>& u_init) {
+  has_last_time_ = false;
+  last_time_ = 0.0;
+  solver_.SetInitialGuess(x_init, u_init);
+}
+
+int GnmsMPC::UpdateClockAndShift(double t_now) {
+  const int shift =
+      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, solver_.dt());
+  if (shift > 0) {
+    solver_.ShiftWarmStart(shift);
+  }
+  return shift;
+}
+
+GNMS::Result GnmsMPC::Step(double t_now, const ConstVectorRef& x_now,
+                           VectorRef u0) {
+  detail::CheckSize(x_now, solver_.nx(), "x_now");
+  detail::CheckSize(u0, solver_.nu(), "u0");
+
+  UpdateClockAndShift(t_now);
+  GNMS::Result res = solver_.Solve(x_now, policy_, t_now);
+  Feedback(x_now, u0);
+  return res;
+}
+
+GNMS::Result GnmsMPC::Prepare(double t_now) {
+  UpdateClockAndShift(t_now);
+  x_pred_ = solver_.x_trajectory()[0];
+  return solver_.Solve(x_pred_, policy_, t_now);
+}
+
+void GnmsMPC::Feedback(const ConstVectorRef& x_now, VectorRef u0) const {
+  detail::CheckSize(x_now, solver_.nx(), "x_now");
+  detail::CheckSize(u0, solver_.nu(), "u0");
+  policy_.Evaluate(last_time_, x_now, u0);
+  if (solver_.has_u_bounds()) {
+    const Vector& lb = solver_.u_lb();
+    const Vector& ub = solver_.u_ub();
+    for (int i = 0; i < solver_.nu(); ++i) {
+      u0(i) = std::clamp(u0(i), lb(i), ub(i));
+    }
+  }
 }
 
 }  // namespace ct

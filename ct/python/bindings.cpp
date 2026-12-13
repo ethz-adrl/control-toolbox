@@ -973,6 +973,15 @@ NB_MODULE(_ct, m) {
           "lb"_a, "ub"_a, "weight"_a = 1.0, "margin"_a = 0.05,
           "softness"_a = 0.02)
       .def_static(
+          "control_barrier",
+          [](const ct::Vector& lb, const ct::Vector& ub, double weight,
+             double margin, double softness) {
+            return ct::CostTerm::ControlBarrier(lb, ub, weight, margin,
+                                                softness);
+          },
+          "lb"_a, "ub"_a, "weight"_a = 1.0, "margin"_a = 0.05,
+          "softness"_a = 0.02)
+      .def_static(
           "mixed",
           [](const ct::Matrix& M_xu, const ct::Vector& x_ref,
              const ct::Vector& u_ref) {
@@ -1271,15 +1280,37 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("u_trajectory", &ct::ILQR::u_trajectory)
       .def_prop_ro("feedback_gains", &ct::ILQR::feedback_gains);
 
+  nb::enum_<ct::GNMS::GlobalizationMode>(
+      m, "GNMSGlobalizationMode",
+      "Line-search globalization strategy used by GNMS.")
+      .value("FUNNEL", ct::GNMS::GlobalizationMode::kFunnel)
+      .value("L1_MERIT", ct::GNMS::GlobalizationMode::kL1Merit)
+      .value("NONE", ct::GNMS::GlobalizationMode::kNone);
+
   nb::class_<ct::GNMS::Options>(
       m, "GNMSOptions",
       "Configuration options for Gauss-Newton Multiple Shooting (GNMS).")
       .def(nb::init<>())
+      .def_static("offline", &ct::GNMS::Options::Offline,
+                  "Preset configured for offline trajectory optimization.")
+      .def_static("mpc", &ct::GNMS::Options::Mpc,
+                  "Preset configured for bounded multi-step online NMPC.")
+      .def_static("mpc_rti", &ct::GNMS::Options::MpcRti,
+                  "Preset configured for 1-iteration Real-Time Iteration MPC.")
       .def_rw("max_iterations", &ct::GNMS::Options::max_iterations)
       .def_rw("cost_tolerance", &ct::GNMS::Options::cost_tolerance)
       .def_rw("step_tolerance", &ct::GNMS::Options::step_tolerance)
       .def_rw("defect_tolerance", &ct::GNMS::Options::defect_tolerance)
       .def_rw("constraint_tolerance", &ct::GNMS::Options::constraint_tolerance)
+      .def_rw("globalization", &ct::GNMS::Options::globalization)
+      .def_rw("line_search_max_evals",
+              &ct::GNMS::Options::line_search_max_evals)
+      .def_rw("max_soc_steps", &ct::GNMS::Options::max_soc_steps)
+      .def_rw("armijo_eta", &ct::GNMS::Options::armijo_eta)
+      .def_rw("funnel_theta_max_init",
+              &ct::GNMS::Options::funnel_theta_max_init)
+      .def_rw("funnel_decay", &ct::GNMS::Options::funnel_decay)
+      .def_rw("dx_trust_radius", &ct::GNMS::Options::dx_trust_radius)
       .def_rw("line_search_min_alpha",
               &ct::GNMS::Options::line_search_min_alpha)
       .def_rw("line_search_decay", &ct::GNMS::Options::line_search_decay)
@@ -1560,6 +1591,102 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("solver", nb::overload_cast<>(&ct::MPC::solver),
                    nb::rv_policy::reference_internal)
       .def_prop_ro("policy", &ct::MPC::policy,
+                   nb::rv_policy::reference_internal);
+
+  nb::class_<ct::GnmsMPC>(
+      m, "GnmsMPC", nb::dynamic_attr(),
+      "Real-time warm-started Model Predictive Controller wrapping GNMS.")
+      .def_static("default_options", &ct::GnmsMPC::DefaultOptions)
+      .def_static("default_rti_options", &ct::GnmsMPC::DefaultRtiOptions)
+      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                       nb::handle_t<ct::CostModel> cost_h, int horizon,
+                       double dt) {
+             nb::object out = nb::cast(ct::GnmsMPC(
+                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt));
+             InheritKeepalive(out, dyn_h);
+             InheritKeepalive(out, cost_h);
+             return out;
+           }),
+           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a)
+      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                       nb::handle_t<ct::CostModel> cost_h, int horizon,
+                       double dt, const ct::GNMS::Options& opts) {
+             nb::object out = nb::cast(ct::GnmsMPC(
+                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt, opts));
+             InheritKeepalive(out, dyn_h);
+             InheritKeepalive(out, cost_h);
+             return out;
+           }),
+           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
+      .def(
+          "set_input_bounds",
+          [](ct::GnmsMPC& self, const ct::Vector& lb, const ct::Vector& ub) {
+            self.solver().SetInputBounds(lb, ub);
+          },
+          "lb"_a, "ub"_a)
+      .def(
+          "set_state_bounds",
+          [](ct::GnmsMPC& self, const ct::Vector& lb, const ct::Vector& ub) {
+            self.solver().SetStateBounds(lb, ub);
+          },
+          "lb"_a, "ub"_a)
+      .def("clear_bounds",
+           [](ct::GnmsMPC& self) { self.solver().ClearBounds(); })
+      .def(
+          "reset",
+          [](ct::GnmsMPC& self, const ct::Vector& u_init) {
+            self.Reset(u_init);
+          },
+          "u_init"_a = ct::Vector{})
+      .def(
+          "reset_trajectory",
+          [](ct::GnmsMPC& self, const ct::Vector& x0,
+             const std::vector<ct::Vector>& u_init,
+             double t0) { self.Reset(x0, u_init, t0); },
+          "x0"_a, "u_init"_a, "t0"_a = 0.0)
+      .def(
+          "reset_shooting_guess",
+          [](ct::GnmsMPC& self, const std::vector<ct::Vector>& x_init,
+             const std::vector<ct::Vector>& u_init) {
+            self.Reset(x_init, u_init);
+          },
+          "x_init"_a, "u_init"_a)
+      .def(
+          "step",
+          [](ct::GnmsMPC& self, double t_now, const ct::Vector& x_now) {
+            ct::Vector u0(self.solver().nu());
+            ct::GNMS::Result res;
+            {
+              nb::gil_scoped_release release;
+              res = self.Step(t_now, x_now, u0);
+            }
+            return std::make_pair(u0, res);
+          },
+          "t_now"_a, "x_now"_a)
+      .def(
+          "prepare",
+          [](ct::GnmsMPC& self, double t_now) {
+            ct::GNMS::Result res;
+            {
+              nb::gil_scoped_release release;
+              res = self.Prepare(t_now);
+            }
+            return res;
+          },
+          "t_now"_a)
+      .def(
+          "feedback",
+          [](const ct::GnmsMPC& self, const ct::Vector& x_now) {
+            ct::Vector u0(self.solver().nu());
+            self.Feedback(x_now, u0);
+            return u0;
+          },
+          "x_now"_a)
+      .def_prop_ro("solver", nb::overload_cast<>(&ct::GnmsMPC::solver),
+                   nb::rv_policy::reference_internal)
+      .def_prop_ro("policy", &ct::GnmsMPC::policy,
                    nb::rv_policy::reference_internal);
 
   nb::class_<ct::ExtendedKalmanFilter>(

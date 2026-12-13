@@ -590,5 +590,70 @@ TEST(RealtimeNoMallocTest, Phase3GnmsAndConstrainedIlqrZeroMalloc) {
   }
 }
 
+TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -9.81 * std::sin(x(0)) + u(0);
+                    });
+  const double dt = 0.04;
+  DiscreteDynamics pend = rk4.AsDiscreteDynamics(dt, 1);
+
+  Matrix Q = Matrix::Identity(2, 2) * 8.0;
+  Matrix R = Matrix::Identity(1, 1) * 0.1;
+  Matrix Qf = Matrix::Identity(2, 2) * 16.0;
+  CostModel cost = CostModel::Composite(2, 1);
+  cost.AddStageTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1),
+                                        Matrix(), Qf));
+  cost.AddTerminalTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2),
+                                           Vector::Zero(1), Matrix(), Qf));
+  Vector u_lb(1), u_ub(1);
+  u_lb << -8.0;
+  u_ub << 8.0;
+  cost.AddStageTerm(CostTerm::ControlBarrier(u_lb, u_ub, 4.0, 0.5, 0.2));
+
+  // 1) GNMS with Funnel + SOC + Riccati RHS reuse
+  GNMS::Options g_opts = GNMS::Options::Mpc();
+  g_opts.qp_backend = LQOCSolver::Backend::kRiccati;
+  GNMS gnms(pend, cost, 15, dt, g_opts);
+
+  // 2) GnmsMPC (Mpc & MpcRti Prepare/Feedback) with trust box & HPIPM
+  GNMS::Options m_opts = GnmsMPC::DefaultOptions();
+  m_opts.dx_trust_radius = 0.5;
+  m_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+  GnmsMPC mpc_ms(pend, cost, 15, dt, m_opts);
+  mpc_ms.solver().SetInputBounds(u_lb, u_ub);
+
+  GNMS::Options rti_opts = GnmsMPC::DefaultRtiOptions();
+  rti_opts.dx_trust_radius = 0.5;
+  rti_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+  GnmsMPC mpc_rti(pend, cost, 15, dt, rti_opts);
+  mpc_rti.solver().SetInputBounds(u_lb, u_ub);
+
+  Vector x0(2);
+  x0 << 0.6, -0.1;
+  Vector u0(1);
+  StateFeedbackPolicy pol(2, 1, 15);
+
+  // Warm up workspaces before entering allocation guard.
+  (void)gnms.Solve(x0, pol, 0.0);
+  (void)mpc_ms.Step(0.0, x0, u0);
+  (void)mpc_rti.Prepare(0.0);
+  mpc_rti.Feedback(x0, u0);
+
+  {
+    RealtimeNoMallocGuard guard;
+    const auto r1 = gnms.Solve(x0, pol, 0.0);
+    const auto r2 = mpc_ms.Step(dt, x0, u0);
+    const auto r3 = mpc_rti.Prepare(dt);
+    mpc_rti.Feedback(x0, u0);
+    EXPECT_TRUE(r1.converged);
+    EXPECT_GE(r2.iterations, 0);
+    EXPECT_GE(r3.iterations, 0);
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+}
+
 }  // namespace
 }  // namespace ct

@@ -89,6 +89,7 @@ class CostTerm {
     kMixed = 4,
     kLinear = 5,
     kCustom = 6,
+    kControlBarrier = 7,
   };
 
   using TimeRefFn =
@@ -130,6 +131,14 @@ class CostTerm {
                                              double weight = 1.0,
                                              double margin = 0.05,
                                              double softness = 0.02);
+
+  /// C^infty smooth softplus-squared control barrier near [lb + margin, ub -
+  /// margin]. Non-finite entries in lb/ub indicate unbounded components.
+  [[nodiscard]] static CostTerm ControlBarrier(const ConstVectorRef& lb,
+                                               const ConstVectorRef& ub,
+                                               double weight = 1.0,
+                                               double margin = 0.05,
+                                               double softness = 0.02);
 
   /// Pure bilinear state-control cross term (u - u_ref)^T M_xu (x - x_ref).
   [[nodiscard]] static CostTerm Mixed(const ConstMatrixRef& M_xu,

@@ -1199,5 +1199,162 @@ TEST(Phase3OptimalControlTest, GnmsOneIterLinearDefectsAndMultithreaded) {
   EXPECT_LE(r4.final_defect_l1, 1e-8);
 }
 
+TEST(Phase4OptimalControlTest, ControlBarrierAnalyticAndRiccatiReuse) {
+  Vector lb(2), ub(2);
+  lb << -5.0, -3.0;
+  ub << 4.0, 6.0;
+  CostTerm cb = CostTerm::ControlBarrier(lb, ub, 8.0, 0.5, 0.1);
+  EXPECT_EQ(cb.nx(), 0);
+  EXPECT_EQ(cb.nu(), 2);
+
+  Vector x = Vector::Zero(3);
+  Vector u(2);
+  u << 3.8, -2.7;
+  Matrix Q(3, 3), R(2, 2), P(2, 3), Qf(3, 3);
+  Vector q(3), r(2), qf(3);
+  cb.QuadraticizeStage(0.0, x, u, Q, R, P, q, r);
+  EXPECT_DOUBLE_EQ(cb.EvaluateTerminal(0.0, x), 0.0);
+  cb.QuadraticizeTerminal(0.0, x, Qf, qf);
+  EXPECT_DOUBLE_EQ(Qf.norm(), 0.0);
+
+  const double eps = 1e-6;
+  const double c0 = cb.EvaluateStage(0.0, x, u);
+  for (int i = 0; i < 2; ++i) {
+    Vector up = u, um = u;
+    up(i) += eps;
+    um(i) -= eps;
+    const double cp = cb.EvaluateStage(0.0, x, up);
+    const double cm = cb.EvaluateStage(0.0, x, um);
+    EXPECT_NEAR(r(i), (cp - cm) / (2.0 * eps), 1e-6);
+    const double eps2 = 1e-4;
+    Vector up2 = u, um2 = u;
+    up2(i) += eps2;
+    um2(i) -= eps2;
+    const double cp2 = cb.EvaluateStage(0.0, x, up2);
+    const double cm2 = cb.EvaluateStage(0.0, x, um2);
+    EXPECT_NEAR(R(i, i), (cp2 - 2.0 * c0 + cm2) / (eps2 * eps2), 1e-5);
+  }
+
+  // Verify SolveWithFixedFactorization matches fresh SolveRiccati after RHS
+  // update.
+  const int nx = 3, nu = 2, N = 8;
+  LQOCProblem prob;
+  prob.Resize(nx, nu, N);
+  for (int k = 0; k < N; ++k) {
+    prob.A[k] = Matrix::Identity(nx, nx) + 0.05 * Matrix::Ones(nx, nx);
+    prob.B[k] = Matrix::Ones(nx, nu) * 0.2;
+    prob.B[k](0, 1) = -0.1;
+    prob.b[k] = Vector::LinSpaced(nx, -0.2, 0.3);
+    prob.Q[k] = Matrix::Identity(nx, nx) * 4.0;
+    prob.R[k] = Matrix::Identity(nu, nu) * 0.5;
+    prob.P[k].setZero();
+    prob.q[k] = Vector::LinSpaced(nx, 0.1, -0.2);
+    prob.r[k] = Vector::LinSpaced(nu, -0.05, 0.15);
+  }
+  prob.Q[N] = Matrix::Identity(nx, nx) * 6.0;
+  prob.q[N] = Vector::LinSpaced(nx, -0.3, 0.2);
+
+  LQOCSolver::Options lq_opts;
+  lq_opts.backend = LQOCSolver::Backend::kRiccati;
+  LQOCSolver reuse_solver, ref_solver;
+  reuse_solver.SetOptions(lq_opts);
+  ref_solver.SetOptions(lq_opts);
+  LQOCProblem::Solution sol_init, sol_reuse, sol_ref;
+  ASSERT_TRUE(reuse_solver.Solve(prob, sol_init));
+
+  // Modify only RHS terms (b, q, r) as done during SOC.
+  for (int k = 0; k < N; ++k) {
+    prob.b[k] *= -1.4;
+    prob.b[k](0) += 0.25;
+    prob.q[k](1) -= 0.7;
+    prob.r[k](0) += 0.3;
+  }
+  prob.q[N](2) += 0.4;
+  ASSERT_TRUE(reuse_solver.SolveWithFixedFactorization(prob, sol_reuse));
+  ASSERT_TRUE(ref_solver.Solve(prob, sol_ref));
+  EXPECT_NEAR(sol_reuse.cost, sol_ref.cost, 1e-11);
+  for (int k = 0; k < N; ++k) {
+    EXPECT_LT((sol_reuse.dx[k] - sol_ref.dx[k]).norm(), 1e-11);
+    EXPECT_LT((sol_reuse.du[k] - sol_ref.du[k]).norm(), 1e-11);
+    EXPECT_LT((sol_reuse.lam[k] - sol_ref.lam[k]).norm(), 1e-11);
+  }
+  EXPECT_LT((sol_reuse.dx[N] - sol_ref.dx[N]).norm(), 1e-11);
+}
+
+TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -9.81 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+                    });
+  const double dt = 0.04;
+  DiscreteDynamics pend = rk4.AsDiscreteDynamics(dt, 2);
+
+  Matrix Q = Matrix::Identity(2, 2);
+  Q(0, 0) = 15.0;
+  Q(1, 1) = 1.5;
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  Matrix Qf = Matrix::Identity(2, 2) * 30.0;
+  CostModel cost = CostModel::Composite(2, 1);
+  cost.AddStageTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1),
+                                        Matrix(), Qf));
+  cost.AddTerminalTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2),
+                                           Vector::Zero(1), Matrix(), Qf));
+  // Soft torque penalty + hard input bounds.
+  Vector u_soft_lb(1), u_soft_ub(1);
+  u_soft_lb << -7.0;
+  u_soft_ub << 7.0;
+  cost.AddStageTerm(
+      CostTerm::ControlBarrier(u_soft_lb, u_soft_ub, 5.0, 0.5, 0.25));
+
+  // Offline Funnel + SOC + primal trust box solve from large initial defect.
+  GNMS::Options off_opts = GNMS::Options::Offline();
+  off_opts.dx_trust_radius = 0.8;
+  off_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+  GNMS gnms(pend, cost, 30, dt, off_opts);
+  Vector u_lb(1), u_ub(1);
+  u_lb << -12.0;
+  u_ub << 12.0;
+  gnms.SetInputBounds(u_lb, u_ub);
+  std::vector<Vector> x_bad(31, (Vector(2) << -0.5, 0.5).finished());
+  std::vector<Vector> u_bad(30, Vector::Zero(1));
+  gnms.SetInitialGuess(x_bad, u_bad);
+
+  Vector x0(2);
+  x0 << 1.1, 0.0;
+  StateFeedbackPolicy pol(2, 1, 30);
+  const auto res = gnms.Solve(x0, pol);
+  EXPECT_TRUE(res.converged);
+  EXPECT_LE(res.final_defect_l1, 1e-6);
+
+  // GnmsMPC bounded multi-step mode + GnmsMPC RTI Prepare/Feedback mode.
+  for (bool use_rti : {false, true}) {
+    GNMS::Options m_opts =
+        use_rti ? GnmsMPC::DefaultRtiOptions() : GnmsMPC::DefaultOptions();
+    m_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+    GnmsMPC mpc(pend, cost, 25, dt, m_opts);
+    mpc.solver().SetInputBounds(u_lb, u_ub);
+
+    Vector x = x0;
+    Vector u(1);
+    for (int step = 0; step < 65; ++step) {
+      const double t_now = static_cast<double>(step) * dt;
+      if (use_rti) {
+        (void)mpc.Prepare(t_now);
+        mpc.Feedback(x, u);
+      } else {
+        (void)mpc.Step(t_now, x, u);
+      }
+      EXPECT_GE(u(0), u_lb(0) - 1e-8);
+      EXPECT_LE(u(0), u_ub(0) + 1e-8);
+      Vector x_next(2);
+      pend.Evaluate(t_now, x, u, x_next);
+      x = x_next;
+    }
+    EXPECT_LT(x.norm(), 0.08);
+  }
+}
+
 }  // namespace
 }  // namespace ct

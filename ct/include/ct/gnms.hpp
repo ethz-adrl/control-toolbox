@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+#include <limits>
 #include <vector>
 
 #include "ct/constraints.hpp"
@@ -18,14 +20,27 @@ namespace ct {
 /// Zero runtime heap allocations in Solve() when options().num_threads == 1.
 class GNMS {
  public:
+  enum class GlobalizationMode : std::uint8_t {
+    kFunnel = 0,
+    kL1Merit = 1,
+    kNone = 2,
+  };
+
   struct Options {
     int max_iterations = 50;
     double cost_tolerance = 1e-6;
     double step_tolerance = 1e-6;
     double defect_tolerance = 1e-6;
     double constraint_tolerance = 1e-4;
+    GlobalizationMode globalization = GlobalizationMode::kFunnel;
     double line_search_min_alpha = 1e-4;
     double line_search_decay = 0.5;
+    int line_search_max_evals = 12;
+    int max_soc_steps = 1;
+    double armijo_eta = 1e-4;
+    double funnel_theta_max_init = 0.0;
+    double funnel_decay = 0.5;
+    double dx_trust_radius = std::numeric_limits<double>::infinity();
     double lm_init = 1e-6;
     double lm_factor = 10.0;
     double lm_max = 1e6;
@@ -38,6 +53,35 @@ class GNMS {
     LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
     int hpipm_max_iter = 50;
     double hpipm_tol = 1e-8;
+
+    [[nodiscard]] static Options Offline() {
+      Options o;
+      o.max_iterations = 80;
+      o.globalization = GlobalizationMode::kFunnel;
+      o.max_soc_steps = 1;
+      o.line_search_max_evals = 12;
+      return o;
+    }
+
+    [[nodiscard]] static Options Mpc() {
+      Options o;
+      o.max_iterations = 5;
+      o.globalization = GlobalizationMode::kFunnel;
+      o.max_soc_steps = 1;
+      o.line_search_max_evals = 4;
+      o.num_threads = 1;
+      return o;
+    }
+
+    [[nodiscard]] static Options MpcRti() {
+      Options o;
+      o.max_iterations = 1;
+      o.globalization = GlobalizationMode::kNone;
+      o.max_soc_steps = 0;
+      o.line_search_max_evals = 1;
+      o.num_threads = 1;
+      return o;
+    }
   };
 
   struct Result {
@@ -103,6 +147,9 @@ class GNMS {
   [[nodiscard]] const std::vector<Matrix>& feedback_gains() const {
     return lq_sol_.L;
   }
+  [[nodiscard]] bool has_u_bounds() const { return has_u_bounds_; }
+  [[nodiscard]] const Vector& u_lb() const { return u_lb_; }
+  [[nodiscard]] const Vector& u_ub() const { return u_ub_; }
 
  private:
   void AllocateWorkspace();
@@ -114,6 +161,10 @@ class GNMS {
   void BuildLinearizedProblem(double t0, bool add_al, double al_rho);
   [[nodiscard]] double ComputeStateBoundViolation(
       const std::vector<Vector>& x_traj) const;
+  [[nodiscard]] double ComputeDirectionalObjectiveDerivative(
+      const LQOCProblem::Solution& sol) const;
+  void BuildCandidate(const ConstVectorRef& x0, double alpha,
+                      const LQOCProblem::Solution& sol);
   void ClampInput(VectorRef u) const;
 
   DiscreteDynamics dynamics_;
@@ -126,7 +177,11 @@ class GNMS {
 
   LQOCProblem lq_prob_;
   LQOCProblem::Solution lq_sol_;
+  LQOCProblem::Solution lq_sol_soc_;
   LQOCSolver lq_solver_;
+  std::vector<Vector> b_soc_saved_;
+  std::vector<Vector> d_lb_soc_saved_;
+  std::vector<Vector> d_ub_soc_saved_;
 
   std::vector<Vector> x_nom_;
   std::vector<Vector> u_nom_;

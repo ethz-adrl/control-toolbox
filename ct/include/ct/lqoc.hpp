@@ -103,10 +103,19 @@ class LQOCSolver {
 
   bool Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol);
 
+  /// Re-solves with modified linear RHS terms (b, q, r) while reusing the most
+  /// recent Riccati factorization when unconstrained (O(N (nx^2 + nu^2))).
+  bool SolveWithFixedFactorization(const LQOCProblem& problem,
+                                   LQOCProblem::Solution& sol);
+
   [[nodiscard]] static bool HasHpipmSupport();
 
  private:
+  Backend PrepareSolve(const LQOCProblem& problem, LQOCProblem::Solution& sol);
   bool SolveRiccati(const LQOCProblem& problem, LQOCProblem::Solution& sol);
+  bool SolveRiccatiRHS(const LQOCProblem& problem, LQOCProblem::Solution& sol);
+  void RunRiccatiForwardPass(const LQOCProblem& problem,
+                             LQOCProblem::Solution& sol);
   bool SolveHpipm(const LQOCProblem& problem, LQOCProblem::Solution& sol);
   void EnsureRiccatiSize(int nx, int nu, int horizon);
 
@@ -116,8 +125,16 @@ class LQOCSolver {
   int horizon_ = 0;
 
   // Pre-allocated Riccati backward/forward scratch buffers.
+  bool has_riccati_factor_ = false;
+  int factor_nx_ = 0;
+  int factor_nu_ = 0;
+  int factor_horizon_ = 0;
+  double factor_reg_ = 0.0;
   std::vector<Matrix> S_;
   std::vector<Vector> sv_;
+  std::vector<Matrix> G_k_;
+  std::vector<Matrix> L_k_;
+  std::vector<Eigen::LLT<Matrix>> h_llt_k_;
   Matrix G_;
   Vector gv_;
   Matrix H_;

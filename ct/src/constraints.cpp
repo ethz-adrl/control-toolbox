@@ -354,6 +354,63 @@ void ConstraintSet::PopulateLQOCProblem(double t0, double dt,
   }
 }
 
+void ConstraintSet::ApplySocBoundOffset(double t0, double dt,
+                                        const std::vector<Vector>& x_try,
+                                        const std::vector<Vector>& u_try,
+                                        const LQOCProblem::Solution& sol,
+                                        LQOCProblem& prob) const {
+  if (!prob.has_general_constraints || max_ng() <= 0) {
+    return;
+  }
+  for (int k = 0; k < horizon_; ++k) {
+    const double t_k = t0 + static_cast<double>(k) * dt;
+    const auto idx = static_cast<std::size_t>(k);
+    int row = 0;
+    for (const auto& e : path_entries_) {
+      EvalPathEntry(e, t_k, x_try[idx], u_try[idx]);
+      for (int i = 0; i < e.ng; ++i) {
+        if (!std::isfinite(e.g(i))) {
+          continue;
+        }
+        const double lin = prob.C[idx].row(row + i).dot(sol.dx[idx]) +
+                           prob.D[idx].row(row + i).dot(sol.du[idx]);
+        if (std::isfinite(e.lb(i)) &&
+            prob.d_lb[idx](row + i) > -0.5 * kHpipmFreeBound) {
+          prob.d_lb[idx](row + i) = e.lb(i) - e.g(i) + lin;
+        }
+        if (std::isfinite(e.ub(i)) &&
+            prob.d_ub[idx](row + i) < 0.5 * kHpipmFreeBound) {
+          prob.d_ub[idx](row + i) = e.ub(i) - e.g(i) + lin;
+        }
+      }
+      row += e.ng;
+    }
+  }
+  if (!term_entries_.empty()) {
+    const auto term_idx = static_cast<std::size_t>(horizon_);
+    const double t_N = t0 + static_cast<double>(horizon_) * dt;
+    int row = 0;
+    for (const auto& e : term_entries_) {
+      EvalTermEntry(e, t_N, x_try[term_idx]);
+      for (int i = 0; i < e.ng; ++i) {
+        if (!std::isfinite(e.g(i))) {
+          continue;
+        }
+        const double lin = prob.C[term_idx].row(row + i).dot(sol.dx[term_idx]);
+        if (std::isfinite(e.lb(i)) &&
+            prob.d_lb[term_idx](row + i) > -0.5 * kHpipmFreeBound) {
+          prob.d_lb[term_idx](row + i) = e.lb(i) - e.g(i) + lin;
+        }
+        if (std::isfinite(e.ub(i)) &&
+            prob.d_ub[term_idx](row + i) < 0.5 * kHpipmFreeBound) {
+          prob.d_ub[term_idx](row + i) = e.ub(i) - e.g(i) + lin;
+        }
+      }
+      row += e.ng;
+    }
+  }
+}
+
 double ConstraintSet::EvaluateAugmentedLagrangian(
     double t0, double dt, double rho, const std::vector<Vector>& x_traj,
     const std::vector<Vector>& u_traj) const {

@@ -38,7 +38,10 @@ void GNMS::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
 void GNMS::SetOptions(const Options& opts) {
   if (opts.max_iterations <= 0 || opts.line_search_min_alpha <= 0.0 ||
       opts.line_search_decay <= 0.0 || opts.line_search_decay >= 1.0 ||
-      opts.num_threads <= 0) {
+      opts.line_search_max_evals <= 0 || opts.max_soc_steps < 0 ||
+      opts.armijo_eta < 0.0 || opts.armijo_eta >= 1.0 ||
+      opts.funnel_decay < 0.0 || opts.funnel_decay >= 1.0 ||
+      opts.dx_trust_radius <= 0.0 || opts.num_threads <= 0) {
     throw std::invalid_argument("Invalid GNMS solver options");
   }
   const bool threads_changed = (opts.num_threads != opts_.num_threads);
@@ -66,7 +69,13 @@ void GNMS::AllocateWorkspace() {
   const int max_ng = constraints_.max_ng();
   lq_prob_.Resize(nx_, nu_, horizon_, max_ng);
   lq_sol_.Resize(nx_, nu_, horizon_);
+  lq_sol_soc_.Resize(nx_, nu_, horizon_);
   lq_solver_.Resize(nx_, nu_, horizon_, max_ng);
+  b_soc_saved_.assign(static_cast<std::size_t>(horizon_), Vector::Zero(nx_));
+  d_lb_soc_saved_.assign(static_cast<std::size_t>(horizon_) + 1,
+                         Vector::Zero(max_ng));
+  d_ub_soc_saved_.assign(static_cast<std::size_t>(horizon_) + 1,
+                         Vector::Zero(max_ng));
 
   LQOCSolver::Options lq_opts;
   lq_opts.backend = opts_.qp_backend;
@@ -320,9 +329,43 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
 }
 
 void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
+  const bool use_trust_x = std::isfinite(opts_.dx_trust_radius);
+  double max_def_k = 0.0;
+  for (int k = 0; k < horizon_; ++k) {
+    max_def_k += defects_[static_cast<std::size_t>(k)].lpNorm<1>();
+  }
+  const double trust_r = opts_.dx_trust_radius + 2.0 * max_def_k;
   lq_prob_.has_u_bounds = has_u_bounds_;
-  lq_prob_.has_x_bounds = has_x_bounds_;
+  lq_prob_.has_x_bounds = has_x_bounds_ || use_trust_x;
   lq_prob_.has_general_constraints = false;
+
+  auto fill_dx_bounds = [&](int k) {
+    const auto idx = static_cast<std::size_t>(k);
+    if (!use_trust_x) {
+      lq_prob_.dx_lb[idx].noalias() = x_lb_ - x_nom_[idx];
+      lq_prob_.dx_ub[idx].noalias() = x_ub_ - x_nom_[idx];
+      return;
+    }
+    if (!has_x_bounds_) {
+      lq_prob_.dx_lb[idx].setConstant(-trust_r);
+      lq_prob_.dx_ub[idx].setConstant(trust_r);
+      return;
+    }
+    for (int i = 0; i < nx_; ++i) {
+      const double lo = x_lb_(i) - x_nom_[idx](i);
+      const double hi = x_ub_(i) - x_nom_[idx](i);
+      if (lo > trust_r) {
+        lq_prob_.dx_lb[idx](i) = 0.0;
+        lq_prob_.dx_ub[idx](i) = trust_r;
+      } else if (hi < -trust_r) {
+        lq_prob_.dx_lb[idx](i) = -trust_r;
+        lq_prob_.dx_ub[idx](i) = 0.0;
+      } else {
+        lq_prob_.dx_lb[idx](i) = std::max(lo, -trust_r);
+        lq_prob_.dx_ub[idx](i) = std::min(hi, trust_r);
+      }
+    }
+  };
 
   const int n_threads = (opts_.num_threads > 1 && horizon_ >= 4)
                             ? std::min(opts_.num_threads, horizon_)
@@ -347,9 +390,8 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
         lq_prob_.du_lb[idx].noalias() = u_lb_ - u_nom_[idx];
         lq_prob_.du_ub[idx].noalias() = u_ub_ - u_nom_[idx];
       }
-      if (has_x_bounds_ && k > 0) {
-        lq_prob_.dx_lb[idx].noalias() = x_lb_ - x_nom_[idx];
-        lq_prob_.dx_ub[idx].noalias() = x_ub_ - x_nom_[idx];
+      if (lq_prob_.has_x_bounds && k > 0) {
+        fill_dx_bounds(k);
       }
     }
   };
@@ -374,9 +416,8 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
   cost_.QuadraticizeTerminal(t_N, x_nom_[term_idx], lq_prob_.Q[term_idx],
                              lq_prob_.q[term_idx]);
-  if (has_x_bounds_) {
-    lq_prob_.dx_lb[term_idx].noalias() = x_lb_ - x_nom_[term_idx];
-    lq_prob_.dx_ub[term_idx].noalias() = x_ub_ - x_nom_[term_idx];
+  if (lq_prob_.has_x_bounds) {
+    fill_dx_bounds(horizon_);
   }
 
   if (add_al && !constraints_.empty()) {
@@ -390,6 +431,30 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
     constraints_.AddAugmentedLagrangianTerminalQuad(
         t_N, al_rho, x_nom_[term_idx], lq_prob_.Q[term_idx],
         lq_prob_.q[term_idx]);
+  }
+}
+
+double GNMS::ComputeDirectionalObjectiveDerivative(
+    const LQOCProblem::Solution& sol) const {
+  double df = 0.0;
+  for (int k = 0; k < horizon_; ++k) {
+    const auto idx = static_cast<std::size_t>(k);
+    df += lq_prob_.q[idx].dot(sol.dx[idx]);
+    df += lq_prob_.r[idx].dot(sol.du[idx]);
+  }
+  df += lq_prob_.q[static_cast<std::size_t>(horizon_)].dot(
+      sol.dx[static_cast<std::size_t>(horizon_)]);
+  return df;
+}
+
+void GNMS::BuildCandidate(const ConstVectorRef& x0, double alpha,
+                          const LQOCProblem::Solution& sol) {
+  x_try_[0] = x0;
+  for (int k = 0; k < horizon_; ++k) {
+    const auto idx = static_cast<std::size_t>(k);
+    x_try_[idx + 1].noalias() = x_nom_[idx + 1] + alpha * sol.dx[idx + 1];
+    u_try_[idx].noalias() = u_nom_[idx] + alpha * sol.du[idx];
+    ClampInput(u_try_[idx]);
   }
 }
 
@@ -445,6 +510,7 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   const double lm_floor = std::max(opts_.lm_init, 1e-6);
   double merit_rho = opts_.merit_penalty_init;
   double al_rho = opts_.al_rho_init;
+  double funnel_theta_max = -1.0;
   int total_iters = 0;
 
   for (int outer = 0; outer < outer_iters; ++outer) {
@@ -467,6 +533,29 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           break;
         }
         lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
+      }
+      if (!lq_ok && std::isfinite(opts_.dx_trust_radius) &&
+          lq_prob_.has_x_bounds) {
+        lq_prob_.has_x_bounds = has_x_bounds_;
+        if (has_x_bounds_) {
+          for (int k = 1; k <= horizon_; ++k) {
+            const auto idx = static_cast<std::size_t>(k);
+            lq_prob_.dx_lb[idx].noalias() = x_lb_ - x_nom_[idx];
+            lq_prob_.dx_ub[idx].noalias() = x_ub_ - x_nom_[idx];
+          }
+        }
+        lm_reg = 0.0;
+        while (lm_reg <= opts_.lm_max) {
+          auto lq_opts = lq_solver_.options();
+          lq_opts.regularization = lm_reg;
+          lq_solver_.SetOptions(lq_opts);
+          if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
+            lq_ok = true;
+            have_valid_qp = true;
+            break;
+          }
+          lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
+        }
       }
       if (!lq_ok && has_nl && !force_al_step) {
         force_al_step = true;
@@ -508,16 +597,88 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         break;
       }
 
-      merit_rho = std::max(merit_rho, 1.5 * max_lam + 1.0);
-      constexpr double kStatePenalty = 1e4;
       const double al_nom = force_al_step
                                 ? constraints_.EvaluateAugmentedLagrangian(
                                       t0, dt_, al_rho, x_nom_, u_nom_)
                                 : 0.0;
+      const double f_nom = cost_nom + al_nom;
+      const double theta_nom =
+          def_nom + viol_box + (force_al_step ? 0.0 : viol_nl);
+      const double theta_tol = std::max(1e-7, opts_.defect_tolerance);
+      const double df_dir = ComputeDirectionalObjectiveDerivative(lq_sol_);
+      if (funnel_theta_max < 0.0) {
+        funnel_theta_max = (opts_.funnel_theta_max_init > 0.0)
+                               ? opts_.funnel_theta_max_init
+                               : std::max(1.0, 2.0 * theta_nom);
+      }
+
+      merit_rho = std::max(merit_rho, 1.5 * max_lam + 1.0);
+      constexpr double kStatePenalty = 1e4;
       const double merit_nom =
           cost_nom + merit_rho * def_nom +
           (force_al_step ? (al_nom + kStatePenalty * viol_box)
                          : (kStatePenalty * (viol_box + viol_nl)));
+
+      auto accept_candidate = [&](double cost_try, double def_try,
+                                  double vb_try, double vnl_try, double al_try,
+                                  double alpha_val) -> bool {
+        if (opts_.globalization == GlobalizationMode::kNone) {
+          return true;
+        }
+        if (opts_.globalization == GlobalizationMode::kL1Merit) {
+          const double merit_try =
+              cost_try + merit_rho * def_try +
+              (force_al_step ? (al_try + kStatePenalty * vb_try)
+                             : (kStatePenalty * (vb_try + vnl_try)));
+          return merit_try < merit_nom;
+        }
+        // kFunnel: Fletcher-Leyffer / Funnel acceptance without penalty weight.
+        const double f_try = cost_try + al_try;
+        const double theta_try =
+            def_try + vb_try + (force_al_step ? 0.0 : vnl_try);
+        if (theta_try > funnel_theta_max) {
+          return false;
+        }
+        auto contract_funnel = [&](double th_try) {
+          const double next_u = opts_.funnel_decay * theta_nom +
+                                (1.0 - opts_.funnel_decay) * th_try;
+          funnel_theta_max =
+              std::max(theta_tol, std::min(funnel_theta_max, next_u));
+        };
+        // Strict Pareto improvement inside funnel.
+        if (f_try <= f_nom + 1e-12 && theta_try <= theta_nom + 1e-12 &&
+            (f_try < f_nom - 1e-12 || theta_try < theta_nom - 1e-12)) {
+          if (theta_try < 0.98 * theta_nom && theta_nom > theta_tol) {
+            contract_funnel(theta_try);
+          }
+          return true;
+        }
+        // Switching condition + Armijo objective decrease (f-type step).
+        const double theta_switch = std::max(1e-5, 0.25 * theta_tol);
+        const bool switch_ok =
+            (theta_nom <= theta_switch) ||
+            (df_dir < 0.0 &&
+             (-alpha_val * df_dir) >= 0.05 * theta_nom * theta_nom);
+        if (switch_ok) {
+          const bool armijo_ok =
+              (df_dir < 0.0)
+                  ? (f_try <= f_nom + opts_.armijo_eta * alpha_val * df_dir)
+                  : (theta_nom <= theta_tol && f_try < f_nom);
+          if (armijo_ok) {
+            return true;
+          }
+        }
+        // Infeasibility reduction (theta-type step) shrinks the funnel
+        // envelope.
+        if (theta_nom > 1e-12 &&
+            theta_try <= (1.0 - 1e-4 * alpha_val) * theta_nom) {
+          if (theta_nom > theta_tol) {
+            contract_funnel(theta_try);
+          }
+          return true;
+        }
+        return false;
+      };
 
       bool accepted = false;
       double alpha = 1.0;
@@ -526,15 +687,10 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       double best_vb = viol_box;
       double best_vnl = viol_nl;
 
-      while (alpha >= opts_.line_search_min_alpha) {
-        x_try_[0] = x0;
-        for (int k = 0; k < horizon_; ++k) {
-          const auto idx = static_cast<std::size_t>(k);
-          x_try_[idx + 1].noalias() =
-              x_nom_[idx + 1] + alpha * lq_sol_.dx[idx + 1];
-          u_try_[idx].noalias() = u_nom_[idx] + alpha * lq_sol_.du[idx];
-          ClampInput(u_try_[idx]);
-        }
+      for (int ls_eval = 0; ls_eval < opts_.line_search_max_evals &&
+                            alpha >= opts_.line_search_min_alpha;
+           ++ls_eval) {
+        BuildCandidate(x0, alpha, lq_sol_);
 
         double cost_try = 0.0;
         double def_try = 0.0;
@@ -550,17 +706,83 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                 force_al_step ? constraints_.EvaluateAugmentedLagrangian(
                                     t0, dt_, al_rho, x_try_, u_try_)
                               : 0.0;
-            const double merit_try =
-                cost_try + merit_rho * def_try +
-                (force_al_step ? (al_try + kStatePenalty * vb_try)
-                               : (kStatePenalty * (vb_try + vnl_try)));
-            if (merit_try < merit_nom) {
+            if (accept_candidate(cost_try, def_try, vb_try, vnl_try, al_try,
+                                 alpha)) {
               accepted = true;
               best_cost = cost_try;
               best_def = def_try;
               best_vb = vb_try;
               best_vnl = vnl_try;
               break;
+            }
+
+            // One-step Second-Order Correction (SOC) when full step fails due
+            // to manifold curvature (Maratos effect) without cost blow-up.
+            const double f_try = cost_try + al_try;
+            const double theta_try =
+                def_try + vb_try + (force_al_step ? 0.0 : vnl_try);
+            if (ls_eval == 0 && opts_.max_soc_steps > 0 &&
+                opts_.globalization != GlobalizationMode::kNone &&
+                theta_try > theta_nom &&
+                f_try <= f_nom + 0.2 * std::max(1.0, std::abs(f_nom))) {
+              for (int k = 0; k < horizon_; ++k) {
+                const auto idx = static_cast<std::size_t>(k);
+                b_soc_saved_[idx] = lq_prob_.b[idx];
+                lq_prob_.b[idx].noalias() = defects_[idx] + defects_try_[idx];
+              }
+              const bool soc_nl = lq_prob_.has_general_constraints;
+              if (soc_nl) {
+                for (int k = 0; k <= horizon_; ++k) {
+                  const auto idx = static_cast<std::size_t>(k);
+                  d_lb_soc_saved_[idx] = lq_prob_.d_lb[idx];
+                  d_ub_soc_saved_[idx] = lq_prob_.d_ub[idx];
+                }
+                constraints_.ApplySocBoundOffset(t0, dt_, x_try_, u_try_,
+                                                 lq_sol_, lq_prob_);
+              }
+              const bool soc_ok =
+                  lq_solver_.SolveWithFixedFactorization(lq_prob_, lq_sol_soc_);
+              for (int k = 0; k < horizon_; ++k) {
+                const auto idx = static_cast<std::size_t>(k);
+                lq_prob_.b[idx] = b_soc_saved_[idx];
+              }
+              if (soc_nl) {
+                for (int k = 0; k <= horizon_; ++k) {
+                  const auto idx = static_cast<std::size_t>(k);
+                  lq_prob_.d_lb[idx] = d_lb_soc_saved_[idx];
+                  lq_prob_.d_ub[idx] = d_ub_soc_saved_[idx];
+                }
+              }
+              if (soc_ok) {
+                BuildCandidate(x0, 1.0, lq_sol_soc_);
+                double soc_cost = 0.0;
+                double soc_def = 0.0;
+                EvaluateTrajectories(t0, x_try_, u_try_, x_shoot_try_,
+                                     defects_try_, &soc_cost, &soc_def);
+                if (std::isfinite(soc_cost) && std::isfinite(soc_def)) {
+                  const double soc_vb = ComputeStateBoundViolation(x_try_);
+                  const double soc_vnl = has_nl ? constraints_.ComputeViolation(
+                                                      t0, dt_, x_try_, u_try_)
+                                                : 0.0;
+                  if (std::isfinite(soc_vnl)) {
+                    const double soc_al =
+                        force_al_step
+                            ? constraints_.EvaluateAugmentedLagrangian(
+                                  t0, dt_, al_rho, x_try_, u_try_)
+                            : 0.0;
+                    if (accept_candidate(soc_cost, soc_def, soc_vb, soc_vnl,
+                                         soc_al, 1.0)) {
+                      lq_sol_.L.swap(lq_sol_soc_.L);
+                      accepted = true;
+                      best_cost = soc_cost;
+                      best_def = soc_def;
+                      best_vb = soc_vb;
+                      best_vnl = soc_vnl;
+                      break;
+                    }
+                  }
+                }
+              }
             }
           }
         }
