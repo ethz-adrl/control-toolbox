@@ -35,7 +35,13 @@ struct RealtimeNoMallocGuard {
 #endif
 
 #if !defined(CT_UNDER_ASAN)
-void* operator new(std::size_t size) {
+#if defined(__GNUC__) || defined(__clang__)
+#define CT_NOINLINE __attribute__((noinline))
+#else
+#define CT_NOINLINE
+#endif
+
+CT_NOINLINE void* operator new(std::size_t size) {
   if (g_forbid_cpp_alloc) {
     ++g_cpp_alloc_count;
   }
@@ -48,8 +54,10 @@ void* operator new(std::size_t size) {
 
 void* operator new[](std::size_t size) { return ::operator new(size); }
 
-void operator delete(void* ptr) noexcept { std::free(ptr); }
-void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
+CT_NOINLINE void operator delete(void* ptr) noexcept { std::free(ptr); }
+CT_NOINLINE void operator delete(void* ptr, std::size_t) noexcept {
+  std::free(ptr);
+}
 void operator delete[](void* ptr) noexcept { std::free(ptr); }
 void operator delete[](void* ptr, std::size_t) noexcept { std::free(ptr); }
 #endif
@@ -385,6 +393,53 @@ TEST(RealtimeNoMallocTest, CLibraryDynamicsZeroMalloc) {
   }
 }
 #endif
+
+TEST(RealtimeNoMallocTest, SemiImplicitAndImplicitIntegratorsZeroMalloc) {
+  auto ode = [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                VectorRef xd) {
+    xd(0) = x(1);
+    xd(1) = -50.0 * std::sin(x(0)) - 2.0 * x(1) + u(0);
+  };
+  auto jac = [](double, const ConstVectorRef& x, const ConstVectorRef&,
+                MatrixRef Ac, MatrixRef Bc) {
+    Ac(0, 0) = 0.0;
+    Ac(0, 1) = 1.0;
+    Ac(1, 0) = -50.0 * std::cos(x(0));
+    Ac(1, 1) = -2.0;
+    Bc(0, 0) = 0.0;
+    Bc(1, 0) = 1.0;
+  };
+
+  SemiImplicitEulerIntegrator sym_fast(1, 1, 1, ode, jac, true);
+  SemiImplicitEulerIntegrator sym_gen(1, 1, 1, ode, jac, false);
+  ImplicitEulerIntegrator imp_ana(2, 1, ode, jac);
+  ImplicitEulerIntegrator imp_fd(2, 1, ode);
+
+  DiscreteDynamics d_sym_fast = sym_fast.AsDiscreteDynamics(0.02, 2);
+  DiscreteDynamics d_sym_gen = sym_gen.AsDiscreteDynamics(0.02, 2);
+  DiscreteDynamics d_imp_ana = imp_ana.AsDiscreteDynamics(0.02, 2);
+  DiscreteDynamics d_imp_fd = imp_fd.AsDiscreteDynamics(0.02, 2);
+
+  Vector x(2), u(1), xn(2);
+  x << 0.4, -0.2;
+  u << 0.3;
+  Matrix A(2, 2), B(2, 1);
+
+  {
+    RealtimeNoMallocGuard guard;
+    for (int k = 0; k < 10; ++k) {
+      d_sym_fast.Evaluate(0.0, x, u, xn);
+      d_sym_fast.Linearize(0.0, x, u, A, B);
+      d_sym_gen.Evaluate(0.0, x, u, xn);
+      d_sym_gen.Linearize(0.0, x, u, A, B);
+      d_imp_ana.Evaluate(0.0, x, u, xn);
+      d_imp_ana.Linearize(0.0, x, u, A, B);
+      d_imp_fd.Evaluate(0.0, x, u, xn);
+      d_imp_fd.Linearize(0.0, x, u, A, B);
+    }
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+}
 
 }  // namespace
 }  // namespace ct

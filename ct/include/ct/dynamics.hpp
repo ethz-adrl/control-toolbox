@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 #include "ct/types.hpp"
 
@@ -66,6 +67,12 @@ class FiniteDiffLinearizer {
   void LinearizeWithNominal(const MapFn& fn, double t, const ConstVectorRef& x,
                             const ConstVectorRef& u, const ConstVectorRef& y0,
                             MatrixRef A, MatrixRef B) const;
+
+  /// Forward-difference state Jacobian A = df/dx (ny x nx) reusing nominal y0.
+  void LinearizeStateWithNominal(const MapFn& fn, double t,
+                                 const ConstVectorRef& x,
+                                 const ConstVectorRef& u,
+                                 const ConstVectorRef& y0, MatrixRef A) const;
 
  private:
   int nx_ = 0;
@@ -203,6 +210,166 @@ class RK4Integrator {
   mutable Matrix s4u_;
   mutable Matrix tmp_xx_;
   mutable Matrix tmp_xu_;
+};
+
+/// Semi-implicit (symplectic) Euler integrator for partitioned states
+/// x = [q; v] (nq positions followed by nv velocities, nx = nq + nv):
+///   v_{k+1} = v_k + h * f_v(t, q_k, v_k, u)
+///   q_{k+1} = q_k + h * f_q(t, q_k, v_{k+1}, u)
+/// Setting velocity_is_qdot = true skips the second evaluation when q_dot == v.
+/// Supports exact multi-substep variational sensitivities with zero malloc.
+class SemiImplicitEulerIntegrator {
+ public:
+  SemiImplicitEulerIntegrator() = default;
+  SemiImplicitEulerIntegrator(int nq, int nv, int nu, ContinuousOdeFn ode_fn,
+                              LinearizeFn jacobian_fn = nullptr,
+                              bool velocity_is_qdot = false);
+
+  [[nodiscard]] static SemiImplicitEulerIntegrator FromCLibrary(
+      int nq, int nv, int nu, const std::string& library_path,
+      const std::string& ode_symbol = "ct_ode",
+      const std::string& lin_symbol = "", bool velocity_is_qdot = false);
+
+  void Configure(int nq, int nv, int nu, ContinuousOdeFn ode_fn,
+                 LinearizeFn jacobian_fn = nullptr,
+                 bool velocity_is_qdot = false);
+
+  [[nodiscard]] int nq() const { return nq_; }
+  [[nodiscard]] int nv() const { return nv_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] bool velocity_is_qdot() const { return velocity_is_qdot_; }
+  [[nodiscard]] bool has_analytic_jacobian() const {
+    return static_cast<bool>(jacobian_fn_);
+  }
+
+  void Step(double t, double dt, const ConstVectorRef& x,
+            const ConstVectorRef& u, VectorRef x_next, int substeps = 1) const;
+
+  void LinearizeStep(double t, double dt, const ConstVectorRef& x,
+                     const ConstVectorRef& u, MatrixRef A, MatrixRef B,
+                     int substeps = 1) const;
+
+  [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(
+      double dt, int substeps = 1, double fd_eps = 1e-6,
+      FiniteDiffLinearizer::Scheme fd_scheme =
+          FiniteDiffLinearizer::Scheme::kForward) const;
+
+  [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(
+      double dt, int substeps, LinearizeFn continuous_jacobian_fn,
+      double fd_eps = 1e-6) const;
+
+ private:
+  int nq_ = 0;
+  int nv_ = 0;
+  int nx_ = 0;
+  int nu_ = 0;
+  bool velocity_is_qdot_ = false;
+  ContinuousOdeFn ode_fn_;
+  LinearizeFn jacobian_fn_;
+
+  mutable Vector k1_;
+  mutable Vector k2_;
+  mutable Vector x_cur_;
+  mutable Vector x_tmp_;
+
+  mutable Matrix ac1_;
+  mutable Matrix bc1_;
+  mutable Matrix ac2_;
+  mutable Matrix bc2_;
+  mutable Matrix phi_x_;
+  mutable Matrix phi_u_;
+  mutable Matrix svx_;
+  mutable Matrix svu_;
+  mutable Matrix sqx_;
+  mutable Matrix squ_;
+  mutable Matrix tmp_vx_;
+  mutable Matrix tmp_vu_;
+  mutable Matrix tmp_qx_;
+  mutable Matrix tmp_qu_;
+};
+
+/// Implicit Backward-Euler integrator solving
+///   x_{k+1} = x_k + h * f(t + h, x_{k+1}, u)
+/// via damped Newton iterations per substep, with exact Implicit Function
+/// Theorem (IFT) discrete sensitivities (A_d, B_d). Zero runtime malloc.
+class ImplicitEulerIntegrator {
+ public:
+  struct Options {
+    int max_newton_iters = 12;
+    double newton_tol = 1e-10;
+    bool use_line_search = true;
+    double fd_eps = 1e-6;
+  };
+
+  ImplicitEulerIntegrator() = default;
+  ImplicitEulerIntegrator(int nx, int nu, ContinuousOdeFn ode_fn,
+                          LinearizeFn jacobian_fn = nullptr);
+
+  [[nodiscard]] static ImplicitEulerIntegrator FromCLibrary(
+      int nx, int nu, const std::string& library_path,
+      const std::string& ode_symbol = "ct_ode",
+      const std::string& lin_symbol = "");
+
+  void Configure(int nx, int nu, ContinuousOdeFn ode_fn,
+                 LinearizeFn jacobian_fn = nullptr);
+
+  void SetOptions(const Options& opts);
+  [[nodiscard]] const Options& options() const { return opts_; }
+
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] bool has_analytic_jacobian() const {
+    return static_cast<bool>(jacobian_fn_);
+  }
+
+  void Step(double t, double dt, const ConstVectorRef& x,
+            const ConstVectorRef& u, VectorRef x_next, int substeps = 1) const;
+
+  void LinearizeStep(double t, double dt, const ConstVectorRef& x,
+                     const ConstVectorRef& u, MatrixRef A, MatrixRef B,
+                     int substeps = 1) const;
+
+  /// Wraps Backward Euler as DiscreteDynamics using exact IFT sensitivities
+  /// (analytic Ac/Bc when configured, or continuous forward-FD Ac/Bc).
+  [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(double dt, int substeps = 1,
+                                                    double fd_eps = 1e-6) const;
+
+  [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(
+      double dt, int substeps, LinearizeFn continuous_jacobian_fn,
+      double fd_eps = 1e-6) const;
+
+ private:
+  void SolveSubstep(double t_cur, double h, const ConstVectorRef& u,
+                    VectorRef x_io) const;
+
+  int nx_ = 0;
+  int nu_ = 0;
+  Options opts_;
+  ContinuousOdeFn ode_fn_;
+  LinearizeFn jacobian_fn_;
+  FiniteDiffLinearizer fd_;
+
+  mutable Vector f_buf_;
+  mutable Vector res_;
+  mutable Vector delta_;
+  mutable Vector x_cur_;
+  mutable Vector x_next_;
+  mutable Vector x_cand_;
+  mutable Vector f_cand_;
+  mutable Vector res_cand_;
+
+  mutable Matrix eye_;
+  mutable Matrix ac_;
+  mutable Matrix bc_;
+  mutable Matrix jg_;
+  mutable Matrix phi_x_;
+  mutable Matrix phi_u_;
+  mutable Matrix rhs_u_;
+  mutable Matrix tmp_xx_;
+  mutable Matrix tmp_xu_;
+  mutable Matrix lu_mat_;
+  mutable std::vector<int> piv_;
 };
 
 }  // namespace ct

@@ -10,7 +10,12 @@ import tempfile
 from pathlib import Path
 from typing import Iterable
 
-from ._ct import DiscreteDynamics, RK4Integrator
+from ._ct import (
+    DiscreteDynamics,
+    ImplicitEulerIntegrator,
+    RK4Integrator,
+    SemiImplicitEulerIntegrator,
+)
 
 
 def _find_compiler(compiler: str | None) -> str:
@@ -69,10 +74,13 @@ def compile_ode(
     body: str,
     *,
     lin_body: str = "",
+    integrator: str = "rk4",
+    nq: int | None = None,
+    velocity_is_qdot: bool = False,
     preamble: str = "",
     compiler: str | None = None,
     extra_cflags: Iterable[str] = (),
-) -> RK4Integrator:
+) -> RK4Integrator | SemiImplicitEulerIntegrator | ImplicitEulerIntegrator:
     """Compile a C/C++ continuous ODE (and optional Jacobian) into an RK4Integrator.
 
     `body` receives `(double t, const double* x, const double* u, double* dx)`
@@ -107,7 +115,23 @@ extern "C" void ct_ode(double t, const double* x, const double* u, double* dx) {
 {lin_code}
 """
     so_path = _compile_shared(source, compiler, extra_cflags)
-    return RK4Integrator.from_c_library(nx, nu, str(so_path), "ct_ode", lin_sym)
+    kind = integrator.lower()
+    if kind == "rk4":
+        return RK4Integrator.from_c_library(nx, nu, str(so_path), "ct_ode", lin_sym)
+    if kind in ("semi_implicit", "symplectic", "semi_implicit_euler"):
+        if nq is None:
+            if nx % 2 != 0:
+                raise ValueError("semi_implicit integrator requires explicit nq when nx is odd")
+            nq_val = nx // 2
+        else:
+            nq_val = nq
+        nv_val = nx - nq_val
+        return SemiImplicitEulerIntegrator.from_c_library(
+            nq_val, nv_val, nu, str(so_path), "ct_ode", lin_sym, velocity_is_qdot
+        )
+    if kind in ("implicit", "implicit_euler", "backward_euler"):
+        return ImplicitEulerIntegrator.from_c_library(nx, nu, str(so_path), "ct_ode", lin_sym)
+    raise ValueError(f"Unknown integrator '{integrator}' (expected 'rk4', 'semi_implicit', or 'implicit')")
 
 
 def compile_discrete_dynamics(

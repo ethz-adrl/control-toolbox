@@ -335,6 +335,133 @@ NB_MODULE(_ct, m) {
           "Wrap this integrator with fixed (dt, substeps) as a "
           "DiscreteDynamics.");
 
+  nb::class_<ct::SemiImplicitEulerIntegrator>(
+      m, "SemiImplicitEulerIntegrator", nb::dynamic_attr(),
+      "Semi-implicit (symplectic) Euler integrator for partitioned states "
+      "x = [q; v].")
+      .def_static(
+          "from_continuous",
+          [](int nq, int nv, int nu, nb::callable ode_fn,
+             nb::object jacobian_fn, bool velocity_is_qdot) {
+            const int nx = nq + nv;
+            nb::object out = nb::cast(ct::SemiImplicitEulerIntegrator(
+                nq, nv, nu,
+                [](double, const ct::ConstVectorRef&, const ct::ConstVectorRef&,
+                   ct::VectorRef) {},
+                nullptr, velocity_is_qdot));
+            auto slot = AttachPyCallable(out, nb::object(ode_fn));
+            ct::LinearizeFn jac_cpp;
+            if (!jacobian_fn.is_none()) {
+              auto jac_slot = AttachPyCallable(out, jacobian_fn);
+              jac_cpp = WrapLinearizeSlot(nx, nu, std::move(jac_slot));
+            }
+            nb::cast<ct::SemiImplicitEulerIntegrator&>(out).Configure(
+                nq, nv, nu, WrapOdeSlot(nx, std::move(slot)),
+                std::move(jac_cpp), velocity_is_qdot);
+            return out;
+          },
+          "nq"_a, "nv"_a, "nu"_a, "ode_fn"_a, "jacobian_fn"_a = nb::none(),
+          "velocity_is_qdot"_a = false,
+          "Construct SemiImplicitEulerIntegrator from continuous ODE (and "
+          "optional Jacobian).")
+      .def_static("from_c_library",
+                  &ct::SemiImplicitEulerIntegrator::FromCLibrary, "nq"_a,
+                  "nv"_a, "nu"_a, "library_path"_a, "ode_symbol"_a = "ct_ode",
+                  "lin_symbol"_a = "", "velocity_is_qdot"_a = false,
+                  "Load native C-ABI ODE (and optional Jacobian) into "
+                  "SemiImplicitEulerIntegrator.")
+      .def_prop_ro("nq", &ct::SemiImplicitEulerIntegrator::nq)
+      .def_prop_ro("nv", &ct::SemiImplicitEulerIntegrator::nv)
+      .def_prop_ro("nx", &ct::SemiImplicitEulerIntegrator::nx)
+      .def_prop_ro("nu", &ct::SemiImplicitEulerIntegrator::nu)
+      .def_prop_ro("has_analytic_jacobian",
+                   &ct::SemiImplicitEulerIntegrator::has_analytic_jacobian)
+      .def(
+          "step",
+          [](const ct::SemiImplicitEulerIntegrator& self, double t, double dt,
+             const ct::Vector& x, const ct::Vector& u, int substeps) {
+            ct::Vector xn(self.nx());
+            self.Step(t, dt, x, u, xn, substeps);
+            return xn;
+          },
+          "t"_a, "dt"_a, "x"_a, "u"_a, "substeps"_a = 1)
+      .def(
+          "as_discrete_dynamics",
+          [](nb::handle_t<ct::SemiImplicitEulerIntegrator> self, double dt,
+             int substeps, double fd_eps,
+             ct::FiniteDiffLinearizer::Scheme fd_scheme) {
+            nb::object out = nb::cast(
+                nb::cast<const ct::SemiImplicitEulerIntegrator&>(self)
+                    .AsDiscreteDynamics(dt, substeps, fd_eps, fd_scheme));
+            InheritKeepalive(out, self);
+            return nb::typed<nb::object, ct::DiscreteDynamics>(out);
+          },
+          "dt"_a, "substeps"_a = 1, "fd_eps"_a = 1e-6,
+          "fd_scheme"_a = ct::FiniteDiffLinearizer::Scheme::kForward);
+
+  nb::class_<ct::ImplicitEulerIntegrator::Options>(
+      m, "ImplicitEulerOptions",
+      "Newton and line-search options for ImplicitEulerIntegrator.")
+      .def(nb::init<>())
+      .def_rw("max_newton_iters",
+              &ct::ImplicitEulerIntegrator::Options::max_newton_iters)
+      .def_rw("newton_tol", &ct::ImplicitEulerIntegrator::Options::newton_tol)
+      .def_rw("use_line_search",
+              &ct::ImplicitEulerIntegrator::Options::use_line_search)
+      .def_rw("fd_eps", &ct::ImplicitEulerIntegrator::Options::fd_eps);
+
+  nb::class_<ct::ImplicitEulerIntegrator>(
+      m, "ImplicitEulerIntegrator", nb::dynamic_attr(),
+      "Implicit Backward-Euler integrator with Newton solver and IFT "
+      "sensitivities.")
+      .def_static(
+          "from_continuous",
+          [](int nx, int nu, nb::callable ode_fn, nb::object jacobian_fn) {
+            nb::object out = nb::cast(ct::ImplicitEulerIntegrator(
+                nx, nu,
+                [](double, const ct::ConstVectorRef&, const ct::ConstVectorRef&,
+                   ct::VectorRef) {}));
+            auto slot = AttachPyCallable(out, nb::object(ode_fn));
+            ct::LinearizeFn jac_cpp;
+            if (!jacobian_fn.is_none()) {
+              auto jac_slot = AttachPyCallable(out, jacobian_fn);
+              jac_cpp = WrapLinearizeSlot(nx, nu, std::move(jac_slot));
+            }
+            nb::cast<ct::ImplicitEulerIntegrator&>(out).Configure(
+                nx, nu, WrapOdeSlot(nx, std::move(slot)), std::move(jac_cpp));
+            return out;
+          },
+          "nx"_a, "nu"_a, "ode_fn"_a, "jacobian_fn"_a = nb::none())
+      .def_static("from_c_library", &ct::ImplicitEulerIntegrator::FromCLibrary,
+                  "nx"_a, "nu"_a, "library_path"_a, "ode_symbol"_a = "ct_ode",
+                  "lin_symbol"_a = "")
+      .def("set_options", &ct::ImplicitEulerIntegrator::SetOptions, "opts"_a)
+      .def_prop_ro("options", &ct::ImplicitEulerIntegrator::options)
+      .def_prop_ro("nx", &ct::ImplicitEulerIntegrator::nx)
+      .def_prop_ro("nu", &ct::ImplicitEulerIntegrator::nu)
+      .def_prop_ro("has_analytic_jacobian",
+                   &ct::ImplicitEulerIntegrator::has_analytic_jacobian)
+      .def(
+          "step",
+          [](const ct::ImplicitEulerIntegrator& self, double t, double dt,
+             const ct::Vector& x, const ct::Vector& u, int substeps) {
+            ct::Vector xn(self.nx());
+            self.Step(t, dt, x, u, xn, substeps);
+            return xn;
+          },
+          "t"_a, "dt"_a, "x"_a, "u"_a, "substeps"_a = 1)
+      .def(
+          "as_discrete_dynamics",
+          [](nb::handle_t<ct::ImplicitEulerIntegrator> self, double dt,
+             int substeps, double fd_eps) {
+            nb::object out =
+                nb::cast(nb::cast<const ct::ImplicitEulerIntegrator&>(self)
+                             .AsDiscreteDynamics(dt, substeps, fd_eps));
+            InheritKeepalive(out, self);
+            return nb::typed<nb::object, ct::DiscreteDynamics>(out);
+          },
+          "dt"_a, "substeps"_a = 1, "fd_eps"_a = 1e-6);
+
   nb::class_<ct::LqrResult>(
       m, "LqrResult", "Result of infinite-horizon CARE/DARE LQR synthesis.")
       .def_ro("converged", &ct::LqrResult::converged)

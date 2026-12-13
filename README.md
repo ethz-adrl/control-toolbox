@@ -3,7 +3,7 @@
 Fast, modular C++20 optimal control, estimation, and robotics library with Python bindings (`nanobind` + `.pyi` stubs), C/C++ JIT dynamics helper (`ct.compile_ode`), CLI solver (`ct-solve`), and optional MuJoCo integration.
 
 ## Modules
-- **`ct::ct`** (`ct/`): Modern compiled dynamic API (`PID`, `StateFeedbackPolicy`, `DiscreteDynamics`, `RK4Integrator`, `FiniteDiffLinearizer`, `CARE`/`DARE`/`Lqr`/`Dlqr`, `LQOCProblem`/`LQOCSolver` with Riccati & HPIPM, `ILQR`, `MPC`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`) with pre-allocated real-time zero-malloc execution paths and C-ABI shared-library loading (`FromCLibrary`).
+- **`ct::ct`** (`ct/`): Modern compiled dynamic API (`PID`, `StateFeedbackPolicy`, `DiscreteDynamics`, `RK4Integrator`, `SemiImplicitEulerIntegrator`, `ImplicitEulerIntegrator`, `FiniteDiffLinearizer`, `CARE`/`DARE`/`Lqr`/`Dlqr`, `LQOCProblem`/`LQOCSolver` with Riccati & HPIPM, `ILQR`, `MPC`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`) with pre-allocated real-time zero-malloc execution paths and C-ABI shared-library loading (`FromCLibrary`).
 - **`ct::mujoco`** (`ct/include/ct/mujoco.hpp`): Optional native MuJoCo bridge (`mj_step` + `mjd_transitionFD`).
 - **`ct` Python package**: `nanobind` bindings for NumPy with typed `_ct.pyi` stubs plus `ct.compile_ode` / `ct.compile_discrete_dynamics` for zero-GIL C-speed dynamics.
 - **`ct-solve`**: Standalone zero-dependency JSON CLI for LQR, DLQR, and bounded LQOC solves.
@@ -64,6 +64,7 @@ First-party C++ and Python (`ct.compile_ode`) benchmarks are included in `ct/ben
 # C++ benchmarks (also executed by CTest)
 ./build/dev/ct/ct_bench_double_pendulum
 ./build/dev/ct/ct_bench_quadrotor
+./build/dev/ct/ct_bench_integrators
 
 # Python JIT benchmarks (requires built/installed ct package + g++/clang++)
 python3 ct/benchmarks/double_pendulum_benchmark.py

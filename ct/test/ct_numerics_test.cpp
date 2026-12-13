@@ -492,6 +492,28 @@ TEST(NumericsTest, CLibraryDynamicsAndRk4LoadAndSolve) {
   EXPECT_LT((A_var - A_cen).cwiseAbs().maxCoeff(), 1e-9);
   EXPECT_LT((B_var - B_cen).cwiseAbs().maxCoeff(), 1e-9);
 
+  SemiImplicitEulerIntegrator sym_lib =
+      SemiImplicitEulerIntegrator::FromCLibrary(
+          1, 1, 1, CT_TEST_DYN_PLUGIN_PATH, "ct_ode", "ct_ode_lin", true);
+  DiscreteDynamics sym_dyn = sym_lib.AsDiscreteDynamics(0.02, 2);
+  EXPECT_TRUE(sym_dyn.has_analytic_jacobian());
+  Matrix A_sym(2, 2), B_sym(2, 1), A_sym_fd(2, 2), B_sym_fd(2, 1);
+  sym_dyn.Linearize(0.0, x_v, u_v, A_sym, B_sym);
+  SemiImplicitEulerIntegrator::FromCLibrary(1, 1, 1, CT_TEST_DYN_PLUGIN_PATH,
+                                            "ct_ode", "", true)
+      .AsDiscreteDynamics(0.02, 2, 1e-6, FiniteDiffLinearizer::Scheme::kCentral)
+      .Linearize(0.0, x_v, u_v, A_sym_fd, B_sym_fd);
+  EXPECT_LT((A_sym - A_sym_fd).cwiseAbs().maxCoeff(), 1e-9);
+  EXPECT_LT((B_sym - B_sym_fd).cwiseAbs().maxCoeff(), 1e-9);
+
+  ImplicitEulerIntegrator imp_lib = ImplicitEulerIntegrator::FromCLibrary(
+      2, 1, CT_TEST_DYN_PLUGIN_PATH, "ct_ode", "ct_ode_lin");
+  DiscreteDynamics imp_dyn = imp_lib.AsDiscreteDynamics(0.02, 2);
+  EXPECT_TRUE(imp_dyn.has_analytic_jacobian());
+  Vector xn_imp(2);
+  imp_dyn.Evaluate(0.0, x_v, u_v, xn_imp);
+  EXPECT_TRUE(xn_imp.allFinite());
+
   EXPECT_THROW((void)RK4Integrator::FromCLibrary(2, 1, "/nonexistent.so"),
                std::runtime_error);
   EXPECT_THROW((void)RK4Integrator::FromCLibrary(2, 1, CT_TEST_DYN_PLUGIN_PATH,
@@ -582,6 +604,141 @@ TEST(NumericsTest, Rk4VariationalJacobianAndForwardFdMatchCentral) {
     EXPECT_LT((B_var - B_cen).cwiseAbs().maxCoeff(), 1e-9);
     EXPECT_LT((A_fwd - A_var).cwiseAbs().maxCoeff(), 1e-5);
     EXPECT_LT((B_fwd - B_var).cwiseAbs().maxCoeff(), 1e-5);
+  }
+}
+
+TEST(NumericsTest, SemiImplicitEulerVariationalAndSymplecticConservation) {
+  // General coupled 2nd-order system where q_dot depends weakly on q as well:
+  //   q_dot = v + 0.1 * sin(q) + 0.05 * u
+  //   v_dot = -4.0 * q - 0.3 * v + (1.0 + 0.1 * q) * u
+  auto ode = [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                VectorRef xd) {
+    xd(0) = x(1) + 0.1 * std::sin(x(0)) + 0.05 * u(0);
+    xd(1) = -4.0 * x(0) - 0.3 * x(1) + (1.0 + 0.1 * x(0)) * u(0);
+  };
+  auto jac = [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                MatrixRef Ac, MatrixRef Bc) {
+    Ac(0, 0) = 0.1 * std::cos(x(0));
+    Ac(0, 1) = 1.0;
+    Ac(1, 0) = -4.0 + 0.1 * u(0);
+    Ac(1, 1) = -0.3;
+    Bc(0, 0) = 0.05;
+    Bc(1, 0) = 1.0 + 0.1 * x(0);
+  };
+
+  Vector x(2), u(1), xn(2);
+  x << 0.4, -0.35;
+  u << 0.7;
+
+  for (bool vel_is_qdot : {false, true}) {
+    auto ode_cur = [&](double t, const ConstVectorRef& xx,
+                       const ConstVectorRef& uu, VectorRef xd) {
+      if (vel_is_qdot) {
+        xd(0) = xx(1);
+        xd(1) = -4.0 * xx(0) - 0.3 * xx(1) + (1.0 + 0.1 * xx(0)) * uu(0);
+      } else {
+        ode(t, xx, uu, xd);
+      }
+    };
+    auto jac_cur = [&](double t, const ConstVectorRef& xx,
+                       const ConstVectorRef& uu, MatrixRef Ac, MatrixRef Bc) {
+      if (vel_is_qdot) {
+        Ac(0, 0) = 0.0;
+        Ac(0, 1) = 1.0;
+        Ac(1, 0) = -4.0 + 0.1 * uu(0);
+        Ac(1, 1) = -0.3;
+        Bc(0, 0) = 0.0;
+        Bc(1, 0) = 1.0 + 0.1 * xx(0);
+      } else {
+        jac(t, xx, uu, Ac, Bc);
+      }
+    };
+    SemiImplicitEulerIntegrator sym_var(1, 1, 1, ode_cur, jac_cur, vel_is_qdot);
+    SemiImplicitEulerIntegrator sym_fd(1, 1, 1, ode_cur, nullptr, vel_is_qdot);
+    for (int substeps : {1, 3}) {
+      DiscreteDynamics d_var = sym_var.AsDiscreteDynamics(0.04, substeps);
+      DiscreteDynamics d_cen = sym_fd.AsDiscreteDynamics(
+          0.04, substeps, 1e-6, FiniteDiffLinearizer::Scheme::kCentral);
+      Matrix A_var(2, 2), B_var(2, 1), A_cen(2, 2), B_cen(2, 1);
+      d_var.Evaluate(0.0, x, u, xn);
+      d_var.Linearize(0.0, x, u, A_var, B_var);
+      d_cen.Linearize(0.0, x, u, A_cen, B_cen);
+      EXPECT_LT((A_var - A_cen).cwiseAbs().maxCoeff(), 1e-9);
+      EXPECT_LT((B_var - B_cen).cwiseAbs().maxCoeff(), 1e-9);
+    }
+  }
+
+  // Symplectic energy preservation on undamped harmonic oscillator (wn = 5
+  // rad/s): explicit Euler blows up energy monotonically; semi-implicit stays
+  // bounded.
+  const double wn = 5.0;
+  SemiImplicitEulerIntegrator sym_osc(
+      1, 1, 1,
+      [wn](double, const ConstVectorRef& xx, const ConstVectorRef&,
+           VectorRef xd) {
+        xd(0) = xx(1);
+        xd(1) = -(wn * wn) * xx(0);
+      },
+      nullptr, true);
+  Vector x_s(2), u_z = Vector::Zero(1);
+  x_s << 1.0, 0.0;
+  const double E0 = 0.5 * wn * wn * x_s(0) * x_s(0);
+  const double dt = 0.04;  // wn * dt = 0.2
+  for (int k = 0; k < 500; ++k) {
+    sym_osc.Step(0.0, dt, x_s, u_z, x_s, 1);
+  }
+  const double E_end = 0.5 * (wn * wn * x_s(0) * x_s(0) + x_s(1) * x_s(1));
+  EXPECT_LT(std::abs(E_end - E0) / E0, 0.12);
+}
+
+TEST(NumericsTest, ImplicitEulerNewtonIftAndStiffStability) {
+  // Stiff linear/nonlinear system: x0' = x1, x1' = -2500 * x0 - 10 * x1 - 5 *
+  // x0^3 + u0 At dt = 0.05 (|h * omega| = 2.5, stiff eigenvalue with damping),
+  // plus ultra-stiff scalar x' = -500 * x + u at dt = 0.05 (|h * lambda| = 25
+  // >> explicit RK4 stability 2.78).
+  auto stiff_ode = [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                      VectorRef xd) {
+    xd(0) = -500.0 * x(0) + x(1) + u(0);
+    xd(1) = -2.0 * x(1) - 0.5 * x(0) * x(0) + 0.3 * u(0);
+  };
+  auto stiff_jac = [](double, const ConstVectorRef& x, const ConstVectorRef&,
+                      MatrixRef Ac, MatrixRef Bc) {
+    Ac(0, 0) = -500.0;
+    Ac(0, 1) = 1.0;
+    Ac(1, 0) = -x(0);
+    Ac(1, 1) = -2.0;
+    Bc(0, 0) = 1.0;
+    Bc(1, 0) = 0.3;
+  };
+
+  ImplicitEulerIntegrator imp_ana(2, 1, stiff_ode, stiff_jac);
+  ImplicitEulerIntegrator imp_fd(2, 1, stiff_ode);
+  Vector x(2), u(1), xn_ana(2), xn_fd(2);
+  x << 1.0, 0.5;
+  u << 2.0;
+  imp_ana.Step(0.0, 0.05, x, u, xn_ana, 1);
+  imp_fd.Step(0.0, 0.05, x, u, xn_fd, 1);
+  EXPECT_TRUE(xn_ana.allFinite());
+  EXPECT_LT(xn_ana.norm(), 1.5);
+  EXPECT_LT((xn_ana - xn_fd).norm(), 1e-8);
+
+  // Check exact IFT sensitivities against central finite difference of Step()
+  // across substeps = 1 and 3, for both analytic Jacobian and FD Jacobian.
+  FiniteDiffLinearizer outer_cen(2, 1, 2, 1e-6,
+                                 FiniteDiffLinearizer::Scheme::kCentral);
+  for (int substeps : {1, 3}) {
+    Matrix A_ift(2, 2), B_ift(2, 1), A_fdi(2, 2), B_fdi(2, 1), A_cen(2, 2),
+        B_cen(2, 1);
+    imp_ana.LinearizeStep(0.0, 0.05, x, u, A_ift, B_ift, substeps);
+    imp_fd.LinearizeStep(0.0, 0.05, x, u, A_fdi, B_fdi, substeps);
+    outer_cen.Linearize(
+        [&](double t, const ConstVectorRef& xx, const ConstVectorRef& uu,
+            VectorRef out) { imp_ana.Step(t, 0.05, xx, uu, out, substeps); },
+        0.0, x, u, A_cen, B_cen);
+    EXPECT_LT((A_ift - A_cen).cwiseAbs().maxCoeff(), 1e-8);
+    EXPECT_LT((B_ift - B_cen).cwiseAbs().maxCoeff(), 1e-8);
+    EXPECT_LT((A_fdi - A_ift).cwiseAbs().maxCoeff(), 1e-5);
+    EXPECT_LT((B_fdi - B_ift).cwiseAbs().maxCoeff(), 1e-5);
   }
 }
 
