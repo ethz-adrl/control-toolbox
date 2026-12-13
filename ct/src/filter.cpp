@@ -60,7 +60,7 @@ void ExtendedKalmanFilter::Configure(
   x_pert_.resize(nx_);
   y_plus_.resize(ny_);
   y_minus_.resize(ny_);
-  s_llt_ = Eigen::LLT<Matrix>(ny_);
+  s_llt_.compute(Matrix::Identity(ny_, ny_));
 }
 
 void ExtendedKalmanFilter::Reset(const ConstVectorRef& x0,
@@ -103,7 +103,7 @@ const Vector& ExtendedKalmanFilter::Predict(double t, const ConstVectorRef& u) {
   return x_;
 }
 
-const Vector& ExtendedKalmanFilter::Update(double t, const ConstVectorRef& y) {
+bool ExtendedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
   detail::CheckSize(y, ny_, "y");
   ComputeMeasurementJacobian(t, x_, H_);
   h_fn_(t, x_, y_pred_);
@@ -116,7 +116,7 @@ const Vector& ExtendedKalmanFilter::Update(double t, const ConstVectorRef& y) {
 
   s_llt_.compute(S_);
   if (s_llt_.info() != Eigen::Success) {
-    throw std::runtime_error("EKF innovation covariance S is not SPD");
+    return false;
   }
 
   // Solve K * S = P * H^T  <=>  S * K^T = H * P^T.
@@ -133,6 +133,13 @@ const Vector& ExtendedKalmanFilter::Update(double t, const ConstVectorRef& y) {
   tmp_nx_ny_.noalias() = K_ * R_;
   P_.noalias() += tmp_nx_ny_ * K_.transpose();
   P_ = 0.5 * (P_ + P_.transpose());
+  return true;
+}
+
+const Vector& ExtendedKalmanFilter::Update(double t, const ConstVectorRef& y) {
+  if (!TryUpdate(t, y)) {
+    throw std::runtime_error("EKF innovation covariance S is not SPD");
+  }
   return x_;
 }
 
@@ -179,9 +186,15 @@ void UnscentedKalmanFilter::Configure(
   x_ = x0;
   P_ = 0.5 * (P0 + P0.transpose());
 
-  const double d_nx = static_cast<double>(nx_);
+  if (opts_.alpha <= 0.0) {
+    throw std::invalid_argument("UKF alpha must be > 0");
+  }
+  const auto d_nx = static_cast<double>(nx_);
   const double lambda = opts_.alpha * opts_.alpha * (d_nx + opts_.kappa) - d_nx;
   const double denom = d_nx + lambda;
+  if (denom <= 0.0) {
+    throw std::invalid_argument("UKF scaling (nx + kappa) must be > 0");
+  }
   gamma_ = std::sqrt(denom);
 
   w_mean_.resize(n_sigma_);
@@ -207,8 +220,8 @@ void UnscentedKalmanFilter::Configure(
   tmp_nx_ny_.resize(nx_, ny_);
   tmp_ny_nx_.resize(ny_, nx_);
   tmp_nx_nx_.resize(nx_, nx_);
-  p_llt_ = Eigen::LLT<Matrix>(nx_);
-  s_llt_ = Eigen::LLT<Matrix>(ny_);
+  p_llt_.compute(Matrix::Identity(nx_, nx_));
+  s_llt_.compute(Matrix::Identity(ny_, ny_));
 }
 
 void UnscentedKalmanFilter::Reset(const ConstVectorRef& x0,
@@ -219,10 +232,10 @@ void UnscentedKalmanFilter::Reset(const ConstVectorRef& x0,
   P_ = 0.5 * (P0 + P0.transpose());
 }
 
-void UnscentedKalmanFilter::GenerateSigmaPoints() {
+bool UnscentedKalmanFilter::TryGenerateSigmaPoints() {
   p_llt_.compute(P_);
   if (p_llt_.info() != Eigen::Success) {
-    throw std::runtime_error("UKF covariance P is not positive definite");
+    return false;
   }
   sqrt_P_ = p_llt_.matrixL();
   sqrt_P_ *= gamma_;
@@ -230,6 +243,13 @@ void UnscentedKalmanFilter::GenerateSigmaPoints() {
   for (int i = 0; i < nx_; ++i) {
     sigma_x_.col(1 + i).noalias() = x_ + sqrt_P_.col(i);
     sigma_x_.col(1 + nx_ + i).noalias() = x_ - sqrt_P_.col(i);
+  }
+  return true;
+}
+
+void UnscentedKalmanFilter::GenerateSigmaPoints() {
+  if (!TryGenerateSigmaPoints()) {
+    throw std::runtime_error("UKF covariance P is not positive definite");
   }
 }
 
@@ -254,9 +274,11 @@ const Vector& UnscentedKalmanFilter::Predict(double t,
   return x_;
 }
 
-const Vector& UnscentedKalmanFilter::Update(double t, const ConstVectorRef& y) {
+bool UnscentedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
   detail::CheckSize(y, ny_, "y");
-  GenerateSigmaPoints();
+  if (!TryGenerateSigmaPoints()) {
+    return false;
+  }
 
   for (int i = 0; i < n_sigma_; ++i) {
     h_fn_(t, sigma_x_.col(i), sigma_y_.col(i));
@@ -275,7 +297,7 @@ const Vector& UnscentedKalmanFilter::Update(double t, const ConstVectorRef& y) {
 
   s_llt_.compute(S_);
   if (s_llt_.info() != Eigen::Success) {
-    throw std::runtime_error("UKF innovation covariance S is not SPD");
+    return false;
   }
   tmp_ny_nx_ = P_xy_.transpose();
   s_llt_.solveInPlace(tmp_ny_nx_);
@@ -286,6 +308,13 @@ const Vector& UnscentedKalmanFilter::Update(double t, const ConstVectorRef& y) {
   tmp_nx_ny_.noalias() = K_ * S_;
   P_.noalias() -= tmp_nx_ny_ * K_.transpose();
   P_ = 0.5 * (P_ + P_.transpose());
+  return true;
+}
+
+const Vector& UnscentedKalmanFilter::Update(double t, const ConstVectorRef& y) {
+  if (!TryUpdate(t, y)) {
+    throw std::runtime_error("UKF covariance P or innovation S is not SPD");
+  }
   return x_;
 }
 

@@ -427,7 +427,7 @@ TEST(EquivalenceTest, UkfAndSskfAndValidation) {
   EXPECT_THROW(CARE(0, 1), std::invalid_argument);
   EXPECT_THROW(DARE(2, 0), std::invalid_argument);
   Matrix bad_A(2, 3);
-  EXPECT_THROW(Lqr(bad_A, B, Q, R), std::invalid_argument);
+  EXPECT_THROW((void)Lqr(bad_A, B, Q, R), std::invalid_argument);
 }
 
 TEST(EquivalenceTest, PidAndPolicyTrackAndInterpolate) {

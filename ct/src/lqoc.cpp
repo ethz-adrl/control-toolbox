@@ -1,6 +1,7 @@
 #include "ct/lqoc.hpp"
 
 #include <algorithm>
+#include <memory>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -27,7 +28,7 @@ void ValidateProblem(const LQOCProblem& p) {
   detail::CheckPositive(p.nu, "LQOCProblem.nu");
   detail::CheckPositive(p.horizon, "LQOCProblem.horizon");
 
-  const size_t N = static_cast<size_t>(p.horizon);
+  const auto N = static_cast<size_t>(p.horizon);
   if (p.Q.size() != N + 1 || p.q.size() != N + 1 || p.R.size() != N ||
       p.P.size() != N || p.r.size() != N || p.A.size() != N ||
       p.B.size() != N || p.b.size() != N) {
@@ -36,15 +37,58 @@ void ValidateProblem(const LQOCProblem& p) {
   }
   for (size_t k = 0; k <= N; ++k) {
     detail::CheckShape(p.Q[k], p.nx, p.nx, "Q[k]");
+    detail::CheckFinite(p.Q[k], "Q[k]");
     detail::CheckSize(p.q[k], p.nx, "q[k]");
+    detail::CheckFinite(p.q[k], "q[k]");
   }
   for (size_t k = 0; k < N; ++k) {
     detail::CheckShape(p.R[k], p.nu, p.nu, "R[k]");
+    detail::CheckFinite(p.R[k], "R[k]");
     detail::CheckShape(p.P[k], p.nu, p.nx, "P[k]");
+    detail::CheckFinite(p.P[k], "P[k]");
     detail::CheckSize(p.r[k], p.nu, "r[k]");
+    detail::CheckFinite(p.r[k], "r[k]");
     detail::CheckShape(p.A[k], p.nx, p.nx, "A[k]");
+    detail::CheckFinite(p.A[k], "A[k]");
     detail::CheckShape(p.B[k], p.nx, p.nu, "B[k]");
+    detail::CheckFinite(p.B[k], "B[k]");
     detail::CheckSize(p.b[k], p.nx, "b[k]");
+    detail::CheckFinite(p.b[k], "b[k]");
+  }
+  if (p.has_u_bounds) {
+    if (p.du_lb.size() != N || p.du_ub.size() != N) {
+      throw std::invalid_argument(
+          "LQOCProblem u bounds length does not match horizon");
+    }
+    for (size_t k = 0; k < N; ++k) {
+      detail::CheckBounds(p.du_lb[k], p.du_ub[k], p.nu, "du");
+    }
+  }
+  if (p.has_x_bounds) {
+    if (p.dx_lb.size() != N + 1 || p.dx_ub.size() != N + 1) {
+      throw std::invalid_argument(
+          "LQOCProblem x bounds length does not match horizon + 1");
+    }
+    for (size_t k = 1; k <= N; ++k) {
+      detail::CheckBounds(p.dx_lb[k], p.dx_ub[k], p.nx, "dx");
+    }
+  }
+  if (p.has_general_constraints) {
+    detail::CheckPositive(p.ng, "LQOCProblem.ng");
+    if (p.C.size() != N + 1 || p.D.size() != N + 1 || p.d_lb.size() != N + 1 ||
+        p.d_ub.size() != N + 1) {
+      throw std::invalid_argument(
+          "LQOCProblem general constraint lengths do not match horizon + 1");
+    }
+    for (size_t k = 0; k <= N; ++k) {
+      detail::CheckShape(p.C[k], p.ng, p.nx, "C[k]");
+      detail::CheckFinite(p.C[k], "C[k]");
+      if (k < N) {
+        detail::CheckShape(p.D[k], p.ng, p.nu, "D[k]");
+        detail::CheckFinite(p.D[k], "D[k]");
+      }
+      detail::CheckBounds(p.d_lb[k], p.d_ub[k], p.ng, "d");
+    }
   }
 }
 
@@ -72,6 +116,7 @@ double ComputeSolutionCost(const LQOCProblem& p,
   return cost;
 }
 
+#ifdef CT_USE_HPIPM
 void FillBoundMasks(const Vector& lb_in, const Vector& ub_in, double cap,
                     Vector& lb_out, Vector& ub_out, Vector& lb_mask,
                     Vector& ub_mask) {
@@ -94,19 +139,20 @@ void FillBoundMasks(const Vector& lb_in, const Vector& ub_in, double cap,
     }
   }
 }
+#endif
 
 }  // namespace
 
-void LQOCProblem::Solution::Resize(int nx, int nu, int horizon) {
-  detail::CheckPositive(nx, "nx");
-  detail::CheckPositive(nu, "nu");
-  detail::CheckPositive(horizon, "horizon");
+void LQOCProblem::Solution::Resize(int nx_in, int nu_in, int horizon_in) {
+  detail::CheckPositive(nx_in, "nx");
+  detail::CheckPositive(nu_in, "nu");
+  detail::CheckPositive(horizon_in, "horizon");
 
-  dx.assign(horizon + 1, Vector::Zero(nx));
-  du.assign(horizon, Vector::Zero(nu));
-  L.assign(horizon, Matrix::Zero(nu, nx));
-  lv.assign(horizon, Vector::Zero(nu));
-  lam.assign(horizon + 1, Vector::Zero(nx));
+  dx.assign(horizon_in + 1, Vector::Zero(nx_in));
+  du.assign(horizon_in, Vector::Zero(nu_in));
+  L.assign(horizon_in, Matrix::Zero(nu_in, nx_in));
+  lv.assign(horizon_in, Vector::Zero(nu_in));
+  lam.assign(horizon_in + 1, Vector::Zero(nx_in));
   cost = 0.0;
 }
 
@@ -290,13 +336,17 @@ struct LQOCSolver::HpipmWorkspace {
     ug_ptrs.resize(N + 1, nullptr);
 
     auto align64 = [](std::vector<char>& buf, size_t bytes) -> void* {
-      buf.assign(bytes + 64u, 0);
-      uintptr_t raw = reinterpret_cast<uintptr_t>(buf.data());
-      uintptr_t aligned = (raw + 63u) & ~uintptr_t(63u);
-      return reinterpret_cast<void*>(aligned);
+      size_t space = bytes + 64u;
+      buf.assign(space, 0);
+      void* ptr = buf.data();
+      void* aligned = std::align(64, bytes, ptr, space);
+      if (aligned == nullptr) {
+        throw std::bad_alloc();
+      }
+      return aligned;
     };
 
-    const size_t dim_size = static_cast<size_t>(d_ocp_qp_dim_memsize(N));
+    const auto dim_size = static_cast<size_t>(d_ocp_qp_dim_memsize(N));
     d_ocp_qp_dim_create(N, &dim, align64(dim_mem, dim_size));
     // Per-stage dimension setters work across both HPIPM 0.1.3 and 0.1.4+.
     for (int k = 0; k <= N; ++k) {
@@ -307,17 +357,17 @@ struct LQOCSolver::HpipmWorkspace {
       d_ocp_qp_dim_set_ng(k, ng_arr[k], &dim);
     }
 
-    const size_t qp_size = static_cast<size_t>(d_ocp_qp_memsize(&dim));
+    const auto qp_size = static_cast<size_t>(d_ocp_qp_memsize(&dim));
     d_ocp_qp_create(&dim, &qp, align64(qp_mem, qp_size));
 
-    const size_t sol_size = static_cast<size_t>(d_ocp_qp_sol_memsize(&dim));
+    const auto sol_size = static_cast<size_t>(d_ocp_qp_sol_memsize(&dim));
     d_ocp_qp_sol_create(&dim, &qp_sol, align64(sol_mem, sol_size));
 
-    const size_t arg_size = static_cast<size_t>(d_ocp_qp_ipm_arg_memsize(&dim));
+    const auto arg_size = static_cast<size_t>(d_ocp_qp_ipm_arg_memsize(&dim));
     d_ocp_qp_ipm_arg_create(&dim, &arg, align64(arg_mem, arg_size));
     d_ocp_qp_ipm_arg_set_default(SPEED, &arg);
 
-    const size_t ws_size =
+    const auto ws_size =
         static_cast<size_t>(d_ocp_qp_ipm_ws_memsize(&dim, &arg));
     d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, align64(ws_mem, ws_size));
 
@@ -368,7 +418,7 @@ void LQOCSolver::EnsureRiccatiSize(int nx, int nu, int horizon) {
   sv_Sb_.resize(nx);
   tmp_nx_.resize(nx);
   tmp_nu_.resize(nu);
-  h_llt_ = Eigen::LLT<Matrix>(nu);
+  h_llt_.compute(Matrix::Identity(nu, nu));
 }
 
 void LQOCSolver::Resize(int nx, int nu, int horizon, int max_ng) {
@@ -385,7 +435,17 @@ bool LQOCSolver::Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol) {
   if (static_cast<int>(sol.dx.size()) != problem.horizon + 1 ||
       static_cast<int>(sol.dx[0].size()) != problem.nx ||
       static_cast<int>(sol.du[0].size()) != problem.nu) {
+    if (opts_.freeze_allocations) {
+      throw std::runtime_error(
+          "LQOCProblem::Solution resize blocked with freeze_allocations=true");
+    }
     sol.Resize(problem.nx, problem.nu, problem.horizon);
+  }
+  if (opts_.freeze_allocations &&
+      (nx_ != problem.nx || nu_ != problem.nu || horizon_ != problem.horizon)) {
+    throw std::runtime_error(
+        "LQOCSolver Riccati workspace resize blocked with "
+        "freeze_allocations=true");
   }
 
   Backend backend = opts_.backend;
@@ -494,8 +554,14 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   const int N = p.horizon;
   const int ng = p.has_general_constraints ? p.ng : 0;
 
-  hpipm_ws_->Resize(nx, nu, N, ng);
   auto& w = *hpipm_ws_;
+  if (opts_.freeze_allocations &&
+      (!w.allocated || w.nx != nx || w.nu != nu || w.N != N || w.ng != ng)) {
+    throw std::runtime_error(
+        "LQOCSolver HPIPM workspace resize blocked with "
+        "freeze_allocations=true");
+  }
+  w.Resize(nx, nu, N, ng);
   const double cap = opts_.inf_bound_threshold;
 
   for (int k = 0; k < N; ++k) {

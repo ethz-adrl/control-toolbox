@@ -1,4 +1,6 @@
-# CLANG-FORMAT target for ct_core and ct_optcon (excludes generated code, ct_rbd, ct_models)
+# clang-format and clang-tidy CMake targets (reusable from root or standalone ct/).
+
+get_filename_component(_CT_DEV_ROOT "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
 
 function(filter_ct_directories all_items exclude_dir)
   foreach(tmp_path IN LISTS ${all_items})
@@ -9,45 +11,65 @@ function(filter_ct_directories all_items exclude_dir)
   set(${all_items} "${${all_items}}" PARENT_SCOPE)
 endfunction()
 
-function(ct_get_all_srcs add_headers)
-  set(extensions
-    "${CMAKE_SOURCE_DIR}/ct/*.cpp"
-    "${CMAKE_SOURCE_DIR}/ct_core/*.cpp"
-    "${CMAKE_SOURCE_DIR}/ct_optcon/*.cpp"
+set(_ct_format_globs
+  "${_CT_DEV_ROOT}/ct/include/*.hpp"
+  "${_CT_DEV_ROOT}/ct/src/*.cpp"
+  "${_CT_DEV_ROOT}/ct/tools/*.cpp"
+  "${_CT_DEV_ROOT}/ct/examples/*.cpp"
+  "${_CT_DEV_ROOT}/ct/test/*.cpp"
+  "${_CT_DEV_ROOT}/ct/python/*.cpp"
+)
+if(EXISTS "${_CT_DEV_ROOT}/ct_core" AND CT_BUILD_LEGACY)
+  list(APPEND _ct_format_globs
+    "${_CT_DEV_ROOT}/ct_core/*.cpp"
+    "${_CT_DEV_ROOT}/ct_core/*.hpp"
+    "${_CT_DEV_ROOT}/ct_core/*.h"
   )
-  if(add_headers)
-    list(APPEND extensions
-      "${CMAKE_SOURCE_DIR}/ct/*.hpp"
-      "${CMAKE_SOURCE_DIR}/ct/*.h"
-      "${CMAKE_SOURCE_DIR}/ct_core/*.hpp"
-      "${CMAKE_SOURCE_DIR}/ct_core/*.h"
-      "${CMAKE_SOURCE_DIR}/ct_optcon/*.hpp"
-      "${CMAKE_SOURCE_DIR}/ct_optcon/*.h"
-    )
-  endif()
-
-  file(GLOB_RECURSE all_cxx_source_files ${extensions})
-
-  filter_ct_directories(all_cxx_source_files "/external/")
-  filter_ct_directories(all_cxx_source_files "/generated/")
-  filter_ct_directories(all_cxx_source_files "/templates/")
-  filter_ct_directories(all_cxx_source_files "\\.tpl\\.cpp")
-
-  set(ALL_CXX_SOURCE_FILES "${all_cxx_source_files}" PARENT_SCOPE)
-endfunction()
-
-ct_get_all_srcs(TRUE)
-find_program(CLANG_FORMAT_BIN "clang-format")
-if(NOT CLANG_FORMAT_BIN)
-  message(STATUS "clang-format not found.")
-  add_custom_target(clang-format
-    COMMAND ${CMAKE_COMMAND} -E echo_append "clang-format executable not found"
-    VERBATIM
+endif()
+if(EXISTS "${_CT_DEV_ROOT}/ct_optcon" AND CT_BUILD_LEGACY)
+  list(APPEND _ct_format_globs
+    "${_CT_DEV_ROOT}/ct_optcon/*.cpp"
+    "${_CT_DEV_ROOT}/ct_optcon/*.hpp"
+    "${_CT_DEV_ROOT}/ct_optcon/*.h"
   )
-else()
+endif()
+
+file(GLOB_RECURSE ALL_CXX_SOURCE_FILES ${_ct_format_globs})
+filter_ct_directories(ALL_CXX_SOURCE_FILES "/external/")
+filter_ct_directories(ALL_CXX_SOURCE_FILES "/generated/")
+filter_ct_directories(ALL_CXX_SOURCE_FILES "/templates/")
+filter_ct_directories(ALL_CXX_SOURCE_FILES "\\.tpl\\.cpp")
+
+find_program(CLANG_FORMAT_BIN NAMES clang-format clang-format-21 clang-format-18)
+if(CLANG_FORMAT_BIN AND NOT TARGET clang-format)
   message(STATUS "Found clang-format: ${CLANG_FORMAT_BIN}")
   add_custom_target(clang-format
     COMMAND ${CLANG_FORMAT_BIN} -i --style=file ${ALL_CXX_SOURCE_FILES}
+    COMMENT "Formatting C++ sources with clang-format"
     VERBATIM
   )
+  add_custom_target(check-format
+    COMMAND ${CLANG_FORMAT_BIN} --dry-run --Werror --style=file ${ALL_CXX_SOURCE_FILES}
+    COMMENT "Checking C++ formatting with clang-format"
+    VERBATIM
+  )
+endif()
+
+file(GLOB_RECURSE _CT_TIDY_FILES
+  "${_CT_DEV_ROOT}/ct/src/*.cpp"
+  "${_CT_DEV_ROOT}/ct/tools/*.cpp"
+  "${_CT_DEV_ROOT}/ct/examples/*.cpp"
+)
+find_program(CLANG_TIDY_BIN NAMES clang-tidy clang-tidy-21 clang-tidy-18)
+if(CLANG_TIDY_BIN AND NOT TARGET clang-tidy)
+  message(STATUS "Found clang-tidy: ${CLANG_TIDY_BIN}")
+  add_custom_target(clang-tidy
+    COMMAND ${CLANG_TIDY_BIN}
+      -p "${CMAKE_BINARY_DIR}"
+      --config-file=${_CT_DEV_ROOT}/.clang-tidy
+      ${_CT_TIDY_FILES}
+    COMMENT "Running clang-tidy on ct::ct targets"
+    VERBATIM
+  )
+  add_custom_target(check-tidy DEPENDS clang-tidy)
 endif()

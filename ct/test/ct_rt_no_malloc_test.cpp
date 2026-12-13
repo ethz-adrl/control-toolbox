@@ -26,6 +26,15 @@ struct RealtimeNoMallocGuard {
 
 }  // namespace
 
+#if defined(__SANITIZE_ADDRESS__)
+#define CT_UNDER_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CT_UNDER_ASAN 1
+#endif
+#endif
+
+#if !defined(CT_UNDER_ASAN)
 void* operator new(std::size_t size) {
   if (g_forbid_cpp_alloc) {
     ++g_cpp_alloc_count;
@@ -43,6 +52,7 @@ void operator delete(void* ptr) noexcept { std::free(ptr); }
 void operator delete(void* ptr, std::size_t) noexcept { std::free(ptr); }
 void operator delete[](void* ptr) noexcept { std::free(ptr); }
 void operator delete[](void* ptr, std::size_t) noexcept { std::free(ptr); }
+#endif
 
 namespace ct {
 namespace {
@@ -282,15 +292,68 @@ TEST(RealtimeNoMallocTest, FiltersZeroMalloc) {
     RealtimeNoMallocGuard guard;
     for (int i = 0; i < 5; ++i) {
       ekf.Predict(i * 0.02, u);
-      ekf.Update(i * 0.02, y);
+      EXPECT_TRUE(ekf.TryUpdate(i * 0.02, y));
       ukf.Predict(i * 0.02, u);
-      ukf.Update(i * 0.02, y);
+      EXPECT_TRUE(ukf.TryUpdate(i * 0.02, y));
       sskf.Predict(u);
       sskf.Update(y);
     }
     EXPECT_EQ(g_cpp_alloc_count, 0);
   }
 }
+
+#ifdef CT_USE_HPIPM
+TEST(RealtimeNoMallocTest, HpipmStateAndGeneralConstraintsZeroMalloc) {
+  const int nx = 2;
+  const int nu = 1;
+  const int N = 8;
+  const int ng = 1;
+
+  LQOCProblem prob;
+  prob.Resize(nx, nu, N, ng);
+  for (int k = 0; k <= N; ++k) {
+    prob.Q[k] = Matrix::Identity(nx, nx);
+    prob.q[k].setConstant(0.05);
+    prob.C[k].setOnes();
+    prob.d_lb[k].setConstant(-0.8);
+    prob.d_ub[k].setConstant(0.8);
+  }
+  for (int k = 0; k < N; ++k) {
+    prob.A[k] = Matrix::Identity(nx, nx);
+    prob.A[k](0, 1) = 0.05;
+    prob.B[k] = Vector::Unit(nx, 1) * 0.05;
+    prob.R[k] = Matrix::Identity(nu, nu) * 0.2;
+    prob.r[k].setZero();
+    prob.du_lb[k].setConstant(-0.5);
+    prob.du_ub[k].setConstant(0.5);
+    prob.D[k].setOnes();
+  }
+  for (int k = 1; k <= N; ++k) {
+    prob.dx_lb[k].setConstant(-1.0);
+    prob.dx_ub[k].setConstant(1.0);
+  }
+  prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
+  prob.has_general_constraints = true;
+
+  LQOCProblem::Solution sol;
+  sol.Resize(nx, nu, N);
+  LQOCSolver solver;
+  LQOCSolver::Options opts;
+  opts.backend = LQOCSolver::Backend::kHpipm;
+  opts.freeze_allocations = true;
+  solver.SetOptions(opts);
+  solver.Resize(nx, nu, N, ng);
+
+  {
+    RealtimeNoMallocGuard guard;
+    for (int i = 0; i < 4; ++i) {
+      EXPECT_TRUE(solver.Solve(prob, sol));
+    }
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+}
+#endif
 
 }  // namespace
 }  // namespace ct

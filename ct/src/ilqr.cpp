@@ -138,13 +138,14 @@ double CostModel::EvaluateStage(int stage, double t, const ConstVectorRef& x,
   if (!is_quadratic_) {
     return stage_fn_(t, x, u);
   }
+  const auto stage_idx = stage >= 0 ? static_cast<size_t>(stage) : 0u;
   const Vector& xr =
-      (!x_ref_traj_.empty() && stage < static_cast<int>(x_ref_traj_.size()))
-          ? x_ref_traj_[stage]
+      (!x_ref_traj_.empty() && stage >= 0 && stage_idx < x_ref_traj_.size())
+          ? x_ref_traj_[stage_idx]
           : x_ref_default_;
   const Vector& ur =
-      (!u_ref_traj_.empty() && stage < static_cast<int>(u_ref_traj_.size()))
-          ? u_ref_traj_[stage]
+      (!u_ref_traj_.empty() && stage >= 0 && stage_idx < u_ref_traj_.size())
+          ? u_ref_traj_[stage_idx]
           : u_ref_default_;
   dx_.noalias() = x - xr;
   du_.noalias() = u - ur;
@@ -174,13 +175,14 @@ void CostModel::QuadraticizeStage(int stage, double t, const ConstVectorRef& x,
                                   MatrixRef R, MatrixRef P, VectorRef q,
                                   VectorRef r) const {
   if (is_quadratic_) {
+    const auto stage_idx = stage >= 0 ? static_cast<size_t>(stage) : 0u;
     const Vector& xr =
-        (!x_ref_traj_.empty() && stage < static_cast<int>(x_ref_traj_.size()))
-            ? x_ref_traj_[stage]
+        (!x_ref_traj_.empty() && stage >= 0 && stage_idx < x_ref_traj_.size())
+            ? x_ref_traj_[stage_idx]
             : x_ref_default_;
     const Vector& ur =
-        (!u_ref_traj_.empty() && stage < static_cast<int>(u_ref_traj_.size()))
-            ? u_ref_traj_[stage]
+        (!u_ref_traj_.empty() && stage >= 0 && stage_idx < u_ref_traj_.size())
+            ? u_ref_traj_[stage_idx]
             : u_ref_default_;
     dx_.noalias() = x - xr;
     du_.noalias() = u - ur;
@@ -210,25 +212,92 @@ void CostModel::QuadraticizeStage(int stage, double t, const ConstVectorRef& x,
   R.setZero();
   P.setZero();
 
+  const double eps2 = std::max(1e-4, std::sqrt(fd_eps_) * 0.1);
   for (int i = 0; i < nx_; ++i) {
-    const double h = fd_eps_ * std::max(1.0, std::abs(x(i)));
-    x_pert_(i) = x(i) + h;
+    const double h1 = fd_eps_ * std::max(1.0, std::abs(x(i)));
+    x_pert_(i) = x(i) + h1;
     const double cp = stage_fn_(t, x_pert_, u);
-    x_pert_(i) = x(i) - h;
+    x_pert_(i) = x(i) - h1;
     const double cm = stage_fn_(t, x_pert_, u);
+    q(i) = (cp - cm) / (2.0 * h1);
+
+    const double h2 = eps2 * std::max(1.0, std::abs(x(i)));
+    x_pert_(i) = x(i) + h2;
+    const double cpp = stage_fn_(t, x_pert_, u);
+    x_pert_(i) = x(i) - h2;
+    const double cmm = stage_fn_(t, x_pert_, u);
     x_pert_(i) = x(i);
-    q(i) = (cp - cm) / (2.0 * h);
-    Q(i, i) = std::max(0.0, (cp - 2.0 * c0 + cm) / (h * h));
+    Q(i, i) = (cpp - 2.0 * c0 + cmm) / (h2 * h2);
+
+    for (int j = i + 1; j < nx_; ++j) {
+      const double hj = eps2 * std::max(1.0, std::abs(x(j)));
+      x_pert_(i) = x(i) + h2;
+      x_pert_(j) = x(j) + hj;
+      const double fpp = stage_fn_(t, x_pert_, u);
+      x_pert_(j) = x(j) - hj;
+      const double fpm = stage_fn_(t, x_pert_, u);
+      x_pert_(i) = x(i) - h2;
+      x_pert_(j) = x(j) + hj;
+      const double fmp = stage_fn_(t, x_pert_, u);
+      x_pert_(j) = x(j) - hj;
+      const double fmm = stage_fn_(t, x_pert_, u);
+      x_pert_(i) = x(i);
+      x_pert_(j) = x(j);
+      const double hij = (fpp - fpm - fmp + fmm) / (4.0 * h2 * hj);
+      Q(i, j) = hij;
+      Q(j, i) = hij;
+    }
   }
   for (int i = 0; i < nu_; ++i) {
-    const double h = fd_eps_ * std::max(1.0, std::abs(u(i)));
-    u_pert_(i) = u(i) + h;
+    const double h1 = fd_eps_ * std::max(1.0, std::abs(u(i)));
+    u_pert_(i) = u(i) + h1;
     const double cp = stage_fn_(t, x, u_pert_);
-    u_pert_(i) = u(i) - h;
+    u_pert_(i) = u(i) - h1;
     const double cm = stage_fn_(t, x, u_pert_);
+    r(i) = (cp - cm) / (2.0 * h1);
+
+    const double h2 = eps2 * std::max(1.0, std::abs(u(i)));
+    u_pert_(i) = u(i) + h2;
+    const double cpp = stage_fn_(t, x, u_pert_);
+    u_pert_(i) = u(i) - h2;
+    const double cmm = stage_fn_(t, x, u_pert_);
     u_pert_(i) = u(i);
-    r(i) = (cp - cm) / (2.0 * h);
-    R(i, i) = std::max(1e-6, (cp - 2.0 * c0 + cm) / (h * h));
+    R(i, i) = std::max(1e-6, (cpp - 2.0 * c0 + cmm) / (h2 * h2));
+
+    for (int j = i + 1; j < nu_; ++j) {
+      const double hj = eps2 * std::max(1.0, std::abs(u(j)));
+      u_pert_(i) = u(i) + h2;
+      u_pert_(j) = u(j) + hj;
+      const double fpp = stage_fn_(t, x, u_pert_);
+      u_pert_(j) = u(j) - hj;
+      const double fpm = stage_fn_(t, x, u_pert_);
+      u_pert_(i) = u(i) - h2;
+      u_pert_(j) = u(j) + hj;
+      const double fmp = stage_fn_(t, x, u_pert_);
+      u_pert_(j) = u(j) - hj;
+      const double fmm = stage_fn_(t, x, u_pert_);
+      u_pert_(i) = u(i);
+      u_pert_(j) = u(j);
+      const double hij = (fpp - fpm - fmp + fmm) / (4.0 * h2 * hj);
+      R(i, j) = hij;
+      R(j, i) = hij;
+    }
+    for (int j = 0; j < nx_; ++j) {
+      const double hj = eps2 * std::max(1.0, std::abs(x(j)));
+      u_pert_(i) = u(i) + h2;
+      x_pert_(j) = x(j) + hj;
+      const double fpp = stage_fn_(t, x_pert_, u_pert_);
+      x_pert_(j) = x(j) - hj;
+      const double fpm = stage_fn_(t, x_pert_, u_pert_);
+      u_pert_(i) = u(i) - h2;
+      x_pert_(j) = x(j) + hj;
+      const double fmp = stage_fn_(t, x_pert_, u_pert_);
+      x_pert_(j) = x(j) - hj;
+      const double fmm = stage_fn_(t, x_pert_, u_pert_);
+      u_pert_(i) = u(i);
+      x_pert_(j) = x(j);
+      P(i, j) = (fpp - fpm - fmp + fmm) / (4.0 * h2 * hj);
+    }
   }
 }
 
@@ -252,15 +321,41 @@ void CostModel::QuadraticizeTerminal(double t, const ConstVectorRef& x,
   const double c0 = terminal_fn_(t, x);
   x_pert_ = x;
   Qf.setZero();
+  const double eps2 = std::max(1e-4, std::sqrt(fd_eps_) * 0.1);
   for (int i = 0; i < nx_; ++i) {
-    const double h = fd_eps_ * std::max(1.0, std::abs(x(i)));
-    x_pert_(i) = x(i) + h;
+    const double h1 = fd_eps_ * std::max(1.0, std::abs(x(i)));
+    x_pert_(i) = x(i) + h1;
     const double cp = terminal_fn_(t, x_pert_);
-    x_pert_(i) = x(i) - h;
+    x_pert_(i) = x(i) - h1;
     const double cm = terminal_fn_(t, x_pert_);
+    qf(i) = (cp - cm) / (2.0 * h1);
+
+    const double h2 = eps2 * std::max(1.0, std::abs(x(i)));
+    x_pert_(i) = x(i) + h2;
+    const double cpp = terminal_fn_(t, x_pert_);
+    x_pert_(i) = x(i) - h2;
+    const double cmm = terminal_fn_(t, x_pert_);
     x_pert_(i) = x(i);
-    qf(i) = (cp - cm) / (2.0 * h);
-    Qf(i, i) = std::max(0.0, (cp - 2.0 * c0 + cm) / (h * h));
+    Qf(i, i) = (cpp - 2.0 * c0 + cmm) / (h2 * h2);
+
+    for (int j = i + 1; j < nx_; ++j) {
+      const double hj = eps2 * std::max(1.0, std::abs(x(j)));
+      x_pert_(i) = x(i) + h2;
+      x_pert_(j) = x(j) + hj;
+      const double fpp = terminal_fn_(t, x_pert_);
+      x_pert_(j) = x(j) - hj;
+      const double fpm = terminal_fn_(t, x_pert_);
+      x_pert_(i) = x(i) - h2;
+      x_pert_(j) = x(j) + hj;
+      const double fmp = terminal_fn_(t, x_pert_);
+      x_pert_(j) = x(j) - hj;
+      const double fmm = terminal_fn_(t, x_pert_);
+      x_pert_(i) = x(i);
+      x_pert_(j) = x(j);
+      const double hij = (fpp - fpm - fmp + fmm) / (4.0 * h2 * hj);
+      Qf(i, j) = hij;
+      Qf(j, i) = hij;
+    }
   }
 }
 
@@ -352,7 +447,7 @@ void ILQR::ClearBounds() {
 }
 
 void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
-  if (static_cast<int>(u_init.size()) != horizon_) {
+  if (u_init.size() != static_cast<size_t>(horizon_)) {
     throw std::invalid_argument("u_init size must match horizon");
   }
   for (int k = 0; k < horizon_; ++k) {
@@ -384,6 +479,24 @@ void ILQR::ShiftWarmStart(int shift_steps) {
   for (int k = horizon_ - shift_steps; k < horizon_; ++k) {
     u_nom_[k] = u_nom_[horizon_ - shift_steps - 1];
   }
+}
+
+double ILQR::ComputeStateBoundViolation(
+    const std::vector<Vector>& x_traj) const {
+  if (!has_x_bounds_) {
+    return 0.0;
+  }
+  double viol = 0.0;
+  for (int k = 1; k <= horizon_; ++k) {
+    for (int i = 0; i < nx_; ++i) {
+      if (x_traj[k](i) < x_lb_(i)) {
+        viol += x_lb_(i) - x_traj[k](i);
+      } else if (x_traj[k](i) > x_ub_(i)) {
+        viol += x_traj[k](i) - x_ub_(i);
+      }
+    }
+  }
+  return viol;
 }
 
 void ILQR::ClampInput(VectorRef u) const {
@@ -446,9 +559,13 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
 
   Result res;
   double cost_nom = RolloutNominal(x0, t0);
+  double viol_nom = ComputeStateBoundViolation(x_nom_);
   res.initial_cost = cost_nom;
   res.final_cost = cost_nom;
-
+  for (auto& L : lq_sol_.L) {
+    L.setZero();
+  }
+  bool have_valid_qp = false;
   double lm_reg = opts_.lm_init;
 
   for (int iter = 0; iter < opts_.max_iterations; ++iter) {
@@ -486,6 +603,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       lq_solver_.SetOptions(lq_opts);
       if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
         lq_ok = true;
+        have_valid_qp = true;
         break;
       }
       lm_reg = std::max(lm_reg, opts_.lm_init) * opts_.lm_factor;
@@ -499,21 +617,31 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       max_du = std::max(max_du, lq_sol_.du[k].lpNorm<Eigen::Infinity>());
     }
     res.final_step_norm = max_du;
-    if (max_du < opts_.step_tolerance) {
+    if (max_du < opts_.step_tolerance && viol_nom <= 1e-6) {
       res.converged = true;
       res.iterations = iter;
       break;
     }
 
+    constexpr double kStatePenalty = 1e4;
+    const double merit_nom = cost_nom + kStatePenalty * viol_nom;
     bool accepted = false;
     double alpha = 1.0;
     double best_cost = cost_nom;
+    double best_viol = viol_nom;
     while (alpha >= opts_.line_search_min_alpha) {
       const double cost_try = RolloutCandidate(x0, t0, alpha);
-      if (cost_try < cost_nom) {
-        accepted = true;
-        best_cost = cost_try;
-        break;
+      if (std::isfinite(cost_try)) {
+        const double viol_try = ComputeStateBoundViolation(x_try_);
+        const double merit_try = cost_try + kStatePenalty * viol_try;
+        const bool improved =
+            has_x_bounds_ ? (merit_try < merit_nom) : (cost_try < cost_nom);
+        if (improved) {
+          accepted = true;
+          best_cost = cost_try;
+          best_viol = viol_try;
+          break;
+        }
       }
       alpha *= opts_.line_search_decay;
     }
@@ -524,11 +652,13 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       const double rel_improv =
           (cost_nom - best_cost) / std::max(1.0, std::abs(cost_nom));
       cost_nom = best_cost;
+      viol_nom = best_viol;
       res.final_cost = cost_nom;
       res.iterations = iter + 1;
       lm_reg = std::max(opts_.lm_init, lm_reg / opts_.lm_factor);
 
-      if (rel_improv < opts_.cost_tolerance) {
+      if (rel_improv >= 0.0 && rel_improv < opts_.cost_tolerance &&
+          viol_nom <= 1e-6) {
         res.converged = true;
         break;
       }
@@ -542,6 +672,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   }
 
   for (int k = 0; k < horizon_; ++k) {
+    if (!have_valid_qp) {
+      lq_sol_.L[k].setZero();
+    }
     policy.SetTimeStep(k, t0 + static_cast<double>(k) * dt_, x_nom_[k],
                        u_nom_[k], lq_sol_.L[k]);
   }

@@ -1,4 +1,6 @@
-# Import interface compile definitions from ext_target as CMake options.
+option(CT_STRICT_WARNINGS "Enable strict warnings (-Wall -Wextra -Wpedantic -Wshadow -Werror) on ct::ct targets" ON)
+option(CT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+
 function(importInterfaceCompileDefinitionsAsOptions ext_target)
   get_property(_if_compile_defs TARGET ${ext_target}
     PROPERTY INTERFACE_COMPILE_DEFINITIONS)
@@ -8,12 +10,37 @@ function(importInterfaceCompileDefinitionsAsOptions ext_target)
   endforeach()
 endfunction()
 
-# Apply internal warning flags only to Control Toolbox build targets
-# (examples, tests, compiled libraries) so consumer targets stay unaffected.
+function(ct_apply_sanitizer_options target_name)
+  if(CT_ENABLE_SANITIZERS AND TARGET ${target_name})
+    target_compile_options(${target_name} PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all>
+    )
+    target_link_options(${target_name} PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-fsanitize=address,undefined>
+    )
+  endif()
+endfunction()
+
+# Legacy modules (ct_core, ct_optcon): keep -Wall clean with Boost/Eigen.
 function(ct_apply_internal_compile_options target_name)
   if(TARGET ${target_name})
     target_compile_options(${target_name} PRIVATE
       $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wno-unknown-pragmas>
     )
+    ct_apply_sanitizer_options(${target_name})
+  endif()
+endfunction()
+
+# Modern ct::ct targets: strict zero-warning enforcement.
+function(ct_apply_strict_compile_options target_name)
+  if(TARGET ${target_name})
+    if(CT_STRICT_WARNINGS)
+      target_compile_options(${target_name} PRIVATE
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wshadow -Werror -Wno-unknown-pragmas>
+      )
+    else()
+      ct_apply_internal_compile_options(${target_name})
+    endif()
+    ct_apply_sanitizer_options(${target_name})
   endif()
 endfunction()

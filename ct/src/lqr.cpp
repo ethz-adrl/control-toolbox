@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <Eigen/Eigenvalues>
+#include <complex>
 #include <stdexcept>
 
 namespace ct {
@@ -19,11 +21,112 @@ void ValidateLqrShapes(const ConstMatrixRef& A, const ConstMatrixRef& B,
   detail::CheckPositive(static_cast<int>(nu), "nu");
   detail::CheckShape(Q, nx, nx, "Q");
   detail::CheckShape(R, nu, nu, "R");
+  detail::CheckFinite(A, "A");
+  detail::CheckFinite(B, "B");
+  detail::CheckFinite(Q, "Q");
+  detail::CheckFinite(R, "R");
   if (N != nullptr) {
     detail::CheckShape(*N, nx, nu, "N");
+    detail::CheckFinite(*N, "N");
   }
   detail::CheckShape(K, nu, nx, "K");
   detail::CheckShape(P, nx, nx, "P");
+}
+
+// Reorders stable eigenvalues (Re < -tol) to top-left nx x nx via unitary
+// Givens swaps and solves P = Re(U21 * U11^-1) for the stabilizing CARE root.
+bool SolveCareComplexSchur(const Matrix& H, int nx, MatrixRef P) {
+  const auto n = static_cast<Eigen::Index>(nx);
+  const Eigen::Index two_n = 2 * n;
+  Eigen::ComplexSchur<Matrix> schur(H, true);
+  if (schur.info() != Eigen::Success) {
+    return false;
+  }
+
+  using CMat = Eigen::MatrixXcd;
+  using Complex = std::complex<double>;
+  CMat T = schur.matrixT();
+  CMat U = schur.matrixU();
+
+  const double scale = std::max(1.0, H.cwiseAbs().maxCoeff());
+  const double eig_tol = 1e-11 * scale;
+
+  auto is_stable = [eig_tol](const Complex& z) { return z.real() < -eig_tol; };
+
+  Eigen::Index stable_count = 0;
+  for (Eigen::Index k = 0; k < two_n; ++k) {
+    if (is_stable(T(k, k))) {
+      ++stable_count;
+    }
+  }
+  if (stable_count != n) {
+    return false;
+  }
+
+  for (Eigen::Index target = 0; target < n; ++target) {
+    if (is_stable(T(target, target))) {
+      continue;
+    }
+    Eigen::Index src = target + 1;
+    while (src < two_n && !is_stable(T(src, src))) {
+      ++src;
+    }
+    if (src >= two_n) {
+      return false;
+    }
+    for (Eigen::Index j = src; j > target; --j) {
+      const Eigen::Index i = j - 1;
+      const Complex lam1 = T(i, i);
+      const Complex lam2 = T(j, j);
+      const Complex t12 = T(i, j);
+      Complex v1 = t12;
+      Complex v2 = lam2 - lam1;
+      const double norm = std::hypot(std::abs(v1), std::abs(v2));
+      if (norm <= 0.0) {
+        return false;
+      }
+      v1 /= norm;
+      v2 /= norm;
+
+      Eigen::Matrix2cd G;
+      G(0, 0) = v1;
+      G(1, 0) = v2;
+      G(0, 1) = -std::conj(v2);
+      G(1, 1) = std::conj(v1);
+
+      T.middleRows(i, 2) = G.adjoint() * T.middleRows(i, 2);
+      T.middleCols(i, 2) = T.middleCols(i, 2) * G;
+      T(j, i) = Complex(0.0, 0.0);
+      U.middleCols(i, 2) = U.middleCols(i, 2) * G;
+    }
+  }
+
+  const CMat U11 = U.topLeftCorner(n, n);
+  const CMat U21 = U.bottomLeftCorner(n, n);
+  // Solve (U11^T) P^T = U21^T -> P = (U21 * U11^-1).real().
+  Eigen::PartialPivLU<CMat> lu_u11t(U11.transpose());
+  if (lu_u11t.matrixLU().diagonal().cwiseAbs().minCoeff() <= 1e-13) {
+    return false;
+  }
+  const CMat P_c = lu_u11t.solve(U21.transpose()).transpose();
+  P = 0.5 * (P_c.real() + P_c.real().transpose());
+  return P.allFinite();
+}
+
+double ComputeCareRelativeResidual(const ConstMatrixRef& A,
+                                   const ConstMatrixRef& Q_sym,
+                                   const ConstMatrixRef& S,
+                                   const ConstMatrixRef& P, Matrix& res,
+                                   Matrix& tmp) {
+  res.noalias() = A.transpose() * P;
+  res.noalias() += P * A;
+  tmp.noalias() = P * S;
+  res.noalias() -= tmp * P;
+  res += Q_sym;
+  const double denom =
+      std::max({1.0, Q_sym.cwiseAbs().maxCoeff(),
+                A.cwiseAbs().maxCoeff() * P.cwiseAbs().maxCoeff()});
+  return res.cwiseAbs().maxCoeff() / denom;
 }
 
 }  // namespace
@@ -39,26 +142,33 @@ void CARE::Resize(int nx, int nu) {
   nx_ = nx;
   nu_ = nu;
 
-  A_eff_.resize(nx, nx);
-  Q_eff_.resize(nx, nx);
-  R_inv_B_T_.resize(nu, nx);
-  R_inv_N_T_.resize(nu, nx);
-  S_.resize(nx, nx);
-  H_.resize(2 * nx, 2 * nx);
-  Z_.resize(2 * nx, 2 * nx);
-  Z_inv_.resize(2 * nx, 2 * nx);
-  I_2n_ = Matrix::Identity(2 * nx, 2 * nx);
-  Z_next_.resize(2 * nx, 2 * nx);
-  ls_A_.resize(2 * nx, nx);
-  ls_B_.resize(2 * nx, nx);
-  normal_mat_.resize(nx, nx);
-  normal_rhs_.resize(nx, nx);
-  B_T_P_.resize(nu, nx);
+  const auto n = static_cast<Eigen::Index>(nx);
+  const auto m = static_cast<Eigen::Index>(nu);
+  const Eigen::Index two_n = 2 * n;
 
-  r_llt_ = Eigen::LLT<Matrix>(nu);
-  h_lu_ = Eigen::PartialPivLU<Matrix>(2 * nx);
-  normal_llt_ = Eigen::LLT<Matrix>(nx);
-  qr_solver_ = Eigen::ColPivHouseholderQR<Matrix>(2 * nx, nx);
+  A_eff_.resize(n, n);
+  Q_eff_.resize(n, n);
+  Q_sym_.resize(n, n);
+  R_inv_B_T_.resize(m, n);
+  R_inv_N_T_.resize(m, n);
+  S_.resize(n, n);
+  H_.resize(two_n, two_n);
+  Z_.resize(two_n, two_n);
+  Z_inv_.resize(two_n, two_n);
+  I_2n_ = Matrix::Identity(two_n, two_n);
+  Z_next_.resize(two_n, two_n);
+  ls_A_.resize(two_n, n);
+  ls_B_.resize(two_n, n);
+  normal_mat_.resize(n, n);
+  normal_rhs_.resize(n, n);
+  B_T_P_.resize(m, n);
+  res_.resize(n, n);
+  tmp_nx_nx_.resize(n, n);
+
+  r_llt_.compute(Matrix::Identity(m, m));
+  h_lu_ = Eigen::PartialPivLU<Matrix>(two_n);
+  normal_llt_.compute(Matrix::Identity(n, n));
+  qr_solver_ = Eigen::ColPivHouseholderQR<Matrix>(two_n, n);
 }
 
 void CARE::EnsureSize(int nx, int nu) const {
@@ -84,17 +194,26 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
   S_.noalias() = B * R_inv_B_T_;
   S_ = 0.5 * (S_ + S_.transpose());
 
-  // Hamiltonian matrix H = [[A, -S], [-Q, -A^T]].
+  // Hamiltonian matrix H = [[A, -S], [-Q_sym, -A^T]].
+  // Note: A and Q may alias A_eff_ and Q_eff_ when called from the N overload.
+  tmp_nx_nx_ = Q.transpose();
+  Q_sym_ = 0.5 * (Q + tmp_nx_nx_);
   H_.topLeftCorner(nx, nx) = A;
   H_.topRightCorner(nx, nx) = -S_;
-  H_.bottomLeftCorner(nx, nx) = -0.5 * (Q + Q.transpose());
+  H_.bottomLeftCorner(nx, nx) = -Q_sym_;
   H_.bottomRightCorner(nx, nx) = -A.transpose();
 
   Z_ = H_;
   bool converged = false;
   for (int iter = 0; iter < opts.max_iterations; ++iter) {
     h_lu_.compute(Z_);
+    if (h_lu_.matrixLU().diagonal().cwiseAbs().minCoeff() <= 1e-14) {
+      break;
+    }
     Z_inv_.noalias() = h_lu_.solve(I_2n_);
+    if (!Z_inv_.allFinite()) {
+      break;
+    }
     double scale = 1.0;
     if (opts.determinant_scaling) {
       const double norm_z = Z_.norm();
@@ -114,31 +233,57 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
     }
   }
 
-  // (Z + I) * [I; P] = 0 -> [Z12; Z22 + I] * P = -[Z11 + I; Z21].
-  ls_A_.topRows(nx) = Z_.topRightCorner(nx, nx);
-  ls_A_.bottomRows(nx) = Z_.bottomRightCorner(nx, nx);
-  ls_A_.bottomRows(nx).diagonal().array() += 1.0;
+  bool solved_p = false;
+  if (converged) {
+    // (Z + I) * [I; P] = 0 -> [Z12; Z22 + I] * P = -[Z11 + I; Z21].
+    ls_A_.topRows(nx) = Z_.topRightCorner(nx, nx);
+    ls_A_.bottomRows(nx) = Z_.bottomRightCorner(nx, nx);
+    ls_A_.bottomRows(nx).diagonal().array() += 1.0;
 
-  ls_B_.topRows(nx) = -Z_.topLeftCorner(nx, nx);
-  ls_B_.topRows(nx).diagonal().array() -= 1.0;
-  ls_B_.bottomRows(nx) = -Z_.bottomLeftCorner(nx, nx);
+    ls_B_.topRows(nx) = -Z_.topLeftCorner(nx, nx);
+    ls_B_.topRows(nx).diagonal().array() -= 1.0;
+    ls_B_.bottomRows(nx) = -Z_.bottomLeftCorner(nx, nx);
 
-  normal_mat_.noalias() = ls_A_.transpose() * ls_A_;
-  normal_mat_ = 0.5 * (normal_mat_ + normal_mat_.transpose());
-  normal_rhs_.noalias() = ls_A_.transpose() * ls_B_;
-  normal_llt_.compute(normal_mat_);
-  if (normal_llt_.info() == Eigen::Success) {
-    P.noalias() = normal_llt_.solve(normal_rhs_);
-  } else {
-    qr_solver_.compute(ls_A_);
-    P.noalias() = qr_solver_.solve(ls_B_);
+    // Zero-allocation normal-equations LLT fast path, verified by residual.
+    normal_mat_.noalias() = ls_A_.transpose() * ls_A_;
+    normal_rhs_ = normal_mat_.transpose();
+    normal_mat_ = 0.5 * (normal_mat_ + normal_rhs_);
+    normal_rhs_.noalias() = ls_A_.transpose() * ls_B_;
+    normal_llt_.compute(normal_mat_);
+    if (normal_llt_.info() == Eigen::Success) {
+      normal_llt_.solveInPlace(normal_rhs_);
+      P = normal_rhs_;
+      tmp_nx_nx_ = P.transpose();
+      P = 0.5 * (P + tmp_nx_nx_);
+      solved_p =
+          P.allFinite() && ComputeCareRelativeResidual(A, Q_sym_, S_, P, res_,
+                                                       tmp_nx_nx_) <= 1e-6;
+    }
+    if (!solved_p) {
+      qr_solver_.compute(ls_A_);
+      P = qr_solver_.solve(ls_B_);
+      tmp_nx_nx_ = P.transpose();
+      P = 0.5 * (P + tmp_nx_nx_);
+      solved_p =
+          P.allFinite() && ComputeCareRelativeResidual(A, Q_sym_, S_, P, res_,
+                                                       tmp_nx_nx_) <= 1e-6;
+    }
   }
-  P = 0.5 * (P + P.transpose());
+
+  bool ok = solved_p;
+  if (!ok) {
+    ok =
+        SolveCareComplexSchur(H_, nx, P) &&
+        ComputeCareRelativeResidual(A, Q_sym_, S_, P, res_, tmp_nx_nx_) <= 1e-5;
+  }
+  if (!ok) {
+    return false;
+  }
 
   B_T_P_.noalias() = B.transpose() * P;
   K = B_T_P_;
   r_llt_.solveInPlace(K);
-  return converged && P.allFinite() && K.allFinite();
+  return P.allFinite() && K.allFinite();
 }
 
 bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
@@ -207,7 +352,7 @@ void DARE::Resize(int nx, int nu) {
   A_eff_.resize(nx, nx);
   Q_eff_.resize(nx, nx);
 
-  llt_nu_ = Eigen::LLT<Matrix>(nu);
+  llt_nu_.compute(Matrix::Identity(nu, nu));
   lu_nx_ = Eigen::PartialPivLU<Matrix>(nx);
 }
 

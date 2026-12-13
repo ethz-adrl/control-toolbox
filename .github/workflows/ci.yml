@@ -1,0 +1,122 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - master
+      - main
+      - v4*
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  format-and-tidy:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install lint and core dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake clang clang-format clang-tidy libeigen3-dev libgtest-dev
+      - name: Configure ct preset
+        run: cmake --preset ct -DCT_ENABLE_HPIPM=OFF -DCT_ENABLE_MUJOCO=OFF
+      - name: Check clang-format
+        run: cmake --build build/ct --target check-format
+      - name: Check clang-tidy
+        run: cmake --build build/ct --target check-tidy
+
+  ct-core-and-sanitizers:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc-strict-hpipm
+            preset: ct
+            extra_args: ""
+          - name: clang-strict-hpipm
+            preset: clang
+            extra_args: ""
+          - name: asan-ubsan-hpipm
+            preset: asan
+            extra_args: ""
+          - name: shared-no-hpipm
+            preset: ct
+            extra_args: "-DBUILD_SHARED_LIBS=ON -DCT_ENABLE_HPIPM=OFF"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install core deps and HPIPM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake clang git libeigen3-dev libgtest-dev
+          ./ct/install_hpipm.sh
+      - name: Configure and build (${{ matrix.name }})
+        run: |
+          cmake --preset ${{ matrix.preset }} ${{ matrix.extra_args }}
+          cmake --build --preset ${{ matrix.preset }}
+      - name: Run CTest (${{ matrix.name }})
+        run: ctest --preset ${{ matrix.preset }} --timeout 60 --output-on-failure
+      - name: Verify cmake --install & find_package(ct)
+        if: matrix.preset == 'ct'
+        run: |
+          cmake --install build/${{ matrix.preset }} --prefix /tmp/ct_pkg
+          mkdir -p /tmp/ct_consumer && cd /tmp/ct_consumer
+          cat > CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.20)
+          project(ct_consumer CXX)
+          find_package(ct REQUIRED CONFIG)
+          add_executable(app main.cpp)
+          target_link_libraries(app PRIVATE ct::ct)
+          EOF
+          cat > main.cpp <<'EOF'
+          #include "ct/ct.hpp"
+          int main() {
+            ct::Matrix A(2, 2); A << 0, 1, -2, -0.3;
+            ct::Matrix B(2, 1); B << 0, 1;
+            auto res = ct::Lqr(A, B, ct::Matrix::Identity(2, 2), ct::Matrix::Identity(1, 1));
+            return res.converged ? 0 : 1;
+          }
+          EOF
+          cmake -S . -B build -DCMAKE_PREFIX_PATH=/tmp/ct_pkg
+          cmake --build build
+          ./build/app
+
+  python-and-cli:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Python build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git libeigen3-dev python3-dev python3-pip python3-venv
+          ./ct/install_hpipm.sh
+      - name: Build CLI and run JSON tests
+        run: |
+          cmake --preset ct
+          cmake --build --preset ct --target ct-solve
+          ./build/ct/ct/ct-solve --mode lqr <<< '{"A":[[0,1],[0,0]],"B":[[0],[1]],"Q":[[1,0],[0,1]],"R":[[1]]}'
+          ./build/ct/ct/ct-solve --mode dlqr <<< '{"A":[[1,0.1],[0,1]],"B":[[0.005],[0.1]],"Q":[[1,0],[0,1]],"R":[[0.1]]}'
+          ! ./build/ct/ct/ct-solve --mode lqr <<< '{"A":[[1]]}'
+      - name: Build Python wheel & run pytest
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/python -m pip install --upgrade pip scikit-build-core nanobind numpy pytest
+          /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps .
+          /tmp/venv/bin/python -m pytest -v ct/python/tests
+
+  legacy-ct-core-optcon:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install full dependencies & HPIPM
+        run: |
+          ./ct/install_deps.sh --full
+          sudo apt-get install -y libgtest-dev
+          ./ct/install_hpipm.sh
+      - name: Configure, build, and test full dev preset
+        run: |
+          cmake --preset dev
+          cmake --build --preset dev
+          ctest --preset dev --timeout 60 --output-on-failure

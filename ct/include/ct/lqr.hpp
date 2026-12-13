@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "ct/types.hpp"
 
 namespace ct {
@@ -29,8 +31,8 @@ class CARE {
   CARE(int nx, int nu);
 
   void Resize(int nx, int nu);
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
 
   bool Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
              const ConstMatrixRef& Q, const ConstMatrixRef& R, MatrixRef K,
@@ -62,6 +64,7 @@ class CARE {
 
   mutable Matrix A_eff_;
   mutable Matrix Q_eff_;
+  mutable Matrix Q_sym_;
   mutable Matrix R_inv_B_T_;
   mutable Matrix R_inv_N_T_;
   mutable Matrix S_;
@@ -75,10 +78,12 @@ class CARE {
   mutable Matrix normal_mat_;
   mutable Matrix normal_rhs_;
   mutable Matrix B_T_P_;
+  mutable Matrix res_;
+  mutable Matrix tmp_nx_nx_;
 
-  mutable Eigen::LLT<Matrix> r_llt_;
+  mutable Eigen::LLT<Matrix> r_llt_{Matrix::Zero(0, 0)};
   mutable Eigen::PartialPivLU<Matrix> h_lu_;
-  mutable Eigen::LLT<Matrix> normal_llt_;
+  mutable Eigen::LLT<Matrix> normal_llt_{Matrix::Zero(0, 0)};
   mutable Eigen::ColPivHouseholderQR<Matrix> qr_solver_;
 };
 
@@ -89,7 +94,7 @@ class CARE {
 /// value iteration with zero runtime allocations after Resize(nx, nu).
 class DARE {
  public:
-  enum class Method {
+  enum class Method : std::uint8_t {
     kDoubling,
     kValueIteration,
   };
@@ -105,8 +110,8 @@ class DARE {
   DARE(int nx, int nu);
 
   void Resize(int nx, int nu);
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
 
   bool Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
              const ConstMatrixRef& Q, const ConstMatrixRef& R, MatrixRef K,
@@ -175,22 +180,22 @@ class DARE {
   mutable Matrix A_eff_;
   mutable Matrix Q_eff_;
 
-  mutable Eigen::LLT<Matrix> llt_nu_;
+  mutable Eigen::LLT<Matrix> llt_nu_{Matrix::Zero(0, 0)};
   mutable Eigen::PartialPivLU<Matrix> lu_nx_;
 };
 
-LqrResult Lqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
-              const ConstMatrixRef& Q, const ConstMatrixRef& R);
+[[nodiscard]] LqrResult Lqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                            const ConstMatrixRef& Q, const ConstMatrixRef& R);
 
-LqrResult Lqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
-              const ConstMatrixRef& Q, const ConstMatrixRef& R,
-              const ConstMatrixRef& N);
+[[nodiscard]] LqrResult Lqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                            const ConstMatrixRef& Q, const ConstMatrixRef& R,
+                            const ConstMatrixRef& N);
 
-LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
-               const ConstMatrixRef& Q, const ConstMatrixRef& R);
+[[nodiscard]] LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                             const ConstMatrixRef& Q, const ConstMatrixRef& R);
 
-LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
-               const ConstMatrixRef& Q, const ConstMatrixRef& R,
-               const ConstMatrixRef& N);
+[[nodiscard]] LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                             const ConstMatrixRef& Q, const ConstMatrixRef& R,
+                             const ConstMatrixRef& N);
 
 }  // namespace ct

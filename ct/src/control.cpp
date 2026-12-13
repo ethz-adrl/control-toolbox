@@ -186,8 +186,8 @@ void StateFeedbackPolicy::Evaluate(double t, const ConstVectorRef& x,
     return;
   }
 
-  auto upper = std::upper_bound(t_.begin(), t_.end(), t);
-  const size_t idx_hi = static_cast<size_t>(std::distance(t_.begin(), upper));
+  auto upper = std::ranges::upper_bound(t_, t);
+  const auto idx_hi = static_cast<size_t>(std::distance(t_.begin(), upper));
   const size_t idx_lo = idx_hi - 1;
 
   if (interp_ == InterpolationType::kZeroOrderHold ||

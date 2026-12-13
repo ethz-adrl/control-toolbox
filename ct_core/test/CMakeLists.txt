@@ -2,7 +2,8 @@ macro(package_add_test TESTNAME)
   add_executable(${TESTNAME} ${ARGN})
   target_link_libraries(${TESTNAME} PRIVATE GTest::gtest GTest::gtest_main ct::core)
   ct_apply_internal_compile_options(${TESTNAME})
-  add_test(NAME ${TESTNAME} COMMAND ${TESTNAME})
+  add_test(NAME ${TESTNAME} COMMAND ${TESTNAME}
+    WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}")
   set_target_properties(${TESTNAME} PROPERTIES FOLDER test)
   list(APPEND UNIT_TEST_TARGETS ${TESTNAME})
 endmacro()
@@ -34,8 +35,8 @@ if(BUILD_TESTS)
   add_custom_target(run_ct_core_tests DEPENDS ${UNIT_TEST_TARGETS})
   add_custom_command(TARGET run_ct_core_tests
     COMMENT "Running ct_core unit tests"
-    POST_BUILD COMMAND ${PROJECT_SOURCE_DIR}/../ct/run_tests.py
-      ${CMAKE_CURRENT_BINARY_DIR} ${UNIT_TEST_TARGETS}
+    POST_BUILD COMMAND ${CMAKE_CTEST_COMMAND}
+      --test-dir "${CMAKE_CURRENT_BINARY_DIR}" --output-on-failure
     WORKING_DIRECTORY ${CMAKE_BINARY_DIR}
   )
 

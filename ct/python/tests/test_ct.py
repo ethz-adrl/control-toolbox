@@ -107,3 +107,17 @@ def test_mujoco_cartpole_mpc():
         u0, _ = mpc.step(k * mj.timestep, x)
         x = dyn.evaluate(k * mj.timestep, x, u0)
     assert abs(x[1]) < 0.05
+
+
+def test_python_callback_validation_and_stubs():
+    import pathlib
+
+    pkg_dir = pathlib.Path(ct.__file__).parent
+    assert (pkg_dir / "_ct.pyi").exists()
+    assert (pkg_dir / "py.typed").exists()
+
+    bad_dyn = ct.DiscreteDynamics.from_callable(
+        2, 1, lambda t, x, u: np.array([1.0])  # wrong size: expected 2
+    )
+    with pytest.raises(ValueError):
+        bad_dyn.evaluate(0.0, np.zeros(2), np.zeros(1))

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <limits>
 #include <vector>
 
@@ -31,10 +32,10 @@ class PID {
   explicit PID(const Parameters& params);
 
   void SetParameters(const Parameters& params);
-  const Parameters& parameters() const { return params_; }
+  [[nodiscard]] const Parameters& parameters() const { return params_; }
 
   void SetSetpoint(double state, double derivative = 0.0);
-  const Setpoint& setpoint() const { return setpoint_; }
+  [[nodiscard]] const Setpoint& setpoint() const { return setpoint_; }
 
   void Reset(double initial_state = 0.0, double initial_integral = 0.0);
 
@@ -44,7 +45,7 @@ class PID {
   /// Computes control output estimating the derivative via backward difference.
   double ComputeFromState(double state, double dt = -1.0);
 
-  double integral_error() const { return integral_error_; }
+  [[nodiscard]] double integral_error() const { return integral_error_; }
 
  private:
   double ApplyControl(double error, double d_error, double dt);
@@ -56,7 +57,7 @@ class PID {
   bool has_previous_state_ = false;
 };
 
-enum class InterpolationType {
+enum class InterpolationType : std::uint8_t {
   kZeroOrderHold,
   kLinear,
 };
@@ -82,16 +83,16 @@ class StateFeedbackPolicy {
                    const ConstVectorRef& u_ff, const ConstMatrixRef& K);
 
   void set_interpolation(InterpolationType interp) { interp_ = interp; }
-  InterpolationType interpolation() const { return interp_; }
+  [[nodiscard]] InterpolationType interpolation() const { return interp_; }
 
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
-  int num_steps() const { return num_steps_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] int num_steps() const { return num_steps_; }
 
-  const std::vector<double>& time() const { return t_; }
-  const std::vector<Vector>& x_ref() const { return x_ref_; }
-  const std::vector<Vector>& u_ff() const { return u_ff_; }
-  const std::vector<Matrix>& K() const { return K_; }
+  [[nodiscard]] const std::vector<double>& time() const { return t_; }
+  [[nodiscard]] const std::vector<Vector>& x_ref() const { return x_ref_; }
+  [[nodiscard]] const std::vector<Vector>& u_ff() const { return u_ff_; }
+  [[nodiscard]] const std::vector<Matrix>& K() const { return K_; }
 
   void Evaluate(double t, const ConstVectorRef& x, VectorRef u) const;
 

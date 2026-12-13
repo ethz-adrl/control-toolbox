@@ -47,12 +47,14 @@ class CostModel {
   void SetTrajectoryReference(std::vector<Vector> x_ref,
                               std::vector<Vector> u_ref);
 
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
 
-  double EvaluateStage(int stage, double t, const ConstVectorRef& x,
-                       const ConstVectorRef& u) const;
-  double EvaluateTerminal(double t, const ConstVectorRef& x) const;
+  [[nodiscard]] double EvaluateStage(int stage, double t,
+                                     const ConstVectorRef& x,
+                                     const ConstVectorRef& u) const;
+  [[nodiscard]] double EvaluateTerminal(double t,
+                                        const ConstVectorRef& x) const;
 
   void QuadraticizeStage(int stage, double t, const ConstVectorRef& x,
                          const ConstVectorRef& u, MatrixRef Q, MatrixRef R,
@@ -126,7 +128,7 @@ class ILQR {
   void Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
                  double dt, const Options& opts);
   void SetOptions(const Options& opts);
-  const Options& options() const { return opts_; }
+  [[nodiscard]] const Options& options() const { return opts_; }
 
   void SetInputBounds(const ConstVectorRef& u_lb, const ConstVectorRef& u_ub);
   void SetStateBounds(const ConstVectorRef& x_lb, const ConstVectorRef& x_ub);
@@ -137,24 +139,31 @@ class ILQR {
   void ShiftWarmStart(int shift_steps);
 
   CostModel& cost_model() { return cost_; }
-  const CostModel& cost_model() const { return cost_; }
+  [[nodiscard]] const CostModel& cost_model() const { return cost_; }
 
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
-  int horizon() const { return horizon_; }
-  double dt() const { return dt_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] int horizon() const { return horizon_; }
+  [[nodiscard]] double dt() const { return dt_; }
 
   Result Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                double t0 = 0.0);
 
-  const std::vector<Vector>& x_trajectory() const { return x_nom_; }
-  const std::vector<Vector>& u_trajectory() const { return u_nom_; }
-  const std::vector<Matrix>& feedback_gains() const { return lq_sol_.L; }
+  [[nodiscard]] const std::vector<Vector>& x_trajectory() const {
+    return x_nom_;
+  }
+  [[nodiscard]] const std::vector<Vector>& u_trajectory() const {
+    return u_nom_;
+  }
+  [[nodiscard]] const std::vector<Matrix>& feedback_gains() const {
+    return lq_sol_.L;
+  }
 
  private:
   void AllocateWorkspace();
   double RolloutNominal(const ConstVectorRef& x0, double t0);
   double RolloutCandidate(const ConstVectorRef& x0, double t0, double alpha);
+  double ComputeStateBoundViolation(const std::vector<Vector>& x_traj) const;
   void ClampInput(VectorRef u) const;
 
   DiscreteDynamics dynamics_;

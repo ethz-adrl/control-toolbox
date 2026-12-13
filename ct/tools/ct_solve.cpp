@@ -1,4 +1,5 @@
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -13,7 +14,9 @@
 
 namespace {
 
-// Minimal self-contained JSON parser to keep ct-solve zero-dependency.
+constexpr int kMaxJsonDepth = 64;
+constexpr int kMaxHorizon = 10000;
+
 struct JsonValue;
 using JsonArray = std::vector<JsonValue>;
 using JsonObject = std::map<std::string, JsonValue>;
@@ -22,24 +25,32 @@ struct JsonValue {
   std::variant<std::nullptr_t, bool, double, std::string, JsonArray, JsonObject>
       data;
 
-  bool IsObject() const { return std::holds_alternative<JsonObject>(data); }
-  bool IsArray() const { return std::holds_alternative<JsonArray>(data); }
-  bool IsNumber() const { return std::holds_alternative<double>(data); }
-  bool IsString() const { return std::holds_alternative<std::string>(data); }
+  [[nodiscard]] bool IsObject() const {
+    return std::holds_alternative<JsonObject>(data);
+  }
+  [[nodiscard]] bool IsArray() const {
+    return std::holds_alternative<JsonArray>(data);
+  }
+  [[nodiscard]] bool IsNumber() const {
+    return std::holds_alternative<double>(data);
+  }
+  [[nodiscard]] bool IsString() const {
+    return std::holds_alternative<std::string>(data);
+  }
 
-  const JsonObject& AsObject() const {
+  [[nodiscard]] const JsonObject& AsObject() const {
     if (!IsObject()) throw std::invalid_argument("Expected JSON object");
     return std::get<JsonObject>(data);
   }
-  const JsonArray& AsArray() const {
+  [[nodiscard]] const JsonArray& AsArray() const {
     if (!IsArray()) throw std::invalid_argument("Expected JSON array");
     return std::get<JsonArray>(data);
   }
-  double AsNumber() const {
+  [[nodiscard]] double AsNumber() const {
     if (!IsNumber()) throw std::invalid_argument("Expected JSON number");
     return std::get<double>(data);
   }
-  const std::string& AsString() const {
+  [[nodiscard]] const std::string& AsString() const {
     if (!IsString()) throw std::invalid_argument("Expected JSON string");
     return std::get<std::string>(data);
   }
@@ -51,7 +62,7 @@ class JsonParser {
 
   JsonValue Parse() {
     SkipWs();
-    JsonValue v = ParseValue();
+    JsonValue v = ParseValue(0);
     SkipWs();
     if (pos_ != s_.size()) {
       throw std::invalid_argument("Trailing characters in JSON input");
@@ -67,9 +78,10 @@ class JsonParser {
     }
   }
 
-  char Peek() const {
-    if (pos_ >= s_.size())
+  [[nodiscard]] char Peek() const {
+    if (pos_ >= s_.size()) {
       throw std::invalid_argument("Unexpected end of JSON");
+    }
     return s_[pos_];
   }
 
@@ -79,11 +91,14 @@ class JsonParser {
     return c;
   }
 
-  JsonValue ParseValue() {
+  JsonValue ParseValue(int depth) {
+    if (depth > kMaxJsonDepth) {
+      throw std::invalid_argument("JSON nesting exceeds maximum depth");
+    }
     SkipWs();
     char c = Peek();
-    if (c == '{') return ParseObject();
-    if (c == '[') return ParseArray();
+    if (c == '{') return ParseObject(depth + 1);
+    if (c == '[') return ParseArray(depth + 1);
     if (c == '"') return JsonValue{ParseString()};
     if (c == 't') {
       Expect("true");
@@ -101,7 +116,7 @@ class JsonParser {
   }
 
   void Expect(const char* lit) {
-    for (const char* p = lit; *p; ++p) {
+    for (const char* p = lit; *p != '\0'; ++p) {
       if (Get() != *p) {
         throw std::invalid_argument(std::string("Expected ") + lit);
       }
@@ -116,12 +131,15 @@ class JsonParser {
       if (c == '"') return out;
       if (c == '\\') {
         char esc = Get();
-        if (esc == 'n')
+        if (esc == 'n') {
           out += '\n';
-        else if (esc == 't')
+        } else if (esc == 't') {
           out += '\t';
-        else
+        } else if (esc == 'r') {
+          out += '\r';
+        } else {
           out += esc;
+        }
       } else {
         out += c;
       }
@@ -130,18 +148,28 @@ class JsonParser {
   }
 
   double ParseNumber() {
-    size_t start = pos_;
-    if (s_[pos_] == '-') ++pos_;
+    const size_t start = pos_;
+    if (pos_ < s_.size() && s_[pos_] == '-') ++pos_;
     while (pos_ < s_.size() &&
            (std::isdigit(static_cast<unsigned char>(s_[pos_])) ||
             s_[pos_] == '.' || s_[pos_] == 'e' || s_[pos_] == 'E' ||
             s_[pos_] == '+' || s_[pos_] == '-')) {
       ++pos_;
     }
-    return std::stod(s_.substr(start, pos_ - start));
+    if (pos_ == start) {
+      throw std::invalid_argument("Expected JSON number");
+    }
+    const std::string token = s_.substr(start, pos_ - start);
+    size_t consumed = 0;
+    const double val = std::stod(token, &consumed);
+    if (consumed != token.size() || !std::isfinite(val)) {
+      throw std::invalid_argument("Invalid or non-finite JSON number: " +
+                                  token);
+    }
+    return val;
   }
 
-  JsonValue ParseArray() {
+  JsonValue ParseArray(int depth) {
     Get();
     JsonArray arr;
     SkipWs();
@@ -150,7 +178,7 @@ class JsonParser {
       return JsonValue{std::move(arr)};
     }
     while (true) {
-      arr.push_back(ParseValue());
+      arr.push_back(ParseValue(depth));
       SkipWs();
       char c = Get();
       if (c == ']') break;
@@ -159,7 +187,7 @@ class JsonParser {
     return JsonValue{std::move(arr)};
   }
 
-  JsonValue ParseObject() {
+  JsonValue ParseObject(int depth) {
     Get();
     JsonObject obj;
     SkipWs();
@@ -172,12 +200,13 @@ class JsonParser {
       std::string key = ParseString();
       SkipWs();
       if (Get() != ':') throw std::invalid_argument("Expected ':' in object");
-      obj.emplace(std::move(key), ParseValue());
+      obj.emplace(std::move(key), ParseValue(depth));
       SkipWs();
       char c = Get();
       if (c == '}') break;
-      if (c != ',')
+      if (c != ',') {
         throw std::invalid_argument("Expected ',' or '}' in object");
+      }
     }
     return JsonValue{std::move(obj)};
   }
@@ -185,6 +214,15 @@ class JsonParser {
   const std::string& s_;
   size_t pos_ = 0;
 };
+
+const JsonValue& RequireField(const JsonObject& obj, const char* key) {
+  auto it = obj.find(key);
+  if (it == obj.end()) {
+    throw std::invalid_argument(std::string("Missing required JSON key: ") +
+                                key);
+  }
+  return it->second;
+}
 
 ct::Matrix ToMatrix(const JsonValue& v) {
   const auto& rows = v.AsArray();
@@ -209,6 +247,7 @@ ct::Matrix ToMatrix(const JsonValue& v) {
 
 ct::Vector ToVector(const JsonValue& v) {
   const auto& arr = v.AsArray();
+  if (arr.empty()) throw std::invalid_argument("Vector must be non-empty");
   ct::Vector vec(static_cast<Eigen::Index>(arr.size()));
   for (size_t i = 0; i < arr.size(); ++i) {
     vec(static_cast<Eigen::Index>(i)) = arr[i].AsNumber();
@@ -240,13 +279,13 @@ void PrintMatrix(std::ostream& os, const ct::Matrix& M) {
 }
 
 int RunLqrOrDlqr(const JsonObject& obj, bool discrete) {
-  ct::Matrix A = ToMatrix(obj.at("A"));
-  ct::Matrix B = ToMatrix(obj.at("B"));
-  ct::Matrix Q = ToMatrix(obj.at("Q"));
-  ct::Matrix R = ToMatrix(obj.at("R"));
+  const ct::Matrix A = ToMatrix(RequireField(obj, "A"));
+  const ct::Matrix B = ToMatrix(RequireField(obj, "B"));
+  const ct::Matrix Q = ToMatrix(RequireField(obj, "Q"));
+  const ct::Matrix R = ToMatrix(RequireField(obj, "R"));
   ct::LqrResult res;
-  if (obj.count("N")) {
-    ct::Matrix N = ToMatrix(obj.at("N"));
+  if (obj.contains("N")) {
+    const ct::Matrix N = ToMatrix(obj.at("N"));
     res = discrete ? ct::Dlqr(A, B, Q, R, N) : ct::Lqr(A, B, Q, R, N);
   } else {
     res = discrete ? ct::Dlqr(A, B, Q, R) : ct::Lqr(A, B, Q, R);
@@ -262,24 +301,44 @@ int RunLqrOrDlqr(const JsonObject& obj, bool discrete) {
 }
 
 int RunLqoc(const JsonObject& obj) {
-  const int horizon = static_cast<int>(obj.at("horizon").AsNumber());
-  ct::Matrix A0 = ToMatrix(obj.at("A"));
-  ct::Matrix B0 = ToMatrix(obj.at("B"));
-  ct::Matrix Q0 = ToMatrix(obj.at("Q"));
-  ct::Matrix R0 = ToMatrix(obj.at("R"));
+  const double horizon_num = RequireField(obj, "horizon").AsNumber();
+  if (horizon_num < 1.0 || horizon_num > kMaxHorizon ||
+      std::floor(horizon_num) != horizon_num) {
+    throw std::invalid_argument("horizon must be an integer in [1, 10000]");
+  }
+  const int horizon = static_cast<int>(horizon_num);
+
+  const ct::Matrix A0 = ToMatrix(RequireField(obj, "A"));
+  const ct::Matrix B0 = ToMatrix(RequireField(obj, "B"));
+  const ct::Matrix Q0 = ToMatrix(RequireField(obj, "Q"));
+  const ct::Matrix R0 = ToMatrix(RequireField(obj, "R"));
+  ct::detail::CheckSquare(A0, "A");
   const int nx = static_cast<int>(A0.rows());
   const int nu = static_cast<int>(B0.cols());
+  ct::detail::CheckPositive(nu, "nu");
+  ct::detail::CheckShape(B0, nx, nu, "B");
+  ct::detail::CheckShape(Q0, nx, nx, "Q");
+  ct::detail::CheckShape(R0, nu, nu, "R");
+
+  const ct::Matrix Qf = obj.contains("Qf") ? ToMatrix(obj.at("Qf")) : Q0;
+  ct::detail::CheckShape(Qf, nx, nx, "Qf");
+  const ct::Vector qk =
+      obj.contains("q") ? ToVector(obj.at("q")) : ct::Vector::Zero(nx);
+  ct::detail::CheckSize(qk, nx, "q");
+  const ct::Vector qN = obj.contains("qN") ? ToVector(obj.at("qN")) : qk;
+  ct::detail::CheckSize(qN, nx, "qN");
+  const ct::Vector rk =
+      obj.contains("r") ? ToVector(obj.at("r")) : ct::Vector::Zero(nu);
+  ct::detail::CheckSize(rk, nu, "r");
+  const ct::Vector bk =
+      obj.contains("b") ? ToVector(obj.at("b")) : ct::Vector::Zero(nx);
+  ct::detail::CheckSize(bk, nx, "b");
+  const ct::Matrix Pk =
+      obj.contains("P") ? ToMatrix(obj.at("P")) : ct::Matrix::Zero(nu, nx);
+  ct::detail::CheckShape(Pk, nu, nx, "P");
 
   ct::LQOCProblem prob;
   prob.Resize(nx, nu, horizon);
-  ct::Matrix Qf = obj.count("Qf") ? ToMatrix(obj.at("Qf")) : Q0;
-  ct::Vector qk = obj.count("q") ? ToVector(obj.at("q")) : ct::Vector::Zero(nx);
-  ct::Vector qN = obj.count("qN") ? ToVector(obj.at("qN")) : qk;
-  ct::Vector rk = obj.count("r") ? ToVector(obj.at("r")) : ct::Vector::Zero(nu);
-  ct::Vector bk = obj.count("b") ? ToVector(obj.at("b")) : ct::Vector::Zero(nx);
-  ct::Matrix Pk =
-      obj.count("P") ? ToMatrix(obj.at("P")) : ct::Matrix::Zero(nu, nx);
-
   for (int k = 0; k < horizon; ++k) {
     prob.A[k] = A0;
     prob.B[k] = B0;
@@ -293,23 +352,27 @@ int RunLqoc(const JsonObject& obj) {
   prob.Q[horizon] = Qf;
   prob.q[horizon] = qN;
 
-  if (obj.count("u_lb") || obj.count("u_ub")) {
+  if (obj.contains("u_lb") || obj.contains("u_ub")) {
     prob.has_u_bounds = true;
-    ct::Vector ul = obj.count("u_lb") ? ToVector(obj.at("u_lb"))
-                                      : ct::Vector::Constant(nu, -1e12);
-    ct::Vector uu = obj.count("u_ub") ? ToVector(obj.at("u_ub"))
-                                      : ct::Vector::Constant(nu, 1e12);
+    const ct::Vector ul = obj.contains("u_lb")
+                              ? ToVector(obj.at("u_lb"))
+                              : ct::Vector::Constant(nu, -1e12);
+    const ct::Vector uu = obj.contains("u_ub") ? ToVector(obj.at("u_ub"))
+                                               : ct::Vector::Constant(nu, 1e12);
+    ct::detail::CheckBounds(ul, uu, nu, "u_bounds");
     for (int k = 0; k < horizon; ++k) {
       prob.du_lb[k] = ul;
       prob.du_ub[k] = uu;
     }
   }
-  if (obj.count("x_lb") || obj.count("x_ub")) {
+  if (obj.contains("x_lb") || obj.contains("x_ub")) {
     prob.has_x_bounds = true;
-    ct::Vector xl = obj.count("x_lb") ? ToVector(obj.at("x_lb"))
-                                      : ct::Vector::Constant(nx, -1e12);
-    ct::Vector xu = obj.count("x_ub") ? ToVector(obj.at("x_ub"))
-                                      : ct::Vector::Constant(nx, 1e12);
+    const ct::Vector xl = obj.contains("x_lb")
+                              ? ToVector(obj.at("x_lb"))
+                              : ct::Vector::Constant(nx, -1e12);
+    const ct::Vector xu = obj.contains("x_ub") ? ToVector(obj.at("x_ub"))
+                                               : ct::Vector::Constant(nx, 1e12);
+    ct::detail::CheckBounds(xl, xu, nx, "x_bounds");
     for (int k = 1; k <= horizon; ++k) {
       prob.dx_lb[k] = xl;
       prob.dx_ub[k] = xu;
@@ -344,12 +407,12 @@ void PrintUsage() {
 
 int main(int argc, char** argv) {
   try {
-    std::string mode_override;
+    std::string mode;
     std::string input_path;
     for (int i = 1; i < argc; ++i) {
-      std::string arg = argv[i];
+      const std::string arg = argv[i];
       if (arg == "--mode" && i + 1 < argc) {
-        mode_override = argv[++i];
+        mode = argv[++i];
       } else if (arg == "--input" && i + 1 < argc) {
         input_path = argv[++i];
       } else if (arg == "-h" || arg == "--help") {
@@ -361,21 +424,24 @@ int main(int argc, char** argv) {
       }
     }
 
-    std::ostringstream ss;
+    std::string raw;
     if (!input_path.empty()) {
       std::ifstream ifs(input_path);
       if (!ifs) {
         throw std::runtime_error("Failed to open input file: " + input_path);
       }
+      std::ostringstream ss;
       ss << ifs.rdbuf();
+      raw = ss.str();
     } else {
+      std::ostringstream ss;
       ss << std::cin.rdbuf();
+      raw = ss.str();
     }
 
-    JsonValue root = JsonParser(ss.str()).Parse();
-    const auto& obj = root.AsObject();
-    std::string mode = mode_override;
-    if (mode.empty() && obj.count("mode")) {
+    const JsonValue root = JsonParser(raw).Parse();
+    const JsonObject& obj = root.AsObject();
+    if (mode.empty() && obj.contains("mode")) {
       mode = obj.at("mode").AsString();
     }
     if (mode == "lqr") return RunLqrOrDlqr(obj, false);

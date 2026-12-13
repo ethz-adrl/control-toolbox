@@ -34,11 +34,12 @@ class ExtendedKalmanFilter {
   void Reset(const ConstVectorRef& x0, const ConstMatrixRef& P0);
 
   const Vector& Predict(double t, const ConstVectorRef& u);
+  [[nodiscard]] bool TryUpdate(double t, const ConstVectorRef& y);
   const Vector& Update(double t, const ConstVectorRef& y);
 
-  const Vector& state() const { return x_; }
-  const Matrix& covariance() const { return P_; }
-  const Matrix& gain() const { return K_; }
+  [[nodiscard]] const Vector& state() const { return x_; }
+  [[nodiscard]] const Matrix& covariance() const { return P_; }
+  [[nodiscard]] const Matrix& gain() const { return K_; }
 
  private:
   void ComputeMeasurementJacobian(double t, const ConstVectorRef& x,
@@ -72,7 +73,7 @@ class ExtendedKalmanFilter {
   mutable Vector x_pert_;
   mutable Vector y_plus_;
   mutable Vector y_minus_;
-  Eigen::LLT<Matrix> s_llt_;
+  Eigen::LLT<Matrix> s_llt_{Matrix::Zero(0, 0)};
 };
 
 /// Van der Merwe scaled Unscented Kalman Filter with pre-allocated sigma
@@ -102,13 +103,15 @@ class UnscentedKalmanFilter {
   void Reset(const ConstVectorRef& x0, const ConstMatrixRef& P0);
 
   const Vector& Predict(double t, const ConstVectorRef& u);
+  [[nodiscard]] bool TryUpdate(double t, const ConstVectorRef& y);
   const Vector& Update(double t, const ConstVectorRef& y);
 
-  const Vector& state() const { return x_; }
-  const Matrix& covariance() const { return P_; }
-  const Matrix& gain() const { return K_; }
+  [[nodiscard]] const Vector& state() const { return x_; }
+  [[nodiscard]] const Matrix& covariance() const { return P_; }
+  [[nodiscard]] const Matrix& gain() const { return K_; }
 
  private:
+  bool TryGenerateSigmaPoints();
   void GenerateSigmaPoints();
 
   DiscreteDynamics dynamics_;
@@ -141,8 +144,8 @@ class UnscentedKalmanFilter {
   Matrix tmp_nx_ny_;
   Matrix tmp_ny_nx_;
   Matrix tmp_nx_nx_;
-  Eigen::LLT<Matrix> p_llt_;
-  Eigen::LLT<Matrix> s_llt_;
+  Eigen::LLT<Matrix> p_llt_{Matrix::Zero(0, 0)};
+  Eigen::LLT<Matrix> s_llt_{Matrix::Zero(0, 0)};
 };
 
 /// Time-invariant Steady-State Kalman Filter whose gain is precomputed via
@@ -154,18 +157,19 @@ class SteadyStateKalmanFilter {
                           const ConstMatrixRef& C, const ConstMatrixRef& Q,
                           const ConstMatrixRef& R, const ConstVectorRef& x0);
 
-  bool Configure(const ConstMatrixRef& A, const ConstMatrixRef& B,
-                 const ConstMatrixRef& C, const ConstMatrixRef& Q,
-                 const ConstMatrixRef& R, const ConstVectorRef& x0);
+  [[nodiscard]] bool Configure(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                               const ConstMatrixRef& C, const ConstMatrixRef& Q,
+                               const ConstMatrixRef& R,
+                               const ConstVectorRef& x0);
 
   void Reset(const ConstVectorRef& x0);
 
   const Vector& Predict(const ConstVectorRef& u);
   const Vector& Update(const ConstVectorRef& y);
 
-  const Vector& state() const { return x_; }
-  const Matrix& covariance() const { return P_; }
-  const Matrix& gain() const { return K_; }
+  [[nodiscard]] const Vector& state() const { return x_; }
+  [[nodiscard]] const Matrix& covariance() const { return P_; }
+  [[nodiscard]] const Matrix& gain() const { return K_; }
 
  private:
   int nx_ = 0;

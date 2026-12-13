@@ -263,5 +263,186 @@ TEST(NumericsTest, PidAntiWindupPreventsRunaway) {
   EXPECT_LT(pid.integral_error(), 0.2);
 }
 
+TEST(NumericsTest, CareHardCasesAndUnstabilizableRejection) {
+  // Pure double integrator with tiny Q and large R (eigenvalues near j*omega).
+  Matrix A(2, 2);
+  A << 0.0, 1.0, 0.0, 0.0;
+  Matrix B(2, 1);
+  B << 0.0, 1.0;
+  Matrix Q = Matrix::Identity(2, 2) * 1e-4;
+  Matrix R = Matrix::Identity(1, 1) * 100.0;
+  auto res = Lqr(A, B, Q, R);
+  ASSERT_TRUE(res.converged);
+  Matrix ric = A.transpose() * res.P + res.P * A -
+               res.P * B * R.inverse() * B.transpose() * res.P + Q;
+  EXPECT_LT(ric.cwiseAbs().maxCoeff(), 1e-9);
+
+  // Lightly damped 4-state system with non-diagonal coupling and ill scaling.
+  Matrix A4 = Matrix::Zero(4, 4);
+  A4(0, 1) = 1.0;
+  A4(1, 0) = -100.0;
+  A4(1, 1) = -1e-4;
+  A4(1, 2) = 10.0;
+  A4(2, 3) = 1.0;
+  A4(3, 2) = -25.0;
+  A4(3, 3) = -1e-4;
+  Matrix B4 = Matrix::Zero(4, 2);
+  B4(1, 0) = 1.0;
+  B4(3, 1) = 1.0;
+  Matrix Q4 = Matrix::Identity(4, 4) * 0.01;
+  Matrix R4 = Matrix::Identity(2, 2) * 10.0;
+  auto res4 = Lqr(A4, B4, Q4, R4);
+  ASSERT_TRUE(res4.converged);
+  Matrix ric4 = A4.transpose() * res4.P + res4.P * A4 -
+                res4.P * B4 * R4.inverse() * B4.transpose() * res4.P + Q4;
+  EXPECT_LT(ric4.cwiseAbs().maxCoeff(), 1e-7);
+
+  // Cross-term N != 0 must satisfy the coupled Riccati equation and gain.
+  Matrix N4 = Matrix::Zero(4, 2);
+  N4(0, 0) = 0.25;
+  N4(2, 1) = -0.15;
+  auto res4_n = Lqr(A4, B4, Q4, R4, N4);
+  ASSERT_TRUE(res4_n.converged);
+  Matrix bt_p_nt = B4.transpose() * res4_n.P + N4.transpose();
+  Matrix ric4_n = A4.transpose() * res4_n.P + res4_n.P * A4 -
+                  bt_p_nt.transpose() * R4.inverse() * bt_p_nt + Q4;
+  EXPECT_LT(ric4_n.cwiseAbs().maxCoeff(), 1e-7);
+  EXPECT_LT((res4_n.K - R4.inverse() * bt_p_nt).cwiseAbs().maxCoeff(), 1e-9);
+
+  // Unstabilizable system: unstable mode x0' = +1*x0 has zero control
+  // authority.
+  Matrix Au(2, 2);
+  Au << 1.0, 0.0, 0.0, -1.0;
+  Matrix Bu(2, 1);
+  Bu << 0.0, 1.0;
+  auto unstab = Lqr(Au, Bu, Matrix::Identity(2, 2), Matrix::Identity(1, 1));
+  EXPECT_FALSE(unstab.converged);
+
+  // NaN input is rejected immediately.
+  Matrix Anan = Au;
+  Anan(0, 0) = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(
+      (void)Lqr(Anan, Bu, Matrix::Identity(2, 2), Matrix::Identity(1, 1)),
+      std::invalid_argument);
+}
+
+TEST(NumericsTest, CustomCostRecoversCoupledHessian) {
+  DiscreteDynamics dyn(2, 1,
+                       [](double, const ConstVectorRef& x,
+                          const ConstVectorRef& u, VectorRef x_next) {
+                         x_next(0) = x(0) + 0.1 * x(1);
+                         x_next(1) = x(1) + 0.1 * u(0);
+                       });
+
+  // Strongly coupled non-diagonal stage + terminal cost.
+  CostModel cost = CostModel::Custom(
+      2, 1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef& u) {
+        const double z = x(0) + 2.0 * x(1) + 0.5 * u(0);
+        return 0.5 * (z * z + 0.2 * x.squaredNorm() + 0.1 * u.squaredNorm());
+      },
+      [](double, const ConstVectorRef& x) {
+        const double e = x(0) - x(1);
+        return 2.0 * (e * e + 0.5 * x.squaredNorm());
+      });
+
+  Matrix Q(2, 2), R(1, 1), P(1, 2);
+  Vector q(2), r(1);
+  Vector x_pt(2), u_pt(1);
+  x_pt << 0.5, -0.3;
+  u_pt << 0.2;
+  cost.QuadraticizeStage(0, 0.0, x_pt, u_pt, Q, R, P, q, r);
+  EXPECT_NEAR(Q(0, 1), 2.0, 1e-4);
+  EXPECT_NEAR(Q(1, 0), 2.0, 1e-4);
+  EXPECT_NEAR(P(0, 0), 0.5, 1e-4);
+  EXPECT_NEAR(P(0, 1), 1.0, 1e-4);
+  EXPECT_NEAR(R(0, 0), 0.35, 1e-4);
+
+  ILQR ilqr(dyn, cost, 25, 0.1);
+  StateFeedbackPolicy policy(2, 1, 25);
+  Vector x0(2);
+  x0 << 1.0, -0.5;
+  auto res = ilqr.Solve(x0, policy, 0.0);
+  EXPECT_TRUE(res.converged);
+  EXPECT_LT(res.final_cost, res.initial_cost * 0.2);
+}
+
+TEST(NumericsTest, LqocValidationAndFreezeAllocations) {
+  LQOCProblem prob;
+  prob.Resize(2, 1, 4, 1);
+  for (int k = 0; k <= 4; ++k) {
+    prob.Q[k] = Matrix::Identity(2, 2);
+    prob.q[k].setZero();
+  }
+  for (int k = 0; k < 4; ++k) {
+    prob.A[k] = Matrix::Identity(2, 2);
+    prob.B[k] = Vector::Unit(2, 1);
+    prob.R[k] = Matrix::Identity(1, 1);
+    prob.r[k].setZero();
+  }
+
+  LQOCSolver solver;
+  LQOCSolver::Options opts;
+  opts.freeze_allocations = true;
+  solver.SetOptions(opts);
+  solver.Resize(2, 1, 4, 0);
+
+  LQOCProblem::Solution sol;
+  sol.Resize(2, 1, 4);
+  EXPECT_TRUE(solver.Solve(prob, sol));
+
+  // Changing horizon while freeze_allocations=true must throw instead of
+  // malloc.
+  LQOCProblem bad_h;
+  bad_h.Resize(2, 1, 5);
+  for (int k = 0; k <= 5; ++k) bad_h.Q[k] = Matrix::Identity(2, 2);
+  for (int k = 0; k < 5; ++k) {
+    bad_h.A[k] = Matrix::Identity(2, 2);
+    bad_h.B[k] = Vector::Unit(2, 1);
+    bad_h.R[k] = Matrix::Identity(1, 1);
+  }
+  LQOCProblem::Solution bad_sol;
+  bad_sol.Resize(2, 1, 5);
+  EXPECT_THROW((void)solver.Solve(bad_h, bad_sol), std::runtime_error);
+
+  // Inverted bounds are caught cleanly.
+  prob.has_u_bounds = true;
+  prob.du_lb[0](0) = 1.0;
+  prob.du_ub[0](0) = -1.0;
+  EXPECT_THROW((void)solver.Solve(prob, sol), std::invalid_argument);
+}
+
+TEST(NumericsTest, FilterTryUpdateAndMpcTimeChecks) {
+  DiscreteDynamics dyn(2, 1,
+                       [](double, const ConstVectorRef& x,
+                          const ConstVectorRef& u, VectorRef x_next) {
+                         x_next(0) = x(0) + 0.05 * x(1);
+                         x_next(1) = x(1) + 0.05 * u(0);
+                       });
+  // Zero measurement matrix + zero R gives singular innovation covariance S =
+  // 0.
+  auto zero_h = [](double, const ConstVectorRef&, VectorRef y) { y(0) = 0.0; };
+  ExtendedKalmanFilter ekf(dyn, 1, zero_h, Matrix::Identity(2, 2) * 1e-3,
+                           Matrix::Zero(1, 1), Vector::Zero(2),
+                           Matrix::Identity(2, 2));
+  EXPECT_FALSE(ekf.TryUpdate(0.0, Vector::Zero(1)));
+
+  // MPC preserves explicit max_iterations = 50 and rejects backwards time.
+  Matrix Q = Matrix::Identity(2, 2);
+  Matrix R = Matrix::Identity(1, 1) * 0.1;
+  CostModel cost = CostModel::Quadratic(Q, R, Q);
+  ILQR::Options mpc_opts;
+  mpc_opts.max_iterations = 50;
+  MPC mpc(dyn, cost, 10, 0.05, mpc_opts);
+  EXPECT_EQ(mpc.solver().options().max_iterations, 50);
+
+  Vector x0 = Vector::Ones(2);
+  Vector u0 = Vector::Zero(1);
+  (void)mpc.Step(0.10, x0, u0);
+  EXPECT_THROW((void)mpc.Step(0.05, x0, u0), std::invalid_argument);
+  mpc.Reset();
+  EXPECT_NO_THROW((void)mpc.Step(0.05, x0, u0));
+}
+
 }  // namespace
 }  // namespace ct

@@ -3,10 +3,50 @@
   "configurePresets": [
     {
       "name": "dev",
-      "displayName": "Dev (Release + Tests + Examples)",
+      "displayName": "Dev (Full ct + legacy ct_core/ct_optcon + Tests + Examples)",
       "binaryDir": "${sourceDir}/build/dev",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CT_BUILD_LEGACY": "ON",
+        "BUILD_TESTING": "ON",
+        "BUILD_TESTS": "ON",
+        "BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "ct",
+      "displayName": "Fast ct::ct Only (Tests + Examples)",
+      "binaryDir": "${sourceDir}/build/ct",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CT_BUILD_LEGACY": "OFF",
+        "BUILD_TESTING": "ON",
+        "BUILD_TESTS": "ON",
+        "BUILD_EXAMPLES": "ON"
+      }
+    },
+    {
+      "name": "asan",
+      "displayName": "ASan + UBSan (ct::ct + Tests)",
+      "binaryDir": "${sourceDir}/build/asan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CT_BUILD_LEGACY": "OFF",
+        "BUILD_TESTING": "ON",
+        "BUILD_TESTS": "ON",
+        "BUILD_EXAMPLES": "ON",
+        "CT_ENABLE_SANITIZERS": "ON"
+      }
+    },
+    {
+      "name": "clang",
+      "displayName": "Clang (ct::ct + Tests + Examples)",
+      "binaryDir": "${sourceDir}/build/clang",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CT_BUILD_LEGACY": "OFF",
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "ON"
@@ -14,19 +54,31 @@
     }
   ],
   "buildPresets": [
-    {
-      "name": "dev",
-      "configurePreset": "dev",
-      "jobs": 2
-    }
+    { "name": "dev", "configurePreset": "dev", "jobs": 2 },
+    { "name": "ct", "configurePreset": "ct", "jobs": 2 },
+    { "name": "asan", "configurePreset": "asan", "jobs": 2 },
+    { "name": "clang", "configurePreset": "clang", "jobs": 2 }
   ],
   "testPresets": [
     {
       "name": "dev",
       "configurePreset": "dev",
-      "output": {
-        "outputOnFailure": true
-      }
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "ct",
+      "configurePreset": "ct",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "clang",
+      "configurePreset": "clang",
+      "output": { "outputOnFailure": true }
     }
   ]
 }

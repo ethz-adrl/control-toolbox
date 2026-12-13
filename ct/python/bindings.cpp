@@ -30,20 +30,25 @@ ct::DiscreteDynamics MakeDiscreteFromPy(int nx, int nu, PyDiscreteStepFn step,
                                         PyLinearizeFn lin, double fd_eps) {
   ct::LinearizeFn lin_fn;
   if (lin) {
-    lin_fn = [lin = std::move(lin)](double t, const ct::ConstVectorRef& x,
-                                    const ct::ConstVectorRef& u,
-                                    ct::MatrixRef A, ct::MatrixRef B) {
+    lin_fn = [lin = std::move(lin), nx, nu](double t,
+                                            const ct::ConstVectorRef& x,
+                                            const ct::ConstVectorRef& u,
+                                            ct::MatrixRef A, ct::MatrixRef B) {
       auto [A_out, B_out] = lin(t, ct::Vector(x), ct::Vector(u));
+      ct::detail::CheckShape(A_out, nx, nx, "python linearize A");
+      ct::detail::CheckShape(B_out, nx, nu, "python linearize B");
       A = A_out;
       B = B_out;
     };
   }
   return ct::DiscreteDynamics(
       nx, nu,
-      [step = std::move(step)](double t, const ct::ConstVectorRef& x,
-                               const ct::ConstVectorRef& u,
-                               ct::VectorRef x_next) {
-        x_next = step(t, ct::Vector(x), ct::Vector(u));
+      [step = std::move(step), nx](double t, const ct::ConstVectorRef& x,
+                                   const ct::ConstVectorRef& u,
+                                   ct::VectorRef x_next) {
+        ct::Vector out = step(t, ct::Vector(x), ct::Vector(u));
+        ct::detail::CheckSize(out, nx, "python step_fn output");
+        x_next = out;
       },
       std::move(lin_fn), fd_eps);
 }
@@ -51,9 +56,12 @@ ct::DiscreteDynamics MakeDiscreteFromPy(int nx, int nu, PyDiscreteStepFn step,
 ct::RK4Integrator MakeRk4FromPy(int nx, int nu, PyContinuousOdeFn ode) {
   return ct::RK4Integrator(
       nx, nu,
-      [ode = std::move(ode)](double t, const ct::ConstVectorRef& x,
-                             const ct::ConstVectorRef& u, ct::VectorRef x_dot) {
-        x_dot = ode(t, ct::Vector(x), ct::Vector(u));
+      [ode = std::move(ode), nx](double t, const ct::ConstVectorRef& x,
+                                 const ct::ConstVectorRef& u,
+                                 ct::VectorRef x_dot) {
+        ct::Vector out = ode(t, ct::Vector(x), ct::Vector(u));
+        ct::detail::CheckSize(out, nx, "python ode_fn output");
+        x_dot = out;
       });
 }
 
@@ -354,15 +362,18 @@ NB_MODULE(_ct, m) {
              const ct::Vector& x0, const ct::Matrix& P0) {
             new (self) ct::ExtendedKalmanFilter(
                 std::move(dyn), ny,
-                [h_fn = std::move(h_fn)](double t, const ct::ConstVectorRef& x,
-                                         ct::VectorRef y) {
-                  y = h_fn(t, ct::Vector(x));
+                [h_fn = std::move(h_fn), ny](
+                    double t, const ct::ConstVectorRef& x, ct::VectorRef y) {
+                  ct::Vector out = h_fn(t, ct::Vector(x));
+                  ct::detail::CheckSize(out, ny, "python h_fn output");
+                  y = out;
                 },
                 Q, R, x0, P0);
           },
           "dynamics"_a, "ny"_a, "h_fn"_a, "Q"_a, "R"_a, "x0"_a, "P0"_a)
       .def("predict", [](ct::ExtendedKalmanFilter& self, double t,
                          const ct::Vector& u) { return self.Predict(t, u); })
+      .def("try_update", &ct::ExtendedKalmanFilter::TryUpdate)
       .def("update", [](ct::ExtendedKalmanFilter& self, double t,
                         const ct::Vector& y) { return self.Update(t, y); })
       .def_prop_ro("state", &ct::ExtendedKalmanFilter::state)
@@ -376,15 +387,18 @@ NB_MODULE(_ct, m) {
              const ct::Vector& x0, const ct::Matrix& P0) {
             new (self) ct::UnscentedKalmanFilter(
                 std::move(dyn), ny,
-                [h_fn = std::move(h_fn)](double t, const ct::ConstVectorRef& x,
-                                         ct::VectorRef y) {
-                  y = h_fn(t, ct::Vector(x));
+                [h_fn = std::move(h_fn), ny](
+                    double t, const ct::ConstVectorRef& x, ct::VectorRef y) {
+                  ct::Vector out = h_fn(t, ct::Vector(x));
+                  ct::detail::CheckSize(out, ny, "python h_fn output");
+                  y = out;
                 },
                 Q, R, x0, P0);
           },
           "dynamics"_a, "ny"_a, "h_fn"_a, "Q"_a, "R"_a, "x0"_a, "P0"_a)
       .def("predict", [](ct::UnscentedKalmanFilter& self, double t,
                          const ct::Vector& u) { return self.Predict(t, u); })
+      .def("try_update", &ct::UnscentedKalmanFilter::TryUpdate)
       .def("update", [](ct::UnscentedKalmanFilter& self, double t,
                         const ct::Vector& y) { return self.Update(t, y); })
       .def_prop_ro("state", &ct::UnscentedKalmanFilter::state)

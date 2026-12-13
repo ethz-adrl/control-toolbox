@@ -182,13 +182,12 @@ DiscreteDynamics RK4Integrator::AsDiscreteDynamics(double dt, int substeps,
   // Copy *this so the returned DiscreteDynamics owns independent pre-allocated
   // stage buffers safe against lifetime or finite-diff re-entrancy.
   RK4Integrator integr = *this;
-  return DiscreteDynamics(
-      nx_, nu_,
-      [integr, dt, substeps](double t, const ConstVectorRef& x,
-                             const ConstVectorRef& u, VectorRef x_next) {
-        integr.Step(t, dt, x, u, x_next, substeps);
-      },
-      nullptr, fd_eps);
+  return {nx_, nu_,
+          [integr, dt, substeps](double t, const ConstVectorRef& x,
+                                 const ConstVectorRef& u, VectorRef x_next) {
+            integr.Step(t, dt, x, u, x_next, substeps);
+          },
+          nullptr, fd_eps};
 }
 
 }  // namespace ct

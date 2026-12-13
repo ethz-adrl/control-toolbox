@@ -29,13 +29,13 @@ class MuJoCoDynamics {
   MuJoCoDynamics(MuJoCoDynamics&&) noexcept;
   MuJoCoDynamics& operator=(MuJoCoDynamics&&) noexcept;
 
-  int nx() const { return nx_; }
-  int ndx() const { return ndx_; }
-  int nu() const { return nu_; }
-  int nq() const { return nq_; }
-  int nv() const { return nv_; }
-  int na() const { return na_; }
-  double timestep() const { return timestep_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int ndx() const { return ndx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] int nq() const { return nq_; }
+  [[nodiscard]] int nv() const { return nv_; }
+  [[nodiscard]] int na() const { return na_; }
+  [[nodiscard]] double timestep() const { return timestep_; }
 
   void SetState(const ConstVectorRef& x, const ConstVectorRef& u);
   void GetState(VectorRef x) const;
@@ -47,11 +47,12 @@ class MuJoCoDynamics {
                  MatrixRef A, MatrixRef B, double eps = 1e-6,
                  bool centered = true, int substeps = 1);
 
-  DiscreteDynamics AsDiscreteDynamics(int substeps = 1, double eps = 1e-6);
+  [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(int substeps = 1,
+                                                    double eps = 1e-6);
 
-  const mjModel* model() const;
+  [[nodiscard]] const mjModel* model() const;
   mjData* data();
-  const mjData* data() const;
+  [[nodiscard]] const mjData* data() const;
 
  private:
   struct Impl;

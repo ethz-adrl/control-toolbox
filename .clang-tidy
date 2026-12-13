@@ -1,0 +1,31 @@
+Checks: >
+  -*,
+  bugprone-*,
+  clang-analyzer-*,
+  modernize-*,
+  performance-*,
+  readability-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-exception-escape,
+  -clang-analyzer-core.UndefinedBinaryOperatorResult,
+  -clang-analyzer-core.uninitialized.Assign,
+  -clang-analyzer-unix.Malloc,
+  -modernize-use-trailing-return-type,
+  -readability-braces-around-statements,
+  -readability-convert-member-functions-to-static,
+  -readability-else-after-return,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-implicit-bool-conversion,
+  -readability-isolate-declaration,
+  -readability-magic-numbers,
+  -readability-make-member-function-const,
+  -readability-math-missing-parentheses,
+  -readability-qualified-auto,
+  -readability-redundant-access-specifiers,
+  -readability-uppercase-literal-suffix
+CheckOptions:
+  - key: performance-unnecessary-value-param.AllowedTypes
+    value: 'ct::VectorRef;ct::MatrixRef;VectorRef;MatrixRef;Eigen::Ref<Eigen::Matrix<double, -1, 1>>;Eigen::Ref<Eigen::Matrix<double, -1, -1>>'
+WarningsAsErrors: '*'
+HeaderFilterRegex: '.*/ct/(include|src|tools|examples)/.*'

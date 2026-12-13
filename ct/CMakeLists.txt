@@ -14,11 +14,15 @@ if(CT_LIB_IS_TOP_LEVEL)
   endif()
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
   set(CMAKE_CXX_EXTENSIONS OFF)
+  set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 endif()
 
-if(NOT COMMAND ct_apply_internal_compile_options)
+if(NOT COMMAND ct_apply_strict_compile_options)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/compilerSettings.cmake)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ct-cmake-helpers.cmake)
+endif()
+if(CT_LIB_IS_TOP_LEVEL)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/clang-cxx-dev-tools.cmake)
 endif()
 
 option(BUILD_TESTS "Build Control Toolbox unit tests" ${CT_LIB_IS_TOP_LEVEL})
@@ -46,23 +50,22 @@ if(CT_ENABLE_HPIPM)
 endif()
 
 set(CT_HAVE_MUJOCO FALSE)
+set(CT_MUJOCO_USES_IMPORTED_TARGET FALSE)
 set(CT_MUJOCO_LINK_TARGET "")
+set(CT_MUJOCO_RAW_INC "")
 if(CT_ENABLE_MUJOCO)
   find_package(mujoco QUIET)
   if(TARGET mujoco::mujoco)
     set(CT_HAVE_MUJOCO TRUE)
+    set(CT_MUJOCO_USES_IMPORTED_TARGET TRUE)
     set(CT_MUJOCO_LINK_TARGET mujoco::mujoco)
   else()
     find_path(CT_MUJOCO_INCLUDE_DIR NAMES mujoco/mujoco.h)
     find_library(CT_MUJOCO_LIBRARY NAMES mujoco)
     if(CT_MUJOCO_INCLUDE_DIR AND CT_MUJOCO_LIBRARY)
       set(CT_HAVE_MUJOCO TRUE)
-      add_library(ct_mujoco_lib UNKNOWN IMPORTED)
-      set_target_properties(ct_mujoco_lib PROPERTIES
-        IMPORTED_LOCATION "${CT_MUJOCO_LIBRARY}"
-        INTERFACE_INCLUDE_DIRECTORIES "${CT_MUJOCO_INCLUDE_DIR}"
-      )
-      set(CT_MUJOCO_LINK_TARGET ct_mujoco_lib)
+      set(CT_MUJOCO_LINK_TARGET "${CT_MUJOCO_LIBRARY}")
+      set(CT_MUJOCO_RAW_INC "${CT_MUJOCO_INCLUDE_DIR}")
     endif()
   endif()
   if(CT_HAVE_MUJOCO)
@@ -101,7 +104,7 @@ if(CT_HAVE_HPIPM)
   target_compile_definitions(ct PRIVATE CT_USE_HPIPM)
   target_link_libraries(ct PRIVATE ${CT_HPIPM_LIBS})
 endif()
-ct_apply_internal_compile_options(ct)
+ct_apply_strict_compile_options(ct)
 
 if(CT_HAVE_MUJOCO)
   add_library(ct_mujoco src/mujoco_bridge.cpp)
@@ -110,30 +113,33 @@ if(CT_HAVE_MUJOCO)
     EXPORT_NAME mujoco
     POSITION_INDEPENDENT_CODE ON
   )
-  target_link_libraries(ct_mujoco PUBLIC ct ${CT_MUJOCO_LINK_TARGET})
-  ct_apply_internal_compile_options(ct_mujoco)
+  target_link_libraries(ct_mujoco PUBLIC ct PRIVATE ${CT_MUJOCO_LINK_TARGET})
+  if(CT_MUJOCO_RAW_INC)
+    target_include_directories(ct_mujoco SYSTEM PRIVATE "${CT_MUJOCO_RAW_INC}")
+  endif()
+  ct_apply_strict_compile_options(ct_mujoco)
 endif()
 
 if(CT_BUILD_CLI)
   add_executable(ct-solve tools/ct_solve.cpp)
   target_link_libraries(ct-solve PRIVATE ct)
-  ct_apply_internal_compile_options(ct-solve)
+  ct_apply_strict_compile_options(ct-solve)
   install(TARGETS ct-solve RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 if(CT_BUILD_EXAMPLES)
   add_executable(ct_ex_lqr_pendulum examples/lqr_pendulum.cpp)
   target_link_libraries(ct_ex_lqr_pendulum PRIVATE ct)
-  ct_apply_internal_compile_options(ct_ex_lqr_pendulum)
+  ct_apply_strict_compile_options(ct_ex_lqr_pendulum)
 
   add_executable(ct_ex_ilqr_box_pendulum examples/ilqr_box_pendulum.cpp)
   target_link_libraries(ct_ex_ilqr_box_pendulum PRIVATE ct)
-  ct_apply_internal_compile_options(ct_ex_ilqr_box_pendulum)
+  ct_apply_strict_compile_options(ct_ex_ilqr_box_pendulum)
 
   if(CT_HAVE_MUJOCO)
     add_executable(ct_ex_mujoco_cartpole_mpc examples/mujoco_cartpole_mpc.cpp)
     target_link_libraries(ct_ex_mujoco_cartpole_mpc PRIVATE ct_mujoco)
-    ct_apply_internal_compile_options(ct_ex_mujoco_cartpole_mpc)
+    ct_apply_strict_compile_options(ct_ex_mujoco_cartpole_mpc)
   endif()
 endif()
 
@@ -158,6 +164,21 @@ if(CT_BUILD_PYTHON)
     target_link_libraries(_ct PRIVATE ct_mujoco)
   endif()
   install(TARGETS _ct LIBRARY DESTINATION ct COMPONENT python)
+  nanobind_add_stub(
+    _ct_stub
+    MODULE _ct
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/_ct.pyi"
+    PYTHON_PATH "$<TARGET_FILE_DIR:_ct>"
+    DEPENDS _ct
+  )
+  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/_ct.pyi"
+    DESTINATION ct
+    COMPONENT python
+  )
+  install(FILES python/ct/py.typed
+    DESTINATION ct
+    COMPONENT python
+  )
 endif()
 
 install(DIRECTORY include/ct
@@ -207,12 +228,7 @@ install(FILES
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ct
 )
 
-if(CT_LIB_IS_TOP_LEVEL AND NOT TARGET clang-format)
-  add_custom_target(clang-format
-    COMMAND ${CMAKE_COMMAND} -E echo_append "Running clang-format on ct..."
-    VERBATIM
-  )
-endif()
+
 
 if(BUILD_TESTS)
   if(CT_LIB_IS_TOP_LEVEL)
@@ -239,7 +255,7 @@ if(BUILD_TESTS)
         ${CT_HPIPM_LIBS}
         GTest::gtest_main
       )
-      ct_apply_internal_compile_options(ct_rt_no_malloc_test)
+      ct_apply_strict_compile_options(ct_rt_no_malloc_test)
       add_test(NAME ct_rt_no_malloc_test COMMAND ct_rt_no_malloc_test)
     endif()
 
@@ -269,7 +285,7 @@ if(BUILD_TESTS)
         ct::ct
         GTest::gtest_main
       )
-      ct_apply_internal_compile_options(ct_numerics_test)
+      ct_apply_strict_compile_options(ct_numerics_test)
       add_test(NAME ct_numerics_test COMMAND ct_numerics_test)
     endif()
 
@@ -280,7 +296,7 @@ if(BUILD_TESTS)
         ct::mujoco
         GTest::gtest_main
       )
-      ct_apply_internal_compile_options(ct_mujoco_test)
+      ct_apply_strict_compile_options(ct_mujoco_test)
       add_test(NAME ct_mujoco_test COMMAND ct_mujoco_test)
     endif()
   endif()

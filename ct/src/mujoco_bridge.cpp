@@ -3,6 +3,7 @@
 #include <mujoco/mujoco.h>
 
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 
 namespace ct {
@@ -39,23 +40,24 @@ struct MuJoCoDynamics::Impl {
     if (!data) {
       throw std::runtime_error("mj_makeData failed");
     }
-    const int ndx = 2 * model->nv + model->na;
-    const int nx = model->nq + model->nv + model->na;
+    const int ndx = static_cast<int>(2 * model->nv + model->na);
+    const int nx = static_cast<int>(model->nq + model->nv + model->na);
+    const int nu = static_cast<int>(model->nu);
     A_rm.resize(ndx, ndx);
-    B_rm.resize(ndx, model->nu);
-    fd.Resize(nx, model->nu, nx);
+    B_rm.resize(ndx, nu);
+    fd.Resize(nx, nu, nx);
   }
 };
 
 MuJoCoDynamics::MuJoCoDynamics(std::shared_ptr<Impl> impl)
     : impl_(std::move(impl)) {
   const mjModel* m = impl_->model.get();
-  nq_ = m->nq;
-  nv_ = m->nv;
-  na_ = m->na;
+  nq_ = static_cast<int>(m->nq);
+  nv_ = static_cast<int>(m->nv);
+  na_ = static_cast<int>(m->na);
   nx_ = nq_ + nv_ + na_;
   ndx_ = 2 * nv_ + na_;
-  nu_ = m->nu;
+  nu_ = static_cast<int>(m->nu);
   timestep_ = m->opt.timestep;
   if (mj_stateSize(m, kStateSig) != nx_) {
     throw std::runtime_error("Unexpected MuJoCo stateSize");
@@ -89,10 +91,12 @@ MuJoCoDynamics& MuJoCoDynamics::operator=(const MuJoCoDynamics& other) {
 }
 
 MuJoCoDynamics MuJoCoDynamics::FromXmlString(const std::string& xml) {
-  char err[1024] = {0};
-  mjSpec* spec = mj_parseXMLString(xml.c_str(), nullptr, err, sizeof(err));
+  std::array<char, 1024> err{};
+  mjSpec* spec = mj_parseXMLString(xml.c_str(), nullptr, err.data(),
+                                   static_cast<int>(err.size()));
   if (!spec) {
-    throw std::runtime_error(std::string("mj_parseXMLString failed: ") + err);
+    throw std::runtime_error(std::string("mj_parseXMLString failed: ") +
+                             err.data());
   }
   mjModel* raw_model = mj_compile(spec, nullptr);
   if (!raw_model) {
@@ -109,10 +113,11 @@ MuJoCoDynamics MuJoCoDynamics::FromXmlString(const std::string& xml) {
 }
 
 MuJoCoDynamics MuJoCoDynamics::FromXmlPath(const std::string& path) {
-  char err[1024] = {0};
-  mjModel* raw_model = mj_loadXML(path.c_str(), nullptr, err, sizeof(err));
+  std::array<char, 1024> err{};
+  mjModel* raw_model = mj_loadXML(path.c_str(), nullptr, err.data(),
+                                  static_cast<int>(err.size()));
   if (!raw_model) {
-    throw std::runtime_error(std::string("mj_loadXML failed: ") + err);
+    throw std::runtime_error(std::string("mj_loadXML failed: ") + err.data());
   }
   auto impl = std::make_shared<Impl>();
   impl->model = std::shared_ptr<mjModel>(raw_model, Impl::ModelDeleter{});
@@ -141,7 +146,7 @@ void MuJoCoDynamics::GetState(VectorRef x) const {
   mj_getState(impl_->model.get(), impl_->data.get(), x.data(), kStateSig);
 }
 
-void MuJoCoDynamics::Step(double, const ConstVectorRef& x,
+void MuJoCoDynamics::Step(double /*t*/, const ConstVectorRef& x,
                           const ConstVectorRef& u, VectorRef x_next,
                           int substeps) {
   detail::CheckPositive(substeps, "substeps");
@@ -182,18 +187,17 @@ void MuJoCoDynamics::Linearize(double t, const ConstVectorRef& x,
 DiscreteDynamics MuJoCoDynamics::AsDiscreteDynamics(int substeps, double eps) {
   detail::CheckPositive(substeps, "substeps");
   MuJoCoDynamics copy = *this;
-  return DiscreteDynamics(
-      nx_, nu_,
-      [copy, substeps](double t, const ConstVectorRef& x,
-                       const ConstVectorRef& u, VectorRef xn) mutable {
-        copy.Step(t, x, u, xn, substeps);
-      },
-      [copy, substeps, eps](double t, const ConstVectorRef& x,
-                            const ConstVectorRef& u, MatrixRef A,
-                            MatrixRef B) mutable {
-        copy.Linearize(t, x, u, A, B, eps, true, substeps);
-      },
-      eps);
+  return {nx_, nu_,
+          [copy, substeps](double t, const ConstVectorRef& x,
+                           const ConstVectorRef& u, VectorRef xn) mutable {
+            copy.Step(t, x, u, xn, substeps);
+          },
+          [copy, substeps, eps](double t, const ConstVectorRef& x,
+                                const ConstVectorRef& u, MatrixRef A,
+                                MatrixRef B) mutable {
+            copy.Linearize(t, x, u, A, B, eps, true, substeps);
+          },
+          eps};
 }
 
 }  // namespace ct

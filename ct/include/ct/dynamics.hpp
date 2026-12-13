@@ -30,11 +30,11 @@ class FiniteDiffLinearizer {
 
   void Resize(int nx, int nu, int ny = -1);
   void set_eps(double eps);
-  double eps() const { return eps_; }
+  [[nodiscard]] double eps() const { return eps_; }
 
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
-  int ny() const { return ny_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] int ny() const { return ny_; }
 
   /// Computes A = df/dx (ny x nx) and B = df/du (ny x nu) using central
   /// differences with adaptive step h_j = eps * max(1, |z_j|).
@@ -65,9 +65,9 @@ class DiscreteDynamics {
   void Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
                  LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6);
 
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
-  bool has_analytic_jacobian() const {
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] bool has_analytic_jacobian() const {
     return static_cast<bool>(linearize_fn_);
   }
 
@@ -94,15 +94,15 @@ class RK4Integrator {
 
   void Configure(int nx, int nu, ContinuousOdeFn ode_fn);
 
-  int nx() const { return nx_; }
-  int nu() const { return nu_; }
+  [[nodiscard]] int nx() const { return nx_; }
+  [[nodiscard]] int nu() const { return nu_; }
 
   void Step(double t, double dt, const ConstVectorRef& x,
             const ConstVectorRef& u, VectorRef x_next, int substeps = 1) const;
 
   /// Wraps this integrator with fixed dt/substeps into a DiscreteDynamics.
-  DiscreteDynamics AsDiscreteDynamics(double dt, int substeps = 1,
-                                      double fd_eps = 1e-6) const;
+  [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(double dt, int substeps = 1,
+                                                    double fd_eps = 1e-6) const;
 
  private:
   int nx_ = 0;

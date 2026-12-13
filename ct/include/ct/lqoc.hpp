@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <vector>
 
@@ -71,7 +72,7 @@ struct LQOCProblem {
 /// constrained).
 class LQOCSolver {
  public:
-  enum class Backend {
+  enum class Backend : std::uint8_t {
     kAuto,
     kRiccati,
     kHpipm,
@@ -84,6 +85,7 @@ class LQOCSolver {
     int hpipm_max_iter = 50;
     double hpipm_tol = 1e-8;
     double inf_bound_threshold = 1e9;
+    bool freeze_allocations = false;
   };
 
   LQOCSolver();
@@ -97,11 +99,11 @@ class LQOCSolver {
   void Resize(int nx, int nu, int horizon, int max_ng = 0);
 
   void SetOptions(const Options& opts) { opts_ = opts; }
-  const Options& options() const { return opts_; }
+  [[nodiscard]] const Options& options() const { return opts_; }
 
   bool Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol);
 
-  static bool HasHpipmSupport();
+  [[nodiscard]] static bool HasHpipmSupport();
 
  private:
   bool SolveRiccati(const LQOCProblem& problem, LQOCProblem::Solution& sol);
@@ -126,7 +128,7 @@ class LQOCSolver {
   Vector sv_Sb_;
   Vector tmp_nx_;
   Vector tmp_nu_;
-  Eigen::LLT<Matrix> h_llt_;
+  Eigen::LLT<Matrix> h_llt_{Matrix::Zero(0, 0)};
 
   struct HpipmWorkspace;
   std::unique_ptr<HpipmWorkspace> hpipm_ws_;

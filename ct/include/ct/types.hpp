@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Eigen/Dense>
+#include <cmath>
 #include <stdexcept>
 #include <string>
 
@@ -55,6 +56,29 @@ inline void CheckSquare(const ConstMatrixRef& mat, const char* name) {
     throw std::invalid_argument(
         std::string(name) + " must be non-empty square, got (" +
         std::to_string(mat.rows()) + "x" + std::to_string(mat.cols()) + ")");
+  }
+}
+
+inline void CheckFinite(const ConstMatrixRef& mat, const char* name) {
+  if (!mat.allFinite()) {
+    throw std::invalid_argument(std::string(name) +
+                                " contains non-finite values (NaN/Inf)");
+  }
+}
+
+inline void CheckBounds(const ConstVectorRef& lb, const ConstVectorRef& ub,
+                        Eigen::Index expected, const char* name) {
+  CheckSize(lb, expected, name);
+  CheckSize(ub, expected, name);
+  for (Eigen::Index i = 0; i < expected; ++i) {
+    if (std::isnan(lb(i)) || std::isnan(ub(i))) {
+      throw std::invalid_argument(std::string(name) + " bounds contain NaN");
+    }
+    if (lb(i) > ub(i)) {
+      throw std::invalid_argument(std::string(name) +
+                                  " lower bound exceeds upper bound at index " +
+                                  std::to_string(i));
+    }
   }
 }
 
