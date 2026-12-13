@@ -166,6 +166,9 @@ class HPIPMInterface : public LQOCSolver<STATE_DIM, CONTROL_DIM> {
   //! prints the transposed of a matrix in column-major format, exp notation
   void d_print_e_tran_mat(int row, int col, double* A, int lda);
 
+  //! sets per-stage HPIPM QP data and constraint masks cleanly across versions
+  void setQpDataAndMasks();
+
   //! frees memory allocated for the HPIPM data structures
   void freeHpipmMemory();
 

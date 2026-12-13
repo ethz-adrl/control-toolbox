@@ -94,49 +94,33 @@ void HPIPMInterface<STATE_DIM, CONTROL_DIM>::initializeAndAllocate() {
     }
   }
 
-  // allocate ocp dimensions
-  dim_size_ = d_ocp_qp_dim_memsize(N_);
-  dim_mem_ = calloc(1, dim_size_);
-  d_ocp_qp_dim_create(N_, &dim_, dim_mem_);
-  d_ocp_qp_dim_set_all(nx_.data(), nu_.data(), nbx_.data(), nbu_.data(),
-                       ng_.data(), nsbx_.data(), nsbu_.data(), nsg_.data(),
-                       &dim_);
+  // allocate ocp dimensions (per-stage setters support both HPIPM 0.1.3 &
+  // 0.1.4+)
+  dim_size_ = static_cast<int>(::d_ocp_qp_dim_memsize(N_));
+  dim_mem_ = calloc(1, static_cast<size_t>(dim_size_));
+  ::d_ocp_qp_dim_create(N_, &dim_, dim_mem_);
+  for (int ii = 0; ii <= N_; ii++) {
+    ::d_ocp_qp_dim_set_nx(ii, nx_[ii], &dim_);
+    ::d_ocp_qp_dim_set_nu(ii, nu_[ii], &dim_);
+    ::d_ocp_qp_dim_set_nbx(ii, nbx_[ii], &dim_);
+    ::d_ocp_qp_dim_set_nbu(ii, nbu_[ii], &dim_);
+    ::d_ocp_qp_dim_set_ng(ii, ng_[ii], &dim_);
+  }
 
   // allocate ocp qp
-  int qp_size = ::d_ocp_qp_memsize(&dim_);
+  const size_t qp_size = static_cast<size_t>(::d_ocp_qp_memsize(&dim_));
   qp_mem_ = calloc(1, qp_size);
   ::d_ocp_qp_create(&dim_, &qp_, qp_mem_);
-  ::d_ocp_qp_set_all(
-      hA_.data(), hB_.data(), hb_.data(), hQ_.data(), hS_.data(), hR_.data(),
-      hq_.data(), hr_.data(), hidxbx_.data(), hlbx_.data(), hubx_.data(),
-      hidxbu_.data(), hlbu_.data(), hubu_.data(),        // box constraints
-      hC_.data(), hD_.data(), hlg_.data(), hug_.data(),  // gen constraints
-      hZl_.data(), hZu_.data(), hzl_.data(), hzu_.data(), hidxs_.data(),
-      hlls_.data(), hlus_.data(), &qp_);
-
-  // set constraint maskings for unbounded dimensions
-  for (int ii = 0; ii <= N_; ii++) {
-    // masks for general constraints
-    ::d_ocp_qp_set_lg_mask(ii, hlg_mask_[ii], &qp_);
-    ::d_ocp_qp_set_ug_mask(ii, hug_mask_[ii], &qp_);
-
-    // masks for state box constraints
-    ::d_ocp_qp_set_lbx_mask(ii, hlbx_mask_[ii], &qp_);
-    ::d_ocp_qp_set_ubx_mask(ii, hubx_mask_[ii], &qp_);
-  }
-  for (int ii = 0; ii < N_; ii++) {
-    // masks for input box constraints
-    ::d_ocp_qp_set_lbu_mask(ii, hlbu_mask_[ii], &qp_);
-    ::d_ocp_qp_set_ubu_mask(ii, hubu_mask_[ii], &qp_);
-  }
+  setQpDataAndMasks();
 
   // allocation for solution
-  int qp_sol_size = ::d_ocp_qp_sol_memsize(&dim_);
+  const size_t qp_sol_size = static_cast<size_t>(::d_ocp_qp_sol_memsize(&dim_));
   qp_sol_mem_ = calloc(1, qp_sol_size);
   ::d_ocp_qp_sol_create(&dim_, &qp_sol_, qp_sol_mem_);
 
   // ipm arg
-  int ipm_arg_size = ::d_ocp_qp_ipm_arg_memsize(&dim_);
+  const size_t ipm_arg_size =
+      static_cast<size_t>(::d_ocp_qp_ipm_arg_memsize(&dim_));
   ipm_arg_mem_ = calloc(1, ipm_arg_size);
   ::d_ocp_qp_ipm_arg_create(&dim_, &arg_, ipm_arg_mem_);
 
@@ -145,7 +129,8 @@ void HPIPMInterface<STATE_DIM, CONTROL_DIM>::initializeAndAllocate() {
       &settings_.lqoc_solver_settings.num_lqoc_iterations, &arg_);
 
   // create workspace
-  int ipm_size = ::d_ocp_qp_ipm_ws_memsize(&dim_, &arg_);
+  const size_t ipm_size =
+      static_cast<size_t>(::d_ocp_qp_ipm_ws_memsize(&dim_, &arg_));
   ipm_mem_ = calloc(1, ipm_size);
   ::d_ocp_qp_ipm_ws_create(&dim_, &arg_, &workspace_, ipm_mem_);
 
@@ -352,6 +337,57 @@ void HPIPMInterface<STATE_DIM, CONTROL_DIM>::printSolution() {
 }
 
 template <int STATE_DIM, int CONTROL_DIM>
+void HPIPMInterface<STATE_DIM, CONTROL_DIM>::setQpDataAndMasks() {
+  for (int ii = 0; ii < N_; ii++) {
+    if (nx_[ii] > 0) {
+      ::d_ocp_qp_set_A(ii, hA_[ii], &qp_);
+    }
+    ::d_ocp_qp_set_B(ii, hB_[ii], &qp_);
+    ::d_ocp_qp_set_b(ii, hb_[ii], &qp_);
+  }
+
+  for (int ii = 0; ii <= N_; ii++) {
+    if (nu_[ii] > 0) {
+      ::d_ocp_qp_set_R(ii, hR_[ii], &qp_);
+      ::d_ocp_qp_set_r(ii, hr_[ii], &qp_);
+    }
+    if (nx_[ii] > 0) {
+      ::d_ocp_qp_set_Q(ii, hQ_[ii], &qp_);
+      ::d_ocp_qp_set_q(ii, hq_[ii], &qp_);
+    }
+    if (nu_[ii] > 0 && nx_[ii] > 0) {
+      ::d_ocp_qp_set_S(ii, hS_[ii], &qp_);
+    }
+    if (nbu_[ii] > 0) {
+      ::d_ocp_qp_set_idxbu(ii, hidxbu_[ii], &qp_);
+      ::d_ocp_qp_set_lbu(ii, hlbu_[ii], &qp_);
+      ::d_ocp_qp_set_ubu(ii, hubu_[ii], &qp_);
+      ::d_ocp_qp_set_lbu_mask(ii, hlbu_mask_[ii], &qp_);
+      ::d_ocp_qp_set_ubu_mask(ii, hubu_mask_[ii], &qp_);
+    }
+    if (nbx_[ii] > 0) {
+      ::d_ocp_qp_set_idxbx(ii, hidxbx_[ii], &qp_);
+      ::d_ocp_qp_set_lbx(ii, hlbx_[ii], &qp_);
+      ::d_ocp_qp_set_ubx(ii, hubx_[ii], &qp_);
+      ::d_ocp_qp_set_lbx_mask(ii, hlbx_mask_[ii], &qp_);
+      ::d_ocp_qp_set_ubx_mask(ii, hubx_mask_[ii], &qp_);
+    }
+    if (ng_[ii] > 0) {
+      if (nx_[ii] > 0) {
+        ::d_ocp_qp_set_C(ii, hC_[ii], &qp_);
+      }
+      if (nu_[ii] > 0) {
+        ::d_ocp_qp_set_D(ii, hD_[ii], &qp_);
+      }
+      ::d_ocp_qp_set_lg(ii, hlg_[ii], &qp_);
+      ::d_ocp_qp_set_ug(ii, hug_[ii], &qp_);
+      ::d_ocp_qp_set_lg_mask(ii, hlg_mask_[ii], &qp_);
+      ::d_ocp_qp_set_ug_mask(ii, hug_mask_[ii], &qp_);
+    }
+  }
+}
+
+template <int STATE_DIM, int CONTROL_DIM>
 void HPIPMInterface<STATE_DIM, CONTROL_DIM>::setProblemImpl(
     std::shared_ptr<LQOCProblem<STATE_DIM, CONTROL_DIM>> lqocProblem) {
   // check if the number of stages N changed and adapt problem dimensions
@@ -369,31 +405,7 @@ void HPIPMInterface<STATE_DIM, CONTROL_DIM>::setProblemImpl(
   if (dimsChanged) {
     initializeAndAllocate();
   } else {
-    // we need to call the setters to transform our data into HPIPM interal
-    // structures
-    ::d_ocp_qp_set_all(
-        hA_.data(), hB_.data(), hb_.data(), hQ_.data(), hS_.data(), hR_.data(),
-        hq_.data(), hr_.data(), hidxbx_.data(), hlbx_.data(), hubx_.data(),
-        hidxbu_.data(), hlbu_.data(), hubu_.data(), hC_.data(), hD_.data(),
-        hlg_.data(), hug_.data(), hZl_.data(), hZu_.data(), hzl_.data(),
-        hzu_.data(), hidxs_.data(), hlls_.data(), hlus_.data(), &qp_);
-
-    // set constraint maskings for unbounded dimensions
-    for (int ii = 0; ii <= N_; ii++) {
-      // masks for general constraints
-      ::d_ocp_qp_set_lg_mask(ii, hlg_mask_[ii], &qp_);
-      ::d_ocp_qp_set_ug_mask(ii, hug_mask_[ii], &qp_);
-
-      // masks for state box constraints
-      ::d_ocp_qp_set_lbx_mask(ii, hlbx_mask_[ii], &qp_);
-      ::d_ocp_qp_set_ubx_mask(ii, hubx_mask_[ii], &qp_);
-    }
-    for (int ii = 0; ii < N_; ii++) {
-      // masks for input box constraints
-      ::d_ocp_qp_set_lbu_mask(ii, hlbu_mask_[ii], &qp_);
-      ::d_ocp_qp_set_ubu_mask(ii, hubu_mask_[ii], &qp_);
-    }
-    // TODO: combine all the above into one convenience method
+    setQpDataAndMasks();
   }
 }
 

@@ -167,10 +167,6 @@ struct LQOCSolver::HpipmWorkspace {
   std::vector<int> nbx_arr;
   std::vector<int> nbu_arr;
   std::vector<int> ng_arr;
-  std::vector<int> nsbx_arr;
-  std::vector<int> nsbu_arr;
-  std::vector<int> nsg_arr;
-
   std::vector<std::vector<int>> idxbu;
   std::vector<std::vector<int>> idxbx;
   std::vector<Vector> lbu_buf;
@@ -249,9 +245,6 @@ struct LQOCSolver::HpipmWorkspace {
     nbu_arr.assign(N + 1, nu);
     nbu_arr[N] = 0;
     ng_arr.assign(N + 1, ng);
-    nsbx_arr.assign(N + 1, 0);
-    nsbu_arr.assign(N + 1, 0);
-    nsg_arr.assign(N + 1, 0);
 
     idxbu.assign(N + 1, std::vector<int>(nu));
     idxbx.assign(N + 1, std::vector<int>(nx));
@@ -296,30 +289,36 @@ struct LQOCSolver::HpipmWorkspace {
     lg_ptrs.resize(N + 1, nullptr);
     ug_ptrs.resize(N + 1, nullptr);
 
-    auto align64 = [](std::vector<char>& buf, int bytes) -> void* {
-      buf.assign(static_cast<size_t>(bytes) + 64u, 0);
+    auto align64 = [](std::vector<char>& buf, size_t bytes) -> void* {
+      buf.assign(bytes + 64u, 0);
       uintptr_t raw = reinterpret_cast<uintptr_t>(buf.data());
       uintptr_t aligned = (raw + 63u) & ~uintptr_t(63u);
       return reinterpret_cast<void*>(aligned);
     };
 
-    const int dim_size = d_ocp_qp_dim_memsize(N);
+    const size_t dim_size = static_cast<size_t>(d_ocp_qp_dim_memsize(N));
     d_ocp_qp_dim_create(N, &dim, align64(dim_mem, dim_size));
-    d_ocp_qp_dim_set_all(nx_arr.data(), nu_arr.data(), nbx_arr.data(),
-                         nbu_arr.data(), ng_arr.data(), nsbx_arr.data(),
-                         nsbu_arr.data(), nsg_arr.data(), &dim);
+    // Per-stage dimension setters work across both HPIPM 0.1.3 and 0.1.4+.
+    for (int k = 0; k <= N; ++k) {
+      d_ocp_qp_dim_set_nx(k, nx_arr[k], &dim);
+      d_ocp_qp_dim_set_nu(k, nu_arr[k], &dim);
+      d_ocp_qp_dim_set_nbx(k, nbx_arr[k], &dim);
+      d_ocp_qp_dim_set_nbu(k, nbu_arr[k], &dim);
+      d_ocp_qp_dim_set_ng(k, ng_arr[k], &dim);
+    }
 
-    const int qp_size = d_ocp_qp_memsize(&dim);
+    const size_t qp_size = static_cast<size_t>(d_ocp_qp_memsize(&dim));
     d_ocp_qp_create(&dim, &qp, align64(qp_mem, qp_size));
 
-    const int sol_size = d_ocp_qp_sol_memsize(&dim);
+    const size_t sol_size = static_cast<size_t>(d_ocp_qp_sol_memsize(&dim));
     d_ocp_qp_sol_create(&dim, &qp_sol, align64(sol_mem, sol_size));
 
-    const int arg_size = d_ocp_qp_ipm_arg_memsize(&dim);
+    const size_t arg_size = static_cast<size_t>(d_ocp_qp_ipm_arg_memsize(&dim));
     d_ocp_qp_ipm_arg_create(&dim, &arg, align64(arg_mem, arg_size));
     d_ocp_qp_ipm_arg_set_default(SPEED, &arg);
 
-    const int ws_size = d_ocp_qp_ipm_ws_memsize(&dim, &arg);
+    const size_t ws_size =
+        static_cast<size_t>(d_ocp_qp_ipm_ws_memsize(&dim, &arg));
     d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, align64(ws_mem, ws_size));
 
     ric_S1.resize(nx, nx);
@@ -576,24 +575,52 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     }
   }
 
-  d_ocp_qp_set_all(w.A_ptrs.data(), w.B_ptrs.data(), w.b_ptrs.data(),
-                   w.Q_ptrs.data(), w.S_ptrs.data(), w.R_ptrs.data(),
-                   w.q_ptrs.data(), w.r_ptrs.data(), w.idxbx_ptrs.data(),
-                   w.lbx_ptrs.data(), w.ubx_ptrs.data(), w.idxbu_ptrs.data(),
-                   w.lbu_ptrs.data(), w.ubu_ptrs.data(), w.C_ptrs.data(),
-                   w.D_ptrs.data(), w.lg_ptrs.data(), w.ug_ptrs.data(), nullptr,
-                   nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &w.qp);
-
+  // Per-stage QP setters remain API-compatible across HPIPM 0.1.3 and 0.1.4+.
   for (int k = 0; k < N; ++k) {
-    d_ocp_qp_set_lbu_mask(k, w.lbu_mask[k].data(), &w.qp);
-    d_ocp_qp_set_ubu_mask(k, w.ubu_mask[k].data(), &w.qp);
+    if (w.nx_arr[k] > 0) {
+      d_ocp_qp_set_A(k, w.A_ptrs[k], &w.qp);
+    }
+    d_ocp_qp_set_B(k, w.B_ptrs[k], &w.qp);
+    d_ocp_qp_set_b(k, w.b_ptrs[k], &w.qp);
   }
-  for (int k = 1; k <= N; ++k) {
-    d_ocp_qp_set_lbx_mask(k, w.lbx_mask[k].data(), &w.qp);
-    d_ocp_qp_set_ubx_mask(k, w.ubx_mask[k].data(), &w.qp);
-  }
-  if (ng > 0) {
-    for (int k = 0; k <= N; ++k) {
+  for (int k = 0; k <= N; ++k) {
+    if (w.nu_arr[k] > 0) {
+      d_ocp_qp_set_R(k, w.R_ptrs[k], &w.qp);
+      d_ocp_qp_set_r(k, w.r_ptrs[k], &w.qp);
+    }
+    if (w.nx_arr[k] > 0) {
+      d_ocp_qp_set_Q(k, w.Q_ptrs[k], &w.qp);
+      d_ocp_qp_set_q(k, w.q_ptrs[k], &w.qp);
+    }
+    if (w.nu_arr[k] > 0 && w.nx_arr[k] > 0) {
+      d_ocp_qp_set_S(k, w.S_ptrs[k], &w.qp);
+    }
+    if (w.nbu_arr[k] > 0) {
+      d_ocp_qp_set_idxbu(k, w.idxbu_ptrs[k], &w.qp);
+      d_ocp_qp_set_lbu(k, w.lbu_ptrs[k], &w.qp);
+      d_ocp_qp_set_ubu(k, w.ubu_ptrs[k], &w.qp);
+      d_ocp_qp_set_lbu_mask(k, w.lbu_mask[k].data(), &w.qp);
+      d_ocp_qp_set_ubu_mask(k, w.ubu_mask[k].data(), &w.qp);
+    }
+    if (w.nbx_arr[k] > 0) {
+      d_ocp_qp_set_idxbx(k, w.idxbx_ptrs[k], &w.qp);
+      d_ocp_qp_set_lbx(k, w.lbx_ptrs[k], &w.qp);
+      d_ocp_qp_set_ubx(k, w.ubx_ptrs[k], &w.qp);
+      d_ocp_qp_set_lbx_mask(k, w.lbx_mask[k].data(), &w.qp);
+      d_ocp_qp_set_ubx_mask(k, w.ubx_mask[k].data(), &w.qp);
+    }
+    if (ng > 0 && p.has_general_constraints && w.ng_arr[k] > 0) {
+      if (w.nx_arr[k] > 0) {
+        d_ocp_qp_set_C(k, w.C_ptrs[k], &w.qp);
+      }
+      if (w.nu_arr[k] > 0) {
+        d_ocp_qp_set_D(k, w.D_ptrs[k], &w.qp);
+      }
+      d_ocp_qp_set_lg(k, w.lg_ptrs[k], &w.qp);
+      d_ocp_qp_set_ug(k, w.ug_ptrs[k], &w.qp);
+      d_ocp_qp_set_lg_mask(k, w.lg_mask[k].data(), &w.qp);
+      d_ocp_qp_set_ug_mask(k, w.ug_mask[k].data(), &w.qp);
+    } else if (w.ng_arr[k] > 0) {
       d_ocp_qp_set_lg_mask(k, w.lg_mask[k].data(), &w.qp);
       d_ocp_qp_set_ug_mask(k, w.ug_mask[k].data(), &w.qp);
     }
