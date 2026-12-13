@@ -194,6 +194,11 @@ void CostModel::Resize(int nx, int nu, int horizon) {
 
 void CostModel::SetReference(const ConstVectorRef& x_ref,
                              const ConstVectorRef& u_ref) {
+  if (is_composite_) {
+    throw std::logic_error(
+        "CostModel::SetReference is only for CostModel::Quadratic; use "
+        "CostTerm::QuadraticTimeVarying or ClearTerms() on Composite models");
+  }
   detail::CheckSize(x_ref, nx_, "x_ref");
   detail::CheckSize(u_ref, nu_, "u_ref");
   x_ref_default_ = x_ref;
@@ -204,12 +209,22 @@ void CostModel::SetReference(const ConstVectorRef& x_ref,
 }
 
 void CostModel::SetTerminalReference(const ConstVectorRef& x_ref_terminal) {
+  if (is_composite_) {
+    throw std::logic_error(
+        "CostModel::SetTerminalReference is only for CostModel::Quadratic; use "
+        "AddTerminalTerm on Composite models");
+  }
   detail::CheckSize(x_ref_terminal, nx_, "x_ref_terminal");
   x_ref_terminal_ = x_ref_terminal;
 }
 
 void CostModel::SetTrajectoryReference(std::vector<Vector> x_ref,
                                        std::vector<Vector> u_ref) {
+  if (is_composite_) {
+    throw std::logic_error(
+        "CostModel::SetTrajectoryReference is only for CostModel::Quadratic; "
+        "use CostTerm::QuadraticTimeVarying on Composite models");
+  }
   if (x_ref.size() != u_ref.size() + 1 || u_ref.empty()) {
     throw std::invalid_argument(
         "SetTrajectoryReference expects x_ref.size() == u_ref.size() + 1");

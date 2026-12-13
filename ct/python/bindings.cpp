@@ -848,7 +848,11 @@ NB_MODULE(_ct, m) {
                 return PyObject_IsTrue(obs_cb(ts, ct::Vector(xs)).ptr()) == 1;
               };
             }
-            bool ok = self.Integrate(t0, t1, x, u, x_out, obs_cpp);
+            bool ok = false;
+            {
+              nb::gil_scoped_release release;
+              ok = self.Integrate(t0, t1, x, u, x_out, obs_cpp);
+            }
             return std::make_pair(x_out, ok);
           },
           "t0"_a, "t1"_a, "x"_a, "u"_a, "observer"_a = nb::none(),
@@ -1253,7 +1257,11 @@ NB_MODULE(_ct, m) {
           "solve",
           [](ct::ILQR& self, const ct::Vector& x0, double t0) {
             ct::StateFeedbackPolicy policy;
-            auto res = self.Solve(x0, policy, t0);
+            ct::ILQR::Result res;
+            {
+              nb::gil_scoped_release release;
+              res = self.Solve(x0, policy, t0);
+            }
             return std::make_pair(res, policy);
           },
           "x0"_a, "t0"_a = 0.0,
@@ -1365,7 +1373,11 @@ NB_MODULE(_ct, m) {
           "solve",
           [](ct::GNMS& self, const ct::Vector& x0, double t0) {
             ct::StateFeedbackPolicy policy;
-            auto res = self.Solve(x0, policy, t0);
+            ct::GNMS::Result res;
+            {
+              nb::gil_scoped_release release;
+              res = self.Solve(x0, policy, t0);
+            }
             return std::make_pair(res, policy);
           },
           "x0"_a, "t0"_a = 0.0)
@@ -1476,7 +1488,11 @@ NB_MODULE(_ct, m) {
           "solve",
           [](ct::DmsSolver& self, const ct::Vector& x0, double t0) {
             ct::StateFeedbackPolicy policy;
-            auto res = self.Solve(x0, policy, t0);
+            ct::DmsSolver::Result res;
+            {
+              nb::gil_scoped_release release;
+              res = self.Solve(x0, policy, t0);
+            }
             return std::make_pair(res, policy);
           },
           "x0"_a, "t0"_a = 0.0)
@@ -1531,7 +1547,11 @@ NB_MODULE(_ct, m) {
           "step",
           [](ct::MPC& self, double t_now, const ct::Vector& x_now) {
             ct::Vector u0(self.solver().nu());
-            auto res = self.Step(t_now, x_now, u0);
+            ct::ILQR::Result res;
+            {
+              nb::gil_scoped_release release;
+              res = self.Step(t_now, x_now, u0);
+            }
             return std::make_pair(u0, res);
           },
           "t_now"_a, "x_now"_a,

@@ -465,3 +465,29 @@ def test_phase4_sparse_dms_solver():
     res_c, _ = dms.solve(np.array([0.0, 0.0]))
     assert res_c.converged
     assert np.linalg.norm(dms.x_trajectory[-1] - goal) < 1e-6
+
+
+def test_gnms_multithreaded_python_callback_gil_and_composite_ref_guard():
+    import pytest
+
+    dyn = ct.DiscreteDynamics.from_second_order(1, wn=1.5, zeta=0.2, dt=0.05)
+    cost = ct.CostModel.composite(2, 1)
+    Q = np.eye(2) * 10.0
+    R = np.array([[0.1]])
+    cost.add_stage_term(
+        ct.CostTerm.quadratic_time_varying(
+            Q, R, lambda t: (np.array([np.sin(t), np.cos(t)]), np.zeros(1))
+        ),
+        ct.TimeActivation.constant(),
+    )
+    cost.add_terminal_term(ct.CostTerm.quadratic(Q * 2.0, R), ct.TimeActivation.constant())
+
+    with pytest.raises(RuntimeError):
+        cost.set_reference(np.zeros(2), np.zeros(1))
+
+    opts = ct.GNMSOptions()
+    opts.num_threads = 4
+    gnms = ct.GNMS(dyn, cost, 20, 0.05, opts)
+    res, _ = gnms.solve(np.zeros(2))
+    assert res.converged
+    assert res.final_defect_l1 < 1e-9

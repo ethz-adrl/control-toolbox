@@ -176,6 +176,18 @@ void GNMS::SetControlInitialGuess(const ConstVectorRef& x0,
   if (u_init.size() != static_cast<std::size_t>(horizon_)) {
     throw std::invalid_argument("u_init size must match horizon");
   }
+  if (opts_.num_threads > 1) {
+    const auto expected_workers = static_cast<std::size_t>(opts_.num_threads);
+    if (worker_costs_.size() != expected_workers ||
+        worker_dynamics_.size() != expected_workers) {
+      AllocateWorkspace();
+    }
+    for (int t = 0; t < opts_.num_threads; ++t) {
+      worker_costs_[static_cast<std::size_t>(t)] = cost_;
+      worker_costs_[static_cast<std::size_t>(t)].Resize(nx_, nu_, horizon_);
+    }
+  }
+
   x_nom_[0] = x0;
   for (int k = 0; k < horizon_; ++k) {
     const auto idx = static_cast<std::size_t>(k);
