@@ -2,12 +2,14 @@ set(core_ex_TARGETS
   ex_DampedOscillatorCustomController
   ex_DampedOscillator
   ex_MasspointIntegration
+  ex_Quadrotor
 )
 
 add_executable(ex_DampedOscillatorCustomController
   src/DampedOscillatorCustomController.cpp)
 add_executable(ex_DampedOscillator src/DampedOscillator.cpp)
 add_executable(ex_MasspointIntegration src/MasspointIntegration.cpp)
+add_executable(ex_Quadrotor src/Quadrotor.cpp)
 
 foreach(ex_target IN LISTS core_ex_TARGETS)
   target_include_directories(${ex_target} PRIVATE

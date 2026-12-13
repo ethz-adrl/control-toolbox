@@ -10,6 +10,8 @@ endmacro()
 
 if(BUILD_TESTS)
   package_add_test(NoiseTest NoiseTest.cpp)
+  package_add_test(QuadrotorTest QuadrotorTest.cpp)
+  target_include_directories(QuadrotorTest PRIVATE "${ct_core_EXAMPLES_INCLUDE_DIR}")
   package_add_test(SecondOrderSystemTest SecondOrderSystemTest.cpp)
   package_add_test(ControlTest control/ControlTest.cpp)
   package_add_test(IntegrationTest integration/IntegrationTest.cpp)
