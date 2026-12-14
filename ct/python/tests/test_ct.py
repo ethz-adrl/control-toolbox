@@ -526,3 +526,42 @@ def test_gnms_funnel_control_barrier_and_gnms_mpc():
             assert abs(u0[0]) <= 12.0 + 1e-8
             x = dyn.evaluate(t_now, x, u0)
         assert np.linalg.norm(x) < 0.1
+
+
+def test_box_riccati_and_hpipm_warm_start_ilqr_and_gnms():
+    dt = 0.04
+    rk4 = ct.RK4Integrator.from_continuous(
+        2, 1, lambda t, x, u: np.array([x[1], -9.81 * np.sin(x[0]) - 0.1 * x[1] + u[0]])
+    )
+    dyn = rk4.as_discrete_dynamics(dt, 2)
+    Q = np.diag([15.0, 1.5])
+    R = np.array([[0.05]])
+    Qf = np.diag([30.0, 3.0])
+    cost = ct.CostModel.quadratic(Q, R, Qf)
+    x0 = np.array([1.1, 0.0])
+    u_lb = np.array([-7.0])
+    u_ub = np.array([7.0])
+
+    ref_cost = None
+    for backend in (ct.LQOCBackend.BoxRiccati, ct.LQOCBackend.HPIPM):
+        i_opts = ct.ILQROptions()
+        i_opts.qp_backend = backend
+        i_opts.hpipm_warm_start = True
+        ilqr = ct.ILQR(dyn, cost, 30, dt, i_opts)
+        ilqr.set_input_bounds(u_lb, u_ub)
+        ri, _ = ilqr.solve(x0)
+        assert ri.converged
+
+        g_opts = ct.GNMSOptions.offline()
+        g_opts.qp_backend = backend
+        g_opts.hpipm_warm_start = True
+        gnms = ct.GNMS(dyn, cost, 30, dt, g_opts)
+        gnms.set_input_bounds(u_lb, u_ub)
+        rg, _ = gnms.solve(x0)
+        assert rg.converged
+        assert rg.final_defect_l1 < 1e-6
+
+        if ref_cost is None:
+            ref_cost = ri.final_cost
+        assert abs(ri.final_cost - ref_cost) < 1e-4
+        assert abs(rg.final_cost - ref_cost) < 1e-4

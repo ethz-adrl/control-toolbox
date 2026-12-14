@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
   std::vector<Row> rows;
 
   auto run_ilqr = [&](const std::string& name, ct::LQOCSolver::Backend backend,
-                      bool bounded) {
+                      bool bounded, bool hpipm_warm = true) {
     const auto ts0 = Clock::now();
     ct::CostModel cost = ct::CostModel::Quadratic(Q, R, Qf);
     cost.SetTrajectoryReference(x_refs_full, u_refs_full);
@@ -193,6 +193,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 40;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
+    opts.hpipm_warm_start = hpipm_warm;
     ct::ILQR solver(dyn, cost, kN, kDt, opts);
     if (bounded) {
       solver.SetInputBounds(u_lb, u_ub);
@@ -217,13 +218,14 @@ int main(int argc, char** argv) {
   };
 
   auto run_mpc = [&](const std::string& name, ct::LQOCSolver::Backend backend,
-                     bool bounded) {
+                     bool bounded, bool hpipm_warm = true) {
     const auto ts0 = Clock::now();
     const ct::CostModel cost = ct::CostModel::Quadratic(Q, R, Qf);
     ct::ILQR::Options opts;
     opts.max_iterations = 15;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
+    opts.hpipm_warm_start = hpipm_warm;
     ct::MPC mpc(dyn, cost, kMpcHorizon, kDt, opts);
     if (bounded) {
       mpc.solver().SetInputBounds(u_lb, u_ub);
@@ -270,16 +272,123 @@ int main(int argc, char** argv) {
     rows.push_back(row);
   };
 
+  auto run_gnms = [&](const std::string& name, ct::LQOCSolver::Backend backend,
+                      bool bounded, bool hpipm_warm = true) {
+    const auto ts0 = Clock::now();
+    ct::CostModel cost = ct::CostModel::Quadratic(Q, R, Qf);
+    cost.SetTrajectoryReference(x_refs_full, u_refs_full);
+    auto opts = ct::GNMS::Options::Offline();
+    opts.max_iterations = 40;
+    opts.cost_tolerance = 1e-6;
+    opts.qp_backend = backend;
+    opts.hpipm_warm_start = hpipm_warm;
+    ct::GNMS solver(dyn, cost, kN, kDt, opts);
+    if (bounded) {
+      solver.SetInputBounds(u_lb, u_ub);
+    }
+    solver.SetInitialGuess(x_refs_full, u_refs_full);
+    ct::StateFeedbackPolicy policy;
+    const auto ts1 = Clock::now();
+
+    const auto t0 = Clock::now();
+    const auto res = solver.Solve(x0, policy, 0.0);
+    const auto t1 = Clock::now();
+
+    Row row;
+    row.name = name;
+    row.bounded = bounded;
+    row.converged = res.converged;
+    row.iters = res.iterations;
+    row.setup_ms = std::chrono::duration<double, std::milli>(ts1 - ts0).count();
+    row.solve_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+    row.m = EvaluateTrajectory(solver.x_trajectory(), solver.u_trajectory(), Q,
+                               R, Qf);
+    rows.push_back(row);
+  };
+
+  auto run_gnms_mpc = [&](const std::string& name,
+                          ct::LQOCSolver::Backend backend, bool bounded,
+                          bool hpipm_warm = true) {
+    const auto ts0 = Clock::now();
+    const ct::CostModel cost = ct::CostModel::Quadratic(Q, R, Qf);
+    auto opts = ct::GNMS::Options::Mpc();
+    opts.max_iterations = 15;
+    opts.cost_tolerance = 1e-6;
+    opts.qp_backend = backend;
+    opts.hpipm_warm_start = hpipm_warm;
+    ct::GnmsMPC mpc(dyn, cost, kMpcHorizon, kDt, opts);
+    if (bounded) {
+      mpc.solver().SetInputBounds(u_lb, u_ub);
+    }
+    mpc.Reset(ct::Vector::Zero(2));
+    std::vector<ct::Vector> xr(static_cast<std::size_t>(kMpcHorizon + 1));
+    std::vector<ct::Vector> ur(static_cast<std::size_t>(kMpcHorizon),
+                               ct::Vector::Zero(2));
+    const auto ts1 = Clock::now();
+
+    std::vector<ct::Vector> xs_cl{x0};
+    std::vector<ct::Vector> us_cl;
+    us_cl.reserve(static_cast<std::size_t>(kN));
+    ct::Vector x = x0;
+    ct::Vector u0(2);
+    ct::Vector xn(4);
+    int total_iters = 0;
+    double solve_ms = 0.0;
+
+    for (int k = 0; k < kN; ++k) {
+      for (int j = 0; j <= kMpcHorizon; ++j) {
+        xr[static_cast<std::size_t>(j)] = ChirpRef((k + j) * kDt);
+      }
+      mpc.solver().cost_model().SetTrajectoryReference(xr, ur);
+      const auto t0 = Clock::now();
+      const auto res = mpc.Step(k * kDt, x, u0);
+      const auto t1 = Clock::now();
+      solve_ms += std::chrono::duration<double, std::milli>(t1 - t0).count();
+      total_iters += res.iterations;
+      dyn.Evaluate(k * kDt, x, u0, xn);
+      x = xn;
+      xs_cl.push_back(x);
+      us_cl.push_back(u0);
+    }
+
+    Row row;
+    row.name = name;
+    row.bounded = bounded;
+    row.converged = true;
+    row.iters = total_iters;
+    row.setup_ms = std::chrono::duration<double, std::milli>(ts1 - ts0).count();
+    row.solve_ms = solve_ms;
+    row.m = EvaluateTrajectory(xs_cl, us_cl, Q, R, Qf);
+    rows.push_back(row);
+  };
+
   run_ilqr("iLQR Riccati", ct::LQOCSolver::Backend::kRiccati, false);
+  run_ilqr("iLQR BoxRiccati (bounded)", ct::LQOCSolver::Backend::kBoxRiccati,
+           true);
+  run_gnms("GNMS BoxRiccati (bounded)", ct::LQOCSolver::Backend::kBoxRiccati,
+           true);
   if (ct::LQOCSolver::HasHpipmSupport()) {
     run_ilqr("iLQR HPIPM (unconstrained)", ct::LQOCSolver::Backend::kHpipm,
-             false);
-    run_ilqr("iLQR HPIPM (bounded)", ct::LQOCSolver::Backend::kHpipm, true);
+             false, true);
+    run_ilqr("iLQR HPIPM (bounded, cold)", ct::LQOCSolver::Backend::kHpipm,
+             true, false);
+    run_ilqr("iLQR HPIPM (bounded, warm)", ct::LQOCSolver::Backend::kHpipm,
+             true, true);
+    run_gnms("GNMS HPIPM (bounded, warm)", ct::LQOCSolver::Backend::kHpipm,
+             true, true);
   }
   run_mpc("MPC (H=40) Riccati", ct::LQOCSolver::Backend::kRiccati, false);
+  run_mpc("MPC (H=40) BoxRiccati (bounded)",
+          ct::LQOCSolver::Backend::kBoxRiccati, true);
+  run_gnms_mpc("GnmsMPC (H=40) BoxRiccati (bounded)",
+               ct::LQOCSolver::Backend::kBoxRiccati, true);
   if (ct::LQOCSolver::HasHpipmSupport()) {
-    run_mpc("MPC (H=40) HPIPM (bounded)", ct::LQOCSolver::Backend::kHpipm,
-            true);
+    run_mpc("MPC (H=40) HPIPM (bounded, cold)", ct::LQOCSolver::Backend::kHpipm,
+            true, false);
+    run_mpc("MPC (H=40) HPIPM (bounded, warm)", ct::LQOCSolver::Backend::kHpipm,
+            true, true);
+    run_gnms_mpc("GnmsMPC (H=40) HPIPM (bounded, warm)",
+                 ct::LQOCSolver::Backend::kHpipm, true, true);
   }
 
   bool ok = true;

@@ -51,6 +51,7 @@ void GNMS::SetOptions(const Options& opts) {
     lq_opts.backend = opts_.qp_backend;
     lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
     lq_opts.hpipm_tol = opts_.hpipm_tol;
+    lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
     lq_solver_.SetOptions(lq_opts);
     if (threads_changed) {
       AllocateWorkspace();
@@ -81,6 +82,7 @@ void GNMS::AllocateWorkspace() {
   lq_opts.backend = opts_.qp_backend;
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
+  lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
   lq_solver_.SetOptions(lq_opts);
 
   x_nom_.assign(static_cast<std::size_t>(horizon_) + 1, Vector::Zero(nx_));
@@ -127,6 +129,7 @@ void GNMS::ClearBounds() {
   has_u_bounds_ = false;
   has_x_bounds_ = false;
   lq_prob_.ClearConstraints();
+  lq_solver_.ResetWarmStart();
 }
 
 void GNMS::AddPathConstraint(int ng, StageConstraintFn eval_fn,
@@ -176,6 +179,7 @@ void GNMS::SetInitialGuess(const std::vector<Vector>& x_init,
     detail::CheckSize(u_init[idx], nu_, "u_init[k]");
     u_nom_[idx] = u_init[idx];
   }
+  lq_solver_.ResetWarmStart();
 }
 
 void GNMS::SetControlInitialGuess(const ConstVectorRef& x0,
@@ -206,12 +210,14 @@ void GNMS::SetControlInitialGuess(const ConstVectorRef& x0,
     dynamics_.Evaluate(t0 + static_cast<double>(k) * dt_, x_nom_[idx],
                        u_nom_[idx], x_nom_[idx + 1]);
   }
+  lq_solver_.ResetWarmStart();
 }
 
 void GNMS::ShiftWarmStart(int shift_steps) {
   if (shift_steps <= 0) {
     return;
   }
+  lq_solver_.ShiftWarmStart(shift_steps);
   if (shift_steps >= horizon_) {
     std::ranges::fill(x_nom_, x_nom_.back());
     std::ranges::fill(u_nom_, u_nom_.back());

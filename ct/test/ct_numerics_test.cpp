@@ -1,5 +1,8 @@
 #include <gtest/gtest.h>
 
+#include <Eigen/Geometry>
+#include <Eigen/LU>
+
 #include <cmath>
 #include <random>
 
@@ -1353,6 +1356,204 @@ TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
       x = x_next;
     }
     EXPECT_LT(x.norm(), 0.08);
+  }
+}
+
+TEST(Phase4BoxAndDualTest, DualComparisonAndEigenInteroperability) {
+  const Dual<3> a = Dual<3>::Seed(2.0, 0);
+  const Dual<3> b(2.0);
+  const Dual<3> c(3.5);
+  EXPECT_TRUE(a == b);
+  EXPECT_FALSE(a != b);
+  EXPECT_TRUE(a != c);
+  EXPECT_TRUE(a < c);
+  EXPECT_TRUE(ad::isfinite(a));
+  EXPECT_FALSE(ad::isinf(a));
+  EXPECT_FALSE(ad::isnan(a));
+
+  // Verify MakeAutoDiffOde works cleanly with Eigen::PartialPivLU and
+  // Eigen::Quaternion inside templated dynamics (C++20 operator==/!= check).
+  auto [ode_fn, jac_fn] = MakeAutoDiffOde<6, 2>(
+      []<typename S>(double, const S* x, const S* u, S* dx) {
+        using std::cos;
+        using std::sin;
+        Eigen::Matrix<S, 2, 2> M;
+        M(0, 0) = S(2.0) + S(0.3) * cos(x[1]);
+        M(0, 1) = S(0.4);
+        M(1, 0) = S(0.4);
+        M(1, 1) = S(1.5);
+        Eigen::Matrix<S, 2, 1> rhs;
+        rhs(0) = S(u[0]) - S(0.2) * x[2];
+        rhs(1) = S(u[1]) - S(0.5) * sin(x[0]) - S(0.1) * x[3];
+        const Eigen::Matrix<S, 2, 1> qdd = M.lu().solve(rhs);
+
+        Eigen::Quaternion<S> q(S(1.0), S(0.5) * x[4], S(0.5) * x[5], S(0.0));
+        q.normalize();
+        const Eigen::Matrix<S, 3, 1> v_body(qdd(0), qdd(1), S(1.0));
+        const Eigen::Matrix<S, 3, 1> v_world = q * v_body;
+
+        dx[0] = x[2];
+        dx[1] = x[3];
+        dx[2] = qdd(0);
+        dx[3] = qdd(1);
+        dx[4] = v_world(0);
+        dx[5] = v_world(1);
+      });
+
+  Vector x(6);
+  x << 0.4, -0.3, 0.7, -0.2, 0.1, -0.15;
+  Vector u(2);
+  u << 1.2, -0.8;
+  Vector dx(6);
+  Matrix A(6, 6);
+  Matrix B(6, 2);
+  ode_fn(0.0, x, u, dx);
+  jac_fn(0.0, x, u, A, B);
+
+  const double eps = 1e-6;
+  Matrix A_fd(6, 6);
+  Matrix B_fd(6, 2);
+  Vector xp = x, xm = x, up = u, um = u, dxp(6), dxm(6);
+  for (int i = 0; i < 6; ++i) {
+    xp = x;
+    xm = x;
+    xp(i) += eps;
+    xm(i) -= eps;
+    ode_fn(0.0, xp, u, dxp);
+    ode_fn(0.0, xm, u, dxm);
+    A_fd.col(i) = (dxp - dxm) / (2.0 * eps);
+  }
+  for (int i = 0; i < 2; ++i) {
+    up = u;
+    um = u;
+    up(i) += eps;
+    um(i) -= eps;
+    ode_fn(0.0, x, up, dxp);
+    ode_fn(0.0, x, um, dxm);
+    B_fd.col(i) = (dxp - dxm) / (2.0 * eps);
+  }
+  EXPECT_LT((A - A_fd).cwiseAbs().maxCoeff(), 1e-8);
+  EXPECT_LT((B - B_fd).cwiseAbs().maxCoeff(), 1e-8);
+}
+
+TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
+  if (!LQOCSolver::HasHpipmSupport()) {
+    GTEST_SKIP() << "HPIPM not enabled";
+  }
+
+  // 1) Coupled Box-LQOC check: BoxRiccati vs HPIPM (exact match).
+  const int nx = 4;
+  const int nu = 2;
+  const int N = 25;
+  LQOCProblem prob;
+  prob.Resize(nx, nu, N, 0);
+  prob.has_u_bounds = true;
+  for (int k = 0; k < N; ++k) {
+    prob.Q[k] = Matrix::Identity(nx, nx) * 10.0;
+    prob.R[k] = (Matrix(2, 2) << 2.0, 0.7, 0.7, 2.0).finished();
+    prob.q[k] << -1.0 * (k % 3), 2.0, -0.5, 0.3;
+    prob.r[k] << (k < 12 ? 8.0 : -8.0), (k % 2 == 0 ? 5.0 : -5.0);
+    prob.A[k] = Matrix::Identity(nx, nx);
+    prob.A[k](0, 2) = 0.05;
+    prob.A[k](1, 3) = 0.05;
+    prob.B[k] << 0.01, 0.0, 0.0, 0.01, 0.2, 0.05, 0.05, 0.2;
+    prob.b[k] << 0.1, -0.1, 0.05, -0.02;
+    prob.du_lb[k] << -1.5, -1.0;
+    prob.du_ub[k] << 1.2, 1.0;
+  }
+  prob.Q[N] = Matrix::Identity(nx, nx) * 50.0;
+  prob.q[N] << -20.0, 15.0, -5.0, 3.0;
+
+  LQOCSolver s_hpipm;
+  LQOCSolver::Options o_h;
+  o_h.backend = LQOCSolver::Backend::kHpipm;
+  o_h.hpipm_warm_start = true;
+  s_hpipm.SetOptions(o_h);
+
+  LQOCSolver s_box;
+  LQOCSolver::Options o_b;
+  o_b.backend = LQOCSolver::Backend::kBoxRiccati;
+  s_box.SetOptions(o_b);
+
+  LQOCProblem::Solution sol_h, sol_b;
+  ASSERT_TRUE(s_hpipm.Solve(prob, sol_h));
+  ASSERT_TRUE(s_box.Solve(prob, sol_b));
+  EXPECT_NEAR(sol_b.cost, sol_h.cost, 1e-6);
+  for (int k = 0; k < N; ++k) {
+    EXPECT_LT((sol_b.du[k] - sol_h.du[k]).cwiseAbs().maxCoeff(), 1e-6);
+    EXPECT_LT((sol_b.dx[k + 1] - sol_h.dx[k + 1]).cwiseAbs().maxCoeff(), 1e-6);
+    EXPECT_LT((sol_b.lam[k + 1] - sol_h.lam[k + 1]).cwiseAbs().maxCoeff(),
+              1e-6);
+  }
+  const Vector expected_lam0 = prob.q[0] + prob.P[0].transpose() * sol_b.du[0] +
+                               prob.A[0].transpose() * sol_b.lam[1];
+  EXPECT_LT((sol_b.lam[0] - expected_lam0).cwiseAbs().maxCoeff(), 1e-6);
+
+  // Calling BoxRiccati with x bounds must reject clearly.
+  prob.has_x_bounds = true;
+  EXPECT_THROW(s_box.Solve(prob, sol_b), std::invalid_argument);
+  prob.has_x_bounds = false;
+
+  // 2) Nonlinear pendulum compared across ILQR and GNMS with BoxRiccati and
+  //    HPIPM (both warm and cold).
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -9.81 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+                    });
+  const double dt = 0.04;
+  DiscreteDynamics pend = rk4.AsDiscreteDynamics(dt, 2);
+  Matrix Q = Matrix::Zero(2, 2);
+  Q.diagonal() << 15.0, 1.5;
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  Matrix Qf = Matrix::Zero(2, 2);
+  Qf.diagonal() << 30.0, 3.0;
+  CostModel cost = CostModel::Quadratic(Q, R, Qf);
+  Vector x0(2);
+  x0 << 1.1, 0.0;
+  Vector u_lb(1), u_ub(1);
+  u_lb << -7.0;
+  u_ub << 7.0;
+
+  double ref_ilqr_cost = 0.0;
+  for (auto backend :
+       {LQOCSolver::Backend::kBoxRiccati, LQOCSolver::Backend::kHpipm}) {
+    for (bool warm : {false, true}) {
+      if (backend == LQOCSolver::Backend::kBoxRiccati && !warm) {
+        continue;
+      }
+      ILQR::Options i_opts;
+      i_opts.qp_backend = backend;
+      i_opts.hpipm_warm_start = warm;
+      ILQR ilqr(pend, cost, 30, dt, i_opts);
+      ilqr.SetInputBounds(u_lb, u_ub);
+      StateFeedbackPolicy i_pol(2, 1, 30);
+      const auto ri = ilqr.Solve(x0, i_pol);
+      EXPECT_TRUE(ri.converged);
+
+      GNMS::Options g_opts = GNMS::Options::Offline();
+      g_opts.qp_backend = backend;
+      g_opts.hpipm_warm_start = warm;
+      GNMS gnms(pend, cost, 30, dt, g_opts);
+      gnms.SetInputBounds(u_lb, u_ub);
+      StateFeedbackPolicy g_pol(2, 1, 30);
+      const auto rg = gnms.Solve(x0, g_pol);
+      EXPECT_TRUE(rg.converged);
+      EXPECT_LE(rg.final_defect_l1, 1e-6);
+
+      if (ref_ilqr_cost == 0.0) {
+        ref_ilqr_cost = ri.final_cost;
+      }
+      EXPECT_NEAR(ri.final_cost, ref_ilqr_cost, 1e-4);
+      EXPECT_NEAR(rg.final_cost, ref_ilqr_cost, 1e-4);
+      for (int k = 0; k < 30; ++k) {
+        EXPECT_LE(ilqr.u_trajectory()[k](0), u_ub(0) + 1e-6);
+        EXPECT_GE(ilqr.u_trajectory()[k](0), u_lb(0) - 1e-6);
+        EXPECT_LE(gnms.u_trajectory()[k](0), u_ub(0) + 1e-6);
+        EXPECT_GE(gnms.u_trajectory()[k](0), u_lb(0) - 1e-6);
+      }
+    }
   }
 }
 

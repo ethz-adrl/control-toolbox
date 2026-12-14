@@ -53,6 +53,7 @@ class GNMS {
     LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
     int hpipm_max_iter = 50;
     double hpipm_tol = 1e-8;
+    bool hpipm_warm_start = true;
 
     [[nodiscard]] static Options Offline() {
       Options o;

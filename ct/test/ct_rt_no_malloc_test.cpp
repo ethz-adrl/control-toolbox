@@ -655,5 +655,79 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   }
 }
 
+TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -9.81 * std::sin(x(0)) + u(0);
+                    });
+  const double dt = 0.04;
+  DiscreteDynamics pend = rk4.AsDiscreteDynamics(dt, 1);
+
+  Matrix Q = Matrix::Identity(2, 2) * 10.0;
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  Matrix Qf = Matrix::Identity(2, 2) * 20.0;
+  CostModel cost = CostModel::Quadratic(Q, R, Qf);
+  Vector u_lb(1), u_ub(1);
+  u_lb << -6.0;
+  u_ub << 6.0;
+
+  ILQR::Options i_box_opts;
+  i_box_opts.max_iterations = 5;
+  i_box_opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+  ILQR ilqr_box(pend, cost, 15, dt, i_box_opts);
+  ilqr_box.SetInputBounds(u_lb, u_ub);
+
+  GNMS::Options g_box_opts = GNMS::Options::Mpc();
+  g_box_opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+  GNMS gnms_box(pend, cost, 15, dt, g_box_opts);
+  gnms_box.SetInputBounds(u_lb, u_ub);
+
+  ILQR::Options m_box_opts;
+  m_box_opts.max_iterations = 5;
+  m_box_opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+  MPC mpc_box(pend, cost, 15, dt, m_box_opts);
+  mpc_box.solver().SetInputBounds(u_lb, u_ub);
+
+  Vector x0(2);
+  x0 << 0.9, 0.0;
+  Vector u0(1);
+  StateFeedbackPolicy pi(2, 1, 15), pg(2, 1, 15);
+
+  // Warm up BoxRiccati workspaces before entering RealtimeNoMallocGuard.
+  (void)ilqr_box.Solve(x0, pi, 0.0);
+  (void)gnms_box.Solve(x0, pg, 0.0);
+  (void)mpc_box.Step(0.0, x0, u0);
+
+  {
+    RealtimeNoMallocGuard guard;
+    const auto r1 = ilqr_box.Solve(x0, pi, 0.0);
+    const auto r2 = gnms_box.Solve(x0, pg, 0.0);
+    ilqr_box.ShiftWarmStart(1);
+    gnms_box.ShiftWarmStart(1);
+    const auto r3 = mpc_box.Step(dt, x0, u0);
+    EXPECT_TRUE(r1.converged);
+    EXPECT_TRUE(r2.converged);
+    EXPECT_GE(r3.iterations, 0);
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+
+  if (LQOCSolver::HasHpipmSupport()) {
+    GNMS::Options gm_hpipm_opts = GnmsMPC::DefaultOptions();
+    gm_hpipm_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+    gm_hpipm_opts.hpipm_warm_start = true;
+    GnmsMPC mpc_hpipm(pend, cost, 15, dt, gm_hpipm_opts);
+    mpc_hpipm.solver().SetInputBounds(u_lb, u_ub);
+    (void)mpc_hpipm.Step(0.0, x0, u0);
+    {
+      RealtimeNoMallocGuard guard;
+      const auto r4 = mpc_hpipm.Step(dt, x0, u0);
+      EXPECT_GE(r4.iterations, 0);
+      EXPECT_EQ(g_cpp_alloc_count, 0);
+    }
+  }
+}
+
 }  // namespace
 }  // namespace ct

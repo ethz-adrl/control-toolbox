@@ -81,6 +81,12 @@ struct Dual {
   friend Dual operator*(Dual a, const Dual& b) { return a *= b; }
   friend Dual operator/(Dual a, const Dual& b) { return a /= b; }
 
+  friend bool operator==(const Dual& a, const Dual& b) {
+    return a.val == b.val;
+  }
+  friend bool operator!=(const Dual& a, const Dual& b) {
+    return a.val != b.val;
+  }
   friend bool operator<(const Dual& a, const Dual& b) { return a.val < b.val; }
   friend bool operator<=(const Dual& a, const Dual& b) {
     return a.val <= b.val;
@@ -199,6 +205,19 @@ inline Dual<N> pow(const Dual<N>& a, const Dual<N>& b) {
         db * b.grad[static_cast<std::size_t>(i)];
   }
   return r;
+}
+
+template <int N>
+inline bool isfinite(const Dual<N>& a) {
+  return std::isfinite(a.val);
+}
+template <int N>
+inline bool isinf(const Dual<N>& a) {
+  return std::isinf(a.val);
+}
+template <int N>
+inline bool isnan(const Dual<N>& a) {
+  return std::isnan(a.val);
 }
 
 }  // namespace ad

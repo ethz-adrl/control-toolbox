@@ -573,6 +573,7 @@ void ILQR::AllocateWorkspace() {
   lq_opts.regularization = 0.0;
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
+  lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
   lq_solver_.SetOptions(lq_opts);
 
   x_nom_.assign(horizon_ + 1, Vector::Zero(nx_));
@@ -594,6 +595,7 @@ void ILQR::SetOptions(const Options& opts) {
   lq_opts.backend = opts_.qp_backend;
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
+  lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
   lq_solver_.SetOptions(lq_opts);
 }
 
@@ -619,6 +621,7 @@ void ILQR::ClearBounds() {
   has_u_bounds_ = false;
   has_x_bounds_ = false;
   lq_prob_.ClearConstraints();
+  lq_solver_.ResetWarmStart();
 }
 
 void ILQR::AddPathConstraint(int ng, StageConstraintFn eval_fn,
@@ -658,6 +661,7 @@ void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
     detail::CheckSize(u_init[k], nu_, "u_init[k]");
     u_nom_[k] = u_init[k];
   }
+  lq_solver_.ResetWarmStart();
 }
 
 void ILQR::SetConstantInitialGuess(const ConstVectorRef& u_init) {
@@ -665,12 +669,14 @@ void ILQR::SetConstantInitialGuess(const ConstVectorRef& u_init) {
   for (int k = 0; k < horizon_; ++k) {
     u_nom_[k] = u_init;
   }
+  lq_solver_.ResetWarmStart();
 }
 
 void ILQR::ShiftWarmStart(int shift_steps) {
   if (shift_steps <= 0) {
     return;
   }
+  lq_solver_.ShiftWarmStart(shift_steps);
   if (shift_steps >= horizon_) {
     for (int k = 0; k < horizon_ - 1; ++k) {
       u_nom_[k] = u_nom_.back();

@@ -762,10 +762,11 @@ NB_MODULE(_ct, m) {
       .def_rw("dx_lb", &ct::LQOCProblem::dx_lb)
       .def_rw("dx_ub", &ct::LQOCProblem::dx_ub);
 
-  nb::enum_<ct::LQOCSolver::Backend>(m, "LQOCBackend",
-                                     "QP backend used by LQOCSolver and ILQR.")
+  nb::enum_<ct::LQOCSolver::Backend>(
+      m, "LQOCBackend", "QP backend used by LQOCSolver, ILQR, and GNMS.")
       .value("Auto", ct::LQOCSolver::Backend::kAuto)
       .value("Riccati", ct::LQOCSolver::Backend::kRiccati)
+      .value("BoxRiccati", ct::LQOCSolver::Backend::kBoxRiccati)
       .value("HPIPM", ct::LQOCSolver::Backend::kHpipm);
 
   nb::class_<ct::LQOCSolver::Options>(m, "LQOCOptions",
@@ -776,7 +777,8 @@ NB_MODULE(_ct, m) {
       .def_rw("hpipm_max_iter", &ct::LQOCSolver::Options::hpipm_max_iter)
       .def_rw("hpipm_tol", &ct::LQOCSolver::Options::hpipm_tol)
       .def_rw("freeze_allocations",
-              &ct::LQOCSolver::Options::freeze_allocations);
+              &ct::LQOCSolver::Options::freeze_allocations)
+      .def_rw("hpipm_warm_start", &ct::LQOCSolver::Options::hpipm_warm_start);
 
   nb::class_<ct::LQOCSolver>(
       m, "LQOCSolver",
@@ -786,6 +788,9 @@ NB_MODULE(_ct, m) {
            "max_ng"_a = 0)
       .def("set_options", &ct::LQOCSolver::SetOptions, "options"_a)
       .def_static("has_hpipm_support", &ct::LQOCSolver::HasHpipmSupport)
+      .def("reset_warm_start", &ct::LQOCSolver::ResetWarmStart)
+      .def("shift_warm_start", &ct::LQOCSolver::ShiftWarmStart, "shift_steps"_a)
+      .def("last_hpipm_iters", &ct::LQOCSolver::last_hpipm_iters)
       .def(
           "solve",
           [](ct::LQOCSolver& self, const ct::LQOCProblem& prob) {
@@ -1180,6 +1185,7 @@ NB_MODULE(_ct, m) {
       .def_rw("qp_backend", &ct::ILQR::Options::qp_backend)
       .def_rw("hpipm_max_iter", &ct::ILQR::Options::hpipm_max_iter)
       .def_rw("hpipm_tol", &ct::ILQR::Options::hpipm_tol)
+      .def_rw("hpipm_warm_start", &ct::ILQR::Options::hpipm_warm_start)
       .def_rw("constraint_tolerance", &ct::ILQR::Options::constraint_tolerance)
       .def_rw("al_rho_init", &ct::ILQR::Options::al_rho_init)
       .def_rw("al_rho_factor", &ct::ILQR::Options::al_rho_factor)
@@ -1325,7 +1331,8 @@ NB_MODULE(_ct, m) {
       .def_rw("num_threads", &ct::GNMS::Options::num_threads)
       .def_rw("qp_backend", &ct::GNMS::Options::qp_backend)
       .def_rw("hpipm_max_iter", &ct::GNMS::Options::hpipm_max_iter)
-      .def_rw("hpipm_tol", &ct::GNMS::Options::hpipm_tol);
+      .def_rw("hpipm_tol", &ct::GNMS::Options::hpipm_tol)
+      .def_rw("hpipm_warm_start", &ct::GNMS::Options::hpipm_warm_start);
 
   nb::class_<ct::GNMS::Result>(m, "GNMSResult",
                                "Convergence telemetry returned by GNMS.")

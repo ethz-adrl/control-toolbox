@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -68,13 +69,15 @@ struct LQOCProblem {
 };
 
 /// Dynamic LQOC solver supporting Gauss-Newton Riccati recursion
-/// (unconstrained) and HPIPM interior-point QP (box and general inequality
+/// (unconstrained), projected-Newton active-set Box-Riccati (control-box
+/// constrained), and HPIPM interior-point QP (state/box/general inequality
 /// constrained).
 class LQOCSolver {
  public:
   enum class Backend : std::uint8_t {
     kAuto,
     kRiccati,
+    kBoxRiccati,
     kHpipm,
   };
 
@@ -86,6 +89,7 @@ class LQOCSolver {
     double hpipm_tol = 1e-8;
     double inf_bound_threshold = 1e9;
     bool freeze_allocations = false;
+    bool hpipm_warm_start = true;
   };
 
   LQOCSolver();
@@ -95,7 +99,7 @@ class LQOCSolver {
   LQOCSolver(LQOCSolver&&) noexcept;
   LQOCSolver& operator=(LQOCSolver&&) noexcept;
 
-  /// Pre-allocates Riccati and (if enabled) HPIPM workspaces.
+  /// Pre-allocates Riccati, Box-Riccati, and (if enabled) HPIPM workspaces.
   void Resize(int nx, int nu, int horizon, int max_ng = 0);
 
   void SetOptions(const Options& opts) { opts_ = opts; }
@@ -108,6 +112,15 @@ class LQOCSolver {
   bool SolveWithFixedFactorization(const LQOCProblem& problem,
                                    LQOCProblem::Solution& sol);
 
+  /// Clears stored HPIPM primal-dual warm-start state.
+  void ResetWarmStart();
+
+  /// Shifts stored HPIPM primal-dual warm-start state forward by `shift_steps`
+  /// MPC stages with zero runtime heap allocations.
+  void ShiftWarmStart(int shift_steps);
+
+  [[nodiscard]] int last_hpipm_iters() const { return last_hpipm_iters_; }
+
   [[nodiscard]] static bool HasHpipmSupport();
 
  private:
@@ -116,6 +129,8 @@ class LQOCSolver {
   bool SolveRiccatiRHS(const LQOCProblem& problem, LQOCProblem::Solution& sol);
   void RunRiccatiForwardPass(const LQOCProblem& problem,
                              LQOCProblem::Solution& sol);
+  bool SolveBoxRiccati(const LQOCProblem& problem, LQOCProblem::Solution& sol);
+  bool FactorBoxFreeSubspace(int k, double base_reg);
   bool SolveHpipm(const LQOCProblem& problem, LQOCProblem::Solution& sol);
   void EnsureRiccatiSize(int nx, int nu, int horizon);
 
@@ -146,6 +161,29 @@ class LQOCSolver {
   Vector tmp_nx_;
   Vector tmp_nu_;
   Eigen::LLT<Matrix> h_llt_{Matrix::Zero(0, 0)};
+
+  // Pre-allocated Box-Riccati (Projected-Newton + Active-Set) scratch buffers.
+  std::vector<std::vector<std::int8_t>> box_act_;
+  std::vector<Vector> box_lb_;
+  std::vector<Vector> box_ub_;
+  std::vector<Vector> box_delta_lb_;
+  std::vector<Vector> box_delta_ub_;
+  Vector box_delta_x_;
+  std::vector<Vector> box_du_cur_;
+  std::vector<Vector> box_dx_cur_;
+  std::vector<Vector> box_du_trial_;
+  std::vector<Vector> box_dx_trial_;
+  std::vector<Vector> box_lam_;
+  std::vector<Vector> box_gu_;
+  std::vector<Matrix> box_L_cand_;
+  std::vector<Vector> box_lv_cand_;
+  std::vector<std::uint64_t> box_hash_hist_;
+  Matrix box_H_masked_;
+  Vector box_u_fix_;
+  Vector box_Hu_;
+  Vector box_rhs_u_;
+
+  int last_hpipm_iters_ = 0;
 
   struct HpipmWorkspace;
   std::unique_ptr<HpipmWorkspace> hpipm_ws_;

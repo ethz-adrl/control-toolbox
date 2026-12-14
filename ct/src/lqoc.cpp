@@ -210,6 +210,7 @@ struct LQOCSolver::HpipmWorkspace {
   bool active_x = false;
   bool active_g = false;
   bool allocated = false;
+  bool has_warm_start = false;
 
   void* dim_ptr = nullptr;
   void* qp_ptr = nullptr;
@@ -280,6 +281,16 @@ struct LQOCSolver::HpipmWorkspace {
   Matrix I_nu;
   Matrix ric_G0;
   Matrix ric_tmp;
+
+  std::vector<Vector> shift_u;
+  std::vector<Vector> shift_x;
+  std::vector<Vector> shift_pi;
+  std::vector<Vector> shift_lbu;
+  std::vector<Vector> shift_ubu;
+  std::vector<Vector> shift_lbx;
+  std::vector<Vector> shift_ubx;
+  std::vector<Vector> shift_lg;
+  std::vector<Vector> shift_ug;
 
   void Resize(int nx_in, int nu_in, int horizon_in, int ng_in) {
     if (allocated && nx == nx_in && nu == nu_in && N == horizon_in &&
@@ -392,6 +403,17 @@ struct LQOCSolver::HpipmWorkspace {
     I_nu = Matrix::Identity(nu, nu);
     ric_G0.resize(nu, nx);
     ric_tmp.resize(nu, nx);
+
+    shift_u.assign(N, Vector::Zero(nu));
+    shift_x.assign(N + 1, Vector::Zero(nx));
+    shift_pi.assign(N, Vector::Zero(nx));
+    shift_lbu.assign(N, Vector::Zero(nu));
+    shift_ubu.assign(N, Vector::Zero(nu));
+    shift_lbx.assign(N + 1, Vector::Zero(nx));
+    shift_ubx.assign(N + 1, Vector::Zero(nx));
+    shift_lg.assign(N + 1, Vector::Zero(ng));
+    shift_ug.assign(N + 1, Vector::Zero(ng));
+    has_warm_start = false;
     allocated = true;
   }
 
@@ -429,6 +451,7 @@ struct LQOCSolver::HpipmWorkspace {
     d_ocp_qp_ipm_arg_create(&dim, &arg, arg_ptr);
     d_ocp_qp_ipm_arg_set_default(SPEED, &arg);
     d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, ws_ptr);
+    has_warm_start = false;
   }
 #else
   void Resize(int, int, int, int) {}
@@ -478,6 +501,26 @@ void LQOCSolver::EnsureRiccatiSize(int nx, int nu, int horizon) {
   tmp_nx_.resize(nx);
   tmp_nu_.resize(nu);
   h_llt_.compute(Matrix::Identity(nu, nu));
+
+  box_act_.assign(horizon, std::vector<std::int8_t>(nu, 0));
+  box_lb_.assign(horizon, Vector::Zero(nu));
+  box_ub_.assign(horizon, Vector::Zero(nu));
+  box_delta_lb_.assign(horizon, Vector::Zero(nu));
+  box_delta_ub_.assign(horizon, Vector::Zero(nu));
+  box_delta_x_.resize(nx);
+  box_du_cur_.assign(horizon, Vector::Zero(nu));
+  box_dx_cur_.assign(horizon + 1, Vector::Zero(nx));
+  box_du_trial_.assign(horizon, Vector::Zero(nu));
+  box_dx_trial_.assign(horizon + 1, Vector::Zero(nx));
+  box_lam_.assign(horizon + 1, Vector::Zero(nx));
+  box_gu_.assign(horizon, Vector::Zero(nu));
+  box_L_cand_.assign(horizon, Matrix::Zero(nu, nx));
+  box_lv_cand_.assign(horizon, Vector::Zero(nu));
+  box_hash_hist_.resize(32, 0);
+  box_H_masked_.resize(nu, nu);
+  box_u_fix_.resize(nu);
+  box_Hu_.resize(nu);
+  box_rhs_u_.resize(nu);
 }
 
 void LQOCSolver::Resize(int nx, int nu, int horizon, int max_ng) {
@@ -510,8 +553,21 @@ LQOCSolver::Backend LQOCSolver::PrepareSolve(const LQOCProblem& problem,
 
   Backend backend = opts_.backend;
   if (backend == Backend::kAuto) {
-    backend =
-        HasActiveConstraints(problem) ? Backend::kHpipm : Backend::kRiccati;
+    if (!HasActiveConstraints(problem)) {
+      backend = Backend::kRiccati;
+    } else if (problem.has_u_bounds && !problem.has_x_bounds &&
+               !problem.has_general_constraints &&
+               ((problem.nx <= 16 && problem.nu <= 8) || !HasHpipmSupport())) {
+      backend = Backend::kBoxRiccati;
+    } else {
+      backend = Backend::kHpipm;
+    }
+  }
+  if (backend == Backend::kBoxRiccati &&
+      (problem.has_x_bounds || problem.has_general_constraints)) {
+    throw std::invalid_argument(
+        "LQOCSolver::Backend::kBoxRiccati does not support state bounds or "
+        "general constraints");
   }
   if (backend == Backend::kHpipm && !HasHpipmSupport()) {
     throw std::runtime_error(
@@ -520,18 +576,132 @@ LQOCSolver::Backend LQOCSolver::PrepareSolve(const LQOCProblem& problem,
   return backend;
 }
 
+void LQOCSolver::ResetWarmStart() {
+#ifdef CT_USE_HPIPM
+  if (hpipm_ws_) {
+    hpipm_ws_->has_warm_start = false;
+  }
+#endif
+}
+
+void LQOCSolver::ShiftWarmStart(int shift_steps) {
+#ifdef CT_USE_HPIPM
+  if (!hpipm_ws_ || !hpipm_ws_->allocated || !hpipm_ws_->has_warm_start ||
+      shift_steps <= 0) {
+    return;
+  }
+  auto& w = *hpipm_ws_;
+  const int N = w.N;
+  if (shift_steps >= N) {
+    w.has_warm_start = false;
+    return;
+  }
+  const int s = shift_steps;
+  for (int k = 0; k < N; ++k) {
+    d_ocp_qp_sol_get_u(k, &w.qp_sol, w.shift_u[k].data());
+    d_ocp_qp_sol_get_pi(k, &w.qp_sol, w.shift_pi[k].data());
+    if (w.nbu_arr[k] > 0) {
+      d_ocp_qp_sol_get_lam_lbu(k, &w.qp_sol, w.shift_lbu[k].data());
+      d_ocp_qp_sol_get_lam_ubu(k, &w.qp_sol, w.shift_ubu[k].data());
+    }
+  }
+  for (int k = 1; k <= N; ++k) {
+    d_ocp_qp_sol_get_x(k, &w.qp_sol, w.shift_x[k].data());
+    if (w.nbx_arr[k] > 0) {
+      d_ocp_qp_sol_get_lam_lbx(k, &w.qp_sol, w.shift_lbx[k].data());
+      d_ocp_qp_sol_get_lam_ubx(k, &w.qp_sol, w.shift_ubx[k].data());
+    }
+  }
+  if (w.ng > 0 && w.active_g) {
+    for (int k = 0; k <= N; ++k) {
+      d_ocp_qp_sol_get_lam_lg(k, &w.qp_sol, w.shift_lg[k].data());
+      d_ocp_qp_sol_get_lam_ug(k, &w.qp_sol, w.shift_ug[k].data());
+    }
+  }
+
+  tmp_nu_.setZero();
+  tmp_nx_.setZero();
+  for (int k = 0; k < N; ++k) {
+    const int src_k = std::min(k + s, N - 1);
+    if (k + s < N) {
+      d_ocp_qp_sol_set_u(k, w.shift_u[src_k].data(), &w.qp_sol);
+    } else {
+      d_ocp_qp_sol_set_u(k, tmp_nu_.data(), &w.qp_sol);
+    }
+    d_ocp_qp_sol_set_pi(k, w.shift_pi[src_k].data(), &w.qp_sol);
+    if (w.nbu_arr[k] > 0) {
+      d_ocp_qp_sol_set_lam_lbu(k, w.shift_lbu[src_k].data(), &w.qp_sol);
+      d_ocp_qp_sol_set_lam_ubu(k, w.shift_ubu[src_k].data(), &w.qp_sol);
+    }
+  }
+  for (int k = 1; k <= N; ++k) {
+    const int src_k = std::min(k + s, N);
+    if (k + s <= N) {
+      d_ocp_qp_sol_set_x(k, w.shift_x[src_k].data(), &w.qp_sol);
+    } else {
+      d_ocp_qp_sol_set_x(k, tmp_nx_.data(), &w.qp_sol);
+    }
+    if (w.nbx_arr[k] > 0) {
+      d_ocp_qp_sol_set_lam_lbx(k, w.shift_lbx[src_k].data(), &w.qp_sol);
+      d_ocp_qp_sol_set_lam_ubx(k, w.shift_ubx[src_k].data(), &w.qp_sol);
+    }
+  }
+  if (w.ng > 0 && w.active_g) {
+    for (int k = 0; k <= N; ++k) {
+      const int src_k = std::min(k + s, N);
+      d_ocp_qp_sol_set_lam_lg(k, w.shift_lg[src_k].data(), &w.qp_sol);
+      d_ocp_qp_sol_set_lam_ug(k, w.shift_ug[src_k].data(), &w.qp_sol);
+    }
+  }
+#else
+  (void)shift_steps;
+#endif
+}
+
 bool LQOCSolver::Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol) {
-  if (PrepareSolve(problem, sol) == Backend::kHpipm) {
+  const Backend backend = PrepareSolve(problem, sol);
+  if (backend == Backend::kHpipm) {
     has_riccati_factor_ = false;
     return SolveHpipm(problem, sol);
+  }
+  if (backend == Backend::kBoxRiccati) {
+    has_riccati_factor_ = false;
+    if (!problem.has_u_bounds) {
+      return SolveRiccati(problem, sol);
+    }
+    if (SolveBoxRiccati(problem, sol)) {
+      return true;
+    }
+    if (opts_.backend == Backend::kAuto && HasHpipmSupport()) {
+      return SolveHpipm(problem, sol);
+    }
+    return false;
   }
   return SolveRiccati(problem, sol);
 }
 
 bool LQOCSolver::SolveWithFixedFactorization(const LQOCProblem& problem,
                                              LQOCProblem::Solution& sol) {
-  if (PrepareSolve(problem, sol) == Backend::kHpipm) {
+  const Backend backend = PrepareSolve(problem, sol);
+  if (backend == Backend::kHpipm) {
     return SolveHpipm(problem, sol);
+  }
+  if (backend == Backend::kBoxRiccati) {
+    if (!problem.has_u_bounds) {
+      if (has_riccati_factor_ && factor_nx_ == problem.nx &&
+          factor_nu_ == problem.nu && factor_horizon_ == problem.horizon &&
+          factor_reg_ == opts_.regularization) {
+        return SolveRiccatiRHS(problem, sol);
+      }
+      return SolveRiccati(problem, sol);
+    }
+    if (SolveBoxRiccati(problem, sol)) {
+      return true;
+    }
+    if (opts_.backend == Backend::kAuto && HasHpipmSupport()) {
+      return SolveHpipm(problem, sol);
+    }
+    return false;
   }
   if (has_riccati_factor_ && factor_nx_ == problem.nx &&
       factor_nu_ == problem.nu && factor_horizon_ == problem.horizon &&
@@ -661,9 +831,500 @@ bool LQOCSolver::SolveRiccatiRHS(const LQOCProblem& p,
   return true;
 }
 
-// TODO(markusgft): Add fast bounded QP paths (see TODO.md): HPIPM
-// primal-dual warm-starting across iLQR/MPC iterations and a native
-// projected-Newton / Box-DDP solver when only input box bounds are active.
+bool LQOCSolver::FactorBoxFreeSubspace(int k, double base_reg) {
+  const int nu = nu_;
+  auto& llt = h_llt_k_[k];
+  bool any_clamped = false;
+  for (int i = 0; i < nu; ++i) {
+    if (box_act_[k][i] != 0) {
+      any_clamped = true;
+      break;
+    }
+  }
+  if (!any_clamped) {
+    llt.compute(H_);
+    if (llt.info() == Eigen::Success) {
+      return true;
+    }
+    double local_reg = std::max(base_reg, opts_.lm_regularization_step);
+    for (int attempt = 0; attempt < 8; ++attempt) {
+      L_H_ = H_;
+      L_H_.diagonal().array() += local_reg;
+      llt.compute(L_H_);
+      if (llt.info() == Eigen::Success) {
+        H_ = L_H_;
+        return true;
+      }
+      local_reg *= 10.0;
+    }
+    return false;
+  }
+
+  auto build_masked = [&](double extra_reg) {
+    box_H_masked_.setZero();
+    for (int j = 0; j < nu; ++j) {
+      if (box_act_[k][j] == 0) {
+        for (int i = 0; i < nu; ++i) {
+          if (box_act_[k][i] == 0) {
+            box_H_masked_(i, j) = H_(i, j);
+          }
+        }
+        box_H_masked_(j, j) += extra_reg;
+      } else {
+        box_H_masked_(j, j) = 1.0;
+      }
+    }
+  };
+
+  build_masked(0.0);
+  llt.compute(box_H_masked_);
+  if (llt.info() == Eigen::Success) {
+    return true;
+  }
+  double local_reg = std::max(base_reg, opts_.lm_regularization_step);
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    build_masked(local_reg);
+    llt.compute(box_H_masked_);
+    if (llt.info() == Eigen::Success) {
+      for (int j = 0; j < nu; ++j) {
+        if (box_act_[k][j] == 0) {
+          H_(j, j) += local_reg;
+        }
+      }
+      return true;
+    }
+    local_reg *= 10.0;
+  }
+  return false;
+}
+
+bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
+                                 LQOCProblem::Solution& sol) {
+  const int nx = p.nx;
+  const int nu = p.nu;
+  const int N = p.horizon;
+  EnsureRiccatiSize(nx, nu, N);
+  has_riccati_factor_ = false;
+
+  const double cap = opts_.inf_bound_threshold;
+  const double inf = std::numeric_limits<double>::infinity();
+  for (int k = 0; k < N; ++k) {
+    for (int i = 0; i < nu; ++i) {
+      const double lo = p.du_lb[k](i);
+      const double hi = p.du_ub[k](i);
+      box_lb_[k](i) = (std::isfinite(lo) && std::abs(lo) < cap) ? lo : -inf;
+      box_ub_[k](i) = (std::isfinite(hi) && std::abs(hi) < cap) ? hi : inf;
+      if (box_lb_[k](i) > box_ub_[k](i)) {
+        return false;
+      }
+      box_act_[k][i] = (box_lb_[k](i) >= box_ub_[k](i) - 1e-14)
+                           ? static_cast<std::int8_t>(-1)
+                           : static_cast<std::int8_t>(0);
+    }
+  }
+
+  const double reg = opts_.regularization;
+  const double kkt_tol = std::clamp(opts_.hpipm_tol, 1e-10, 1e-5);
+
+  auto equality_riccati_pass =
+      [&](const std::vector<Vector>* fixed_u_src) -> bool {
+    S_[N] = 0.5 * (p.Q[N] + p.Q[N].transpose());
+    sv_[N] = p.q[N];
+    for (int k = N - 1; k >= 0; --k) {
+      B_T_S_.noalias() = p.B[k].transpose() * S_[k + 1];
+      A_T_S_.noalias() = p.A[k].transpose() * S_[k + 1];
+
+      H_ = p.R[k];
+      H_.noalias() += B_T_S_ * p.B[k];
+      H_ = 0.5 * (H_ + H_.transpose());
+      if (reg > 0.0) {
+        H_.diagonal().array() += reg;
+      }
+
+      G_k_[k] = p.P[k];
+      G_k_[k].noalias() += B_T_S_ * p.A[k];
+
+      sv_Sb_ = sv_[k + 1];
+      sv_Sb_.noalias() += S_[k + 1] * p.b[k];
+
+      gv_ = p.r[k];
+      gv_.noalias() += p.B[k].transpose() * sv_Sb_;
+
+      if (!FactorBoxFreeSubspace(k, reg)) {
+        return false;
+      }
+
+      bool any_clamped = false;
+      for (int i = 0; i < nu; ++i) {
+        if (box_act_[k][i] != 0) {
+          any_clamped = true;
+          if (fixed_u_src != nullptr) {
+            box_u_fix_(i) = (*fixed_u_src)[k](i);
+          } else {
+            box_u_fix_(i) =
+                (box_act_[k][i] < 0) ? box_lb_[k](i) : box_ub_[k](i);
+          }
+        } else {
+          box_u_fix_(i) = 0.0;
+        }
+      }
+
+      if (!any_clamped) {
+        L_k_[k] = -G_k_[k];
+        h_llt_k_[k].solveInPlace(L_k_[k]);
+        sol.L[k] = L_k_[k];
+
+        sol.lv[k] = -gv_;
+        h_llt_k_[k].solveInPlace(sol.lv[k]);
+      } else {
+        box_Hu_.noalias() = H_ * box_u_fix_;
+        for (int i = 0; i < nu; ++i) {
+          box_rhs_u_(i) = (box_act_[k][i] == 0) ? -(gv_(i) + box_Hu_(i)) : 0.0;
+        }
+        h_llt_k_[k].solveInPlace(box_rhs_u_);
+        for (int i = 0; i < nu; ++i) {
+          if (box_act_[k][i] != 0) {
+            box_rhs_u_(i) = box_u_fix_(i);
+          }
+        }
+        sol.lv[k] = box_rhs_u_;
+
+        for (int i = 0; i < nu; ++i) {
+          if (box_act_[k][i] == 0) {
+            L_k_[k].row(i) = -G_k_[k].row(i);
+          } else {
+            L_k_[k].row(i).setZero();
+          }
+        }
+        h_llt_k_[k].solveInPlace(L_k_[k]);
+        sol.L[k] = L_k_[k];
+      }
+
+      S_[k] = p.Q[k];
+      S_[k].noalias() += A_T_S_ * p.A[k];
+      P_T_L_.noalias() = G_k_[k].transpose() * sol.L[k];
+      S_[k] += P_T_L_;
+      S_[k] = 0.5 * (S_[k] + S_[k].transpose());
+
+      sv_[k] = p.q[k];
+      sv_[k].noalias() += p.A[k].transpose() * sv_Sb_;
+      sv_[k].noalias() += G_k_[k].transpose() * sol.lv[k];
+    }
+    return true;
+  };
+
+  auto eval_duals = [&](const std::vector<Vector>& dx_vec,
+                        const std::vector<Vector>& du_vec) {
+    box_lam_[N].noalias() = p.Q[N] * dx_vec[N];
+    box_lam_[N] += p.q[N];
+    for (int k = N - 1; k >= 0; --k) {
+      box_gu_[k] = p.r[k];
+      box_gu_[k].noalias() += p.R[k] * du_vec[k];
+      if (reg > 0.0) {
+        box_gu_[k].noalias() += reg * du_vec[k];
+      }
+      box_gu_[k].noalias() += p.P[k] * dx_vec[k];
+      box_gu_[k].noalias() += p.B[k].transpose() * box_lam_[k + 1];
+
+      box_lam_[k] = p.q[k];
+      box_lam_[k].noalias() += p.Q[k] * dx_vec[k];
+      box_lam_[k].noalias() += p.P[k].transpose() * du_vec[k];
+      box_lam_[k].noalias() += p.A[k].transpose() * box_lam_[k + 1];
+    }
+  };
+
+  // Phase 1: Primal-Dual Active Set (Semi-Smooth Newton) via exact Riccati
+  // sweeps, with single-flip anti-cycling mode if simultaneous flips repeat.
+  constexpr int kMaxPdasIters = 40;
+  std::size_t seen_count = 0;
+  bool single_flip_mode = false;
+  int single_flip_iters = 0;
+  for (int it = 0; it < kMaxPdasIters; ++it) {
+    if (!equality_riccati_pass(nullptr)) {
+      return false;
+    }
+
+    sol.dx[0].setZero();
+    for (int k = 0; k < N; ++k) {
+      sol.du[k] = sol.lv[k];
+      sol.du[k].noalias() += sol.L[k] * sol.dx[k];
+      for (int i = 0; i < nu; ++i) {
+        if (box_act_[k][i] < 0) {
+          sol.du[k](i) = box_lb_[k](i);
+        } else if (box_act_[k][i] > 0) {
+          sol.du[k](i) = box_ub_[k](i);
+        }
+      }
+      sol.dx[k + 1] = p.b[k];
+      sol.dx[k + 1].noalias() += p.A[k] * sol.dx[k];
+      sol.dx[k + 1].noalias() += p.B[k] * sol.du[k];
+    }
+    eval_duals(sol.dx, sol.du);
+
+    int changes = 0;
+    int best_k = -1;
+    int best_i = -1;
+    std::int8_t best_na = 0;
+    double best_score = 0.0;
+    bool best_is_primal = false;
+    std::uint64_t h = 1469598103934665603ULL;
+
+    for (int k = 0; k < N; ++k) {
+      for (int i = 0; i < nu; ++i) {
+        const double lo = box_lb_[k](i);
+        const double hi = box_ub_[k](i);
+        const std::int8_t cur = box_act_[k][i];
+        std::int8_t na = cur;
+        double score = 0.0;
+        bool is_primal = false;
+        if (lo >= hi - 1e-14) {
+          na = -1;
+        } else if (cur == 0) {
+          if (std::isfinite(lo) && sol.du[k](i) < lo - kkt_tol) {
+            na = -1;
+            score = lo - sol.du[k](i);
+            is_primal = true;
+          } else if (std::isfinite(hi) && sol.du[k](i) > hi + kkt_tol) {
+            na = 1;
+            score = sol.du[k](i) - hi;
+            is_primal = true;
+          }
+        } else if (cur < 0) {
+          if (box_gu_[k](i) < -kkt_tol) {
+            na = 0;
+            score = -box_gu_[k](i);
+          }
+        } else {
+          if (box_gu_[k](i) > kkt_tol) {
+            na = 0;
+            score = box_gu_[k](i);
+          }
+        }
+        if (na != cur) {
+          ++changes;
+          if ((is_primal && !best_is_primal) ||
+              (is_primal == best_is_primal && score > best_score)) {
+            best_score = score;
+            best_k = k;
+            best_i = i;
+            best_na = na;
+            best_is_primal = is_primal;
+          }
+        }
+        h = (h ^ static_cast<std::uint64_t>(na + 2)) * 1099511628211ULL;
+      }
+    }
+
+    if (changes == 0) {
+      for (int k = 0; k < N; ++k) {
+        for (int i = 0; i < nu; ++i) {
+          sol.du[k](i) = std::clamp(sol.du[k](i), box_lb_[k](i), box_ub_[k](i));
+        }
+      }
+      sol.lam = box_lam_;
+      sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+      return true;
+    }
+
+    if (single_flip_mode) {
+      if (best_k >= 0) {
+        box_act_[best_k][best_i] = best_na;
+      }
+      ++single_flip_iters;
+      if (single_flip_iters >= 24) {
+        break;
+      }
+      continue;
+    }
+
+    bool repeated = false;
+    for (std::size_t s = 0; s < seen_count; ++s) {
+      if (box_hash_hist_[s] == h) {
+        repeated = true;
+        break;
+      }
+    }
+    if (repeated) {
+      single_flip_mode = true;
+      if (best_k >= 0) {
+        box_act_[best_k][best_i] = best_na;
+      }
+      continue;
+    }
+    if (seen_count < box_hash_hist_.size()) {
+      box_hash_hist_[seen_count++] = h;
+    }
+
+    for (int k = 0; k < N; ++k) {
+      for (int i = 0; i < nu; ++i) {
+        const double lo = box_lb_[k](i);
+        const double hi = box_ub_[k](i);
+        if (lo >= hi - 1e-14) {
+          box_act_[k][i] = -1;
+        } else if (box_act_[k][i] == 0) {
+          if (std::isfinite(lo) && sol.du[k](i) < lo - kkt_tol) {
+            box_act_[k][i] = -1;
+          } else if (std::isfinite(hi) && sol.du[k](i) > hi + kkt_tol) {
+            box_act_[k][i] = 1;
+          }
+        } else if ((box_act_[k][i] < 0 && box_gu_[k](i) < -kkt_tol) ||
+                   (box_act_[k][i] > 0 && box_gu_[k](i) > kkt_tol)) {
+          box_act_[k][i] = 0;
+        }
+      }
+    }
+  }
+  // Phase 2: Monotonic feasible active-set polish fallback if PDAS cycled or
+  // hit max sweeps on a degenerate Hessian. Seed with clamped projection.
+  box_dx_cur_[0].setZero();
+  for (int k = 0; k < N; ++k) {
+    for (int i = 0; i < nu; ++i) {
+      const double lo = box_lb_[k](i);
+      const double hi = box_ub_[k](i);
+      const double uval = std::clamp(sol.du[k](i), lo, hi);
+      box_du_cur_[k](i) = uval;
+      if (lo >= hi - 1e-14 || (std::isfinite(lo) && uval <= lo + 1e-12)) {
+        box_act_[k][i] = -1;
+      } else if (std::isfinite(hi) && uval >= hi - 1e-12) {
+        box_act_[k][i] = 1;
+      } else {
+        box_act_[k][i] = 0;
+      }
+    }
+    box_dx_cur_[k + 1] = p.b[k];
+    box_dx_cur_[k + 1].noalias() += p.A[k] * box_dx_cur_[k];
+    box_dx_cur_[k + 1].noalias() += p.B[k] * box_du_cur_[k];
+  }
+
+  int zero_step_streak = 0;
+  const int max_polish = std::max(48, N);
+  for (int it = 0; it < max_polish; ++it) {
+    if (!equality_riccati_pass(&box_du_cur_)) {
+      return false;
+    }
+    box_dx_trial_[0].setZero();
+    double alpha = 1.0;
+    for (int k = 0; k < N; ++k) {
+      box_du_trial_[k] = sol.lv[k];
+      box_du_trial_[k].noalias() += sol.L[k] * box_dx_trial_[k];
+      for (int i = 0; i < nu; ++i) {
+        if (box_act_[k][i] != 0) {
+          box_du_trial_[k](i) = box_du_cur_[k](i);
+          continue;
+        }
+        const double step_i = box_du_trial_[k](i) - box_du_cur_[k](i);
+        const double lo = box_lb_[k](i);
+        const double hi = box_ub_[k](i);
+        if (step_i < -1e-14 && std::isfinite(lo)) {
+          alpha =
+              std::min(alpha, std::max(0.0, (lo - box_du_cur_[k](i)) / step_i));
+        } else if (step_i > 1e-14 && std::isfinite(hi)) {
+          alpha =
+              std::min(alpha, std::max(0.0, (hi - box_du_cur_[k](i)) / step_i));
+        }
+      }
+      box_dx_trial_[k + 1] = p.b[k];
+      box_dx_trial_[k + 1].noalias() += p.A[k] * box_dx_trial_[k];
+      box_dx_trial_[k + 1].noalias() += p.B[k] * box_du_trial_[k];
+    }
+
+    if (alpha >= 1.0 - 1e-12) {
+      box_du_cur_ = box_du_trial_;
+      box_dx_cur_ = box_dx_trial_;
+      zero_step_streak = 0;
+      eval_duals(box_dx_cur_, box_du_cur_);
+
+      double max_viol = 0.0;
+      int worst_k = -1;
+      int worst_i = -1;
+      for (int k = 0; k < N; ++k) {
+        for (int i = 0; i < nu; ++i) {
+          if (box_lb_[k](i) >= box_ub_[k](i) - 1e-14 || box_act_[k][i] == 0) {
+            continue;
+          }
+          const double viol =
+              (box_act_[k][i] < 0) ? -box_gu_[k](i) : box_gu_[k](i);
+          if (viol > max_viol) {
+            max_viol = viol;
+            worst_k = k;
+            worst_i = i;
+          }
+        }
+      }
+      if (max_viol <= kkt_tol || worst_k < 0) {
+        sol.dx = box_dx_cur_;
+        sol.du = box_du_cur_;
+        sol.lam = box_lam_;
+        sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+        return true;
+      }
+      box_act_[worst_k][worst_i] = 0;
+    } else {
+      for (int k = 0; k < N; ++k) {
+        for (int i = 0; i < nu; ++i) {
+          if (box_act_[k][i] != 0) {
+            continue;
+          }
+          const double step_i = box_du_trial_[k](i) - box_du_cur_[k](i);
+          const double next_i = box_du_cur_[k](i) + alpha * step_i;
+          const double lo = box_lb_[k](i);
+          const double hi = box_ub_[k](i);
+          if (step_i < -1e-14 && std::isfinite(lo) && next_i <= lo + 1e-11) {
+            box_du_cur_[k](i) = lo;
+            box_act_[k][i] = -1;
+          } else if (step_i > 1e-14 && std::isfinite(hi) &&
+                     next_i >= hi - 1e-11) {
+            box_du_cur_[k](i) = hi;
+            box_act_[k][i] = 1;
+          } else {
+            box_du_cur_[k](i) = std::clamp(next_i, lo, hi);
+          }
+        }
+      }
+      for (int k = 1; k <= N; ++k) {
+        box_dx_cur_[k] += alpha * (box_dx_trial_[k] - box_dx_cur_[k]);
+      }
+      if (alpha < 1e-11) {
+        ++zero_step_streak;
+        if (zero_step_streak >= 2) {
+          eval_duals(box_dx_cur_, box_du_cur_);
+          double max_viol = 0.0;
+          int worst_k = -1;
+          int worst_i = -1;
+          for (int k = 0; k < N; ++k) {
+            for (int i = 0; i < nu; ++i) {
+              if (box_lb_[k](i) >= box_ub_[k](i) - 1e-14 ||
+                  box_act_[k][i] == 0) {
+                continue;
+              }
+              const double viol =
+                  (box_act_[k][i] < 0) ? -box_gu_[k](i) : box_gu_[k](i);
+              if (viol > max_viol) {
+                max_viol = viol;
+                worst_k = k;
+                worst_i = i;
+              }
+            }
+          }
+          if (worst_k >= 0 && max_viol > kkt_tol) {
+            box_act_[worst_k][worst_i] = 0;
+          }
+          zero_step_streak = 0;
+        }
+      } else {
+        zero_step_streak = 0;
+      }
+    }
+  }
+
+  eval_duals(box_dx_cur_, box_du_cur_);
+  sol.dx = box_dx_cur_;
+  sol.du = box_du_cur_;
+  sol.lam = box_lam_;
+  sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+  return false;
+}
+
 bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
 #ifdef CT_USE_HPIPM
   const int nx = p.nx;
@@ -788,6 +1449,7 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   double tol = opts_.hpipm_tol;
   double reg_prim = opts_.regularization;
   int ric_alg = 0;
+  int warm_start = (opts_.hpipm_warm_start && w.has_warm_start) ? 2 : 0;
   d_ocp_qp_ipm_arg_set_iter_max(&iter_max, &w.arg);
   d_ocp_qp_ipm_arg_set_tol_stat(&tol, &w.arg);
   d_ocp_qp_ipm_arg_set_tol_eq(&tol, &w.arg);
@@ -795,10 +1457,21 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   d_ocp_qp_ipm_arg_set_tol_comp(&tol, &w.arg);
   d_ocp_qp_ipm_arg_set_reg_prim(&reg_prim, &w.arg);
   d_ocp_qp_ipm_arg_set_ric_alg(&ric_alg, &w.arg);
+  d_ocp_qp_ipm_arg_set_warm_start(&warm_start, &w.arg);
 
   d_ocp_qp_ipm_solve(&w.qp, &w.qp_sol, &w.arg, &w.ws);
   int status = 0;
   d_ocp_qp_ipm_get_status(&w.ws, &status);
+  if (warm_start > 0 && status != 0) {
+    int cold = 0;
+    d_ocp_qp_ipm_arg_set_warm_start(&cold, &w.arg);
+    d_ocp_qp_ipm_solve(&w.qp, &w.qp_sol, &w.arg, &w.ws);
+    d_ocp_qp_ipm_get_status(&w.ws, &status);
+  }
+  int ipm_iters = 0;
+  d_ocp_qp_ipm_get_iter(&w.ws, &ipm_iters);
+  last_hpipm_iters_ = ipm_iters;
+  w.has_warm_start = (status == 0);
 
   sol.dx[0].setZero();
   for (int k = 0; k < N; ++k) {
