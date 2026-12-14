@@ -36,7 +36,7 @@ All flagship examples follow a consistent, self-documenting structure (`Config` 
   <tr>
     <td align="center" colspan="2">
       <a href="ct/examples/01_zero_to_mpc_pendulum.cpp"><img src="docs/media/pendulum_mpc.gif" alt="Zero-to-MPC Pendulum Swing-Up" width="72%"/></a><br/>
-      <b>01 · Pendulum Swing-Up MPC</b> (<a href="ct/examples/01_zero_to_mpc_pendulum.cpp">C++</a> · <a href="ct/python/examples/01_zero_to_mpc_pendulum.py">Python</a>) — <code>GnmsMPC</code> + <code>BoxRiccati</code> at <code>0.11 ms/step</code>
+      <b>01 · Torque-Constrained Double Pendulum Swing-Up</b> (<a href="ct/examples/01_zero_to_mpc_pendulum.cpp">C++</a> · <a href="ct/python/examples/01_zero_to_mpc_pendulum.py">Python</a>) — <code>GnmsMPC</code> + <code>BoxRiccati</code> (|τ₁|≤2.8, |τ₂|≤1.1 Nm, <code>125/160</code> saturated steps)
     </td>
   </tr>
 </table>
@@ -46,7 +46,7 @@ All flagship examples follow a consistent, self-documenting structure (`Config` 
 ```bash
 # C++ curated examples (each also accepts --csv out.csv and --help)
 cmake --preset ct && cmake --build --preset ct
-./build/ct/ct_ex_01_pendulum_mpc      # Closed-loop pendulum swing-up MPC
+./build/ct/ct_ex_01_pendulum_mpc      # Constrained double pendulum swing-up MPC
 ./build/ct/ct_ex_02_quadrotor_load    # 16-state quadrotor + cable-suspended payload
 ./build/ct/ct_ex_03_panda_mpc         # 7-DOF Franka Panda SE(3) figure-8 MPC
 ./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF Unitree G1 switched-system 2 kg handover
@@ -60,7 +60,7 @@ python3 ct/python/examples/04_dual_arm_handover.py
 
 | Example | Model (`ct_models`) | Core CT Features Demonstrated | Tunable `Config` Knobs |
 | --- | --- | --- | --- |
-| [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `pendulum` | Standalone C++ header, `GnmsMPC`, `BoxRiccati` bounds | `dt`, `horizon`, `torque_limit`, `q_*` |
+| [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `double_pendulum` | 4-state `double_pendulum.hpp`, `GnmsMPC`, `BoxRiccati` bounds | `tau1_max`, `tau2_max`, `horizon`, `dt` |
 | [`02_quadrotor_swung_load.cpp`](ct/examples/02_quadrotor_swung_load.cpp) | `quadrotor_with_load` | 16-state coupled ODE, multi-threaded `GNMS`, `HPIPM` | `goal_x/y/z`, `horizon`, `u_lb/u_ub` |
 | [`03_panda_taskspace_mpc.cpp`](ct/examples/03_panda_taskspace_mpc.cpp) | `panda` | `PinocchioDynamics`, `TaskSpacePoseTimeVarying`, `GnmsMPC` | `w_lissajous`, `q_pos`, `q_rot`, `horizon` |
 | [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | `FromUrdfString`, `FromSwitched`, `PhaseSequence`, `RBFGauss` | `payload_mass_kg`, `t_handover`, `q_meet` |
