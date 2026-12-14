@@ -7,9 +7,19 @@
 #include <utility>
 
 #ifdef CT_USE_IPOPT
+#if __has_include(<IpIpoptApplication.hpp>)
+#include <IpIpoptApplication.hpp>
+#include <IpSolveStatistics.hpp>
+#include <IpTNLP.hpp>
+#elif __has_include(<coin-or/IpIpoptApplication.hpp>)
 #include <coin-or/IpIpoptApplication.hpp>
 #include <coin-or/IpSolveStatistics.hpp>
 #include <coin-or/IpTNLP.hpp>
+#else
+#include <coin/IpIpoptApplication.hpp>
+#include <coin/IpSolveStatistics.hpp>
+#include <coin/IpTNLP.hpp>
+#endif
 #endif
 
 namespace ct {

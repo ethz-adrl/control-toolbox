@@ -125,7 +125,9 @@ int main() {
         opts.defect_tolerance = 1e-5;
         opts.globalization = mc.mode;
         opts.max_soc_steps = mc.soc_steps;
-        opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+        opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                              ? ct::LQOCSolver::Backend::kHpipm
+                              : ct::LQOCSolver::Backend::kBoxRiccati;
         gnms.Configure(dyn, cost, N, dt, opts);
         gnms.SetInputBounds(ct::Vector::Constant(1, -12.0),
                             ct::Vector::Constant(1, 12.0));
@@ -190,7 +192,9 @@ int main() {
         opts.defect_tolerance = 1e-5;
         opts.globalization = mc.mode;
         opts.max_soc_steps = mc.soc_steps;
-        opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+        opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                              ? ct::LQOCSolver::Backend::kHpipm
+                              : ct::LQOCSolver::Backend::kBoxRiccati;
         gnms.Configure(dyn, cost, N, dt, opts);
         gnms.SetInputBounds(ct::Vector::Constant(1, -10.0),
                             ct::Vector::Constant(1, 10.0));
@@ -199,73 +203,79 @@ int main() {
       },
       true);
 
-  // 3. Unicycle Curved Obstacle Avoidance
-  run_suite(
-      "Unicycle Obstacle",
-      [](std::atomic<long long>& cnt, ct::DiscreteDynamics& dyn,
-         ct::CostModel& cost, int& N, double& dt, ct::Vector& x0,
-         ct::GNMS& gnms, const ModeCfg& mc) {
-        N = 50;
-        dt = 0.08;
-        ct::RK4Integrator rk4(
-            4, 2,
-            [&](double, const ct::ConstVectorRef& x,
-                const ct::ConstVectorRef& u, ct::VectorRef dx) {
-              cnt.fetch_add(1, std::memory_order_relaxed);
-              dx(0) = x(3) * std::cos(x(2));
-              dx(1) = x(3) * std::sin(x(2));
-              dx(2) = u(1);
-              dx(3) = u(0);
-            });
-        dyn = rk4.AsDiscreteDynamics(dt, 2);
-        x0 = ct::Vector::Zero(4);
-        ct::Vector x_goal(4);
-        x_goal << 4.0, 0.0, 0.0, 0.0;
-        ct::Matrix Q = ct::Matrix::Zero(4, 4);
-        Q.diagonal() << 1.0, 1.0, 0.1, 0.1;
-        ct::Matrix R = ct::Matrix::Identity(2, 2) * 0.1;
-        ct::Matrix Qf = ct::Matrix::Zero(4, 4);
-        Qf.diagonal() << 100.0, 100.0, 40.0, 40.0;
-        cost = ct::CostModel::Quadratic(Q, R, Qf, x_goal);
+  // 3. Unicycle Curved Obstacle Avoidance (general path constraints require
+  // HPIPM)
+  if (ct::LQOCSolver::HasHpipmSupport()) {
+    run_suite(
+        "Unicycle Obstacle",
+        [](std::atomic<long long>& cnt, ct::DiscreteDynamics& dyn,
+           ct::CostModel& cost, int& N, double& dt, ct::Vector& x0,
+           ct::GNMS& gnms, const ModeCfg& mc) {
+          N = 50;
+          dt = 0.08;
+          ct::RK4Integrator rk4(
+              4, 2,
+              [&](double, const ct::ConstVectorRef& x,
+                  const ct::ConstVectorRef& u, ct::VectorRef dx) {
+                cnt.fetch_add(1, std::memory_order_relaxed);
+                dx(0) = x(3) * std::cos(x(2));
+                dx(1) = x(3) * std::sin(x(2));
+                dx(2) = u(1);
+                dx(3) = u(0);
+              });
+          dyn = rk4.AsDiscreteDynamics(dt, 2);
+          x0 = ct::Vector::Zero(4);
+          ct::Vector x_goal(4);
+          x_goal << 4.0, 0.0, 0.0, 0.0;
+          ct::Matrix Q = ct::Matrix::Zero(4, 4);
+          Q.diagonal() << 1.0, 1.0, 0.1, 0.1;
+          ct::Matrix R = ct::Matrix::Identity(2, 2) * 0.1;
+          ct::Matrix Qf = ct::Matrix::Zero(4, 4);
+          Qf.diagonal() << 100.0, 100.0, 40.0, 40.0;
+          cost = ct::CostModel::Quadratic(Q, R, Qf, x_goal);
 
-        std::vector<ct::Vector> xi(N + 1, ct::Vector::Zero(4));
-        for (int k = 0; k <= N; ++k) {
-          const double s = static_cast<double>(k) / N;
-          xi[k](0) = 4.0 * s;
-          xi[k](1) = 0.9 * std::sin(std::numbers::pi * s);
-          xi[k](3) = 1.0;
-        }
-        auto opts = ct::GNMS::Options::Offline();
-        opts.max_iterations = 80;
-        opts.defect_tolerance = 1e-5;
-        opts.constraint_tolerance = 1e-3;
-        opts.globalization = mc.mode;
-        opts.max_soc_steps = mc.soc_steps;
-        opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
-        gnms.Configure(dyn, cost, N, dt, opts);
-        ct::Vector u_lb(2), u_ub(2);
-        u_lb << -3.0, -2.5;
-        u_ub << 3.0, 2.5;
-        gnms.SetInputBounds(u_lb, u_ub);
-        gnms.AddPathConstraint(
-            1,
-            [](double, const ct::ConstVectorRef& x, const ct::ConstVectorRef&,
-               ct::VectorRef g) {
-              const double dx = x(0) - 2.0, dy = x(1) - 0.05;
-              g(0) = dx * dx + dy * dy;
-            },
-            ct::Vector::Constant(1, 0.75 * 0.75), ct::Vector::Constant(1, 1e6),
-            [](double, const ct::ConstVectorRef& x, const ct::ConstVectorRef&,
-               ct::MatrixRef C, ct::MatrixRef D) {
-              C.setZero();
-              D.setZero();
-              C(0, 0) = 2.0 * (x(0) - 2.0);
-              C(0, 1) = 2.0 * (x(1) - 0.05);
-            });
-        gnms.SetInitialGuess(xi,
-                             std::vector<ct::Vector>(N, ct::Vector::Zero(2)));
-      },
-      true);
+          std::vector<ct::Vector> xi(N + 1, ct::Vector::Zero(4));
+          for (int k = 0; k <= N; ++k) {
+            const double s = static_cast<double>(k) / N;
+            xi[k](0) = 4.0 * s;
+            xi[k](1) = 0.9 * std::sin(std::numbers::pi * s);
+            xi[k](3) = 1.0;
+          }
+          auto opts = ct::GNMS::Options::Offline();
+          opts.max_iterations = 80;
+          opts.defect_tolerance = 1e-5;
+          opts.constraint_tolerance = 1e-3;
+          opts.globalization = mc.mode;
+          opts.max_soc_steps = mc.soc_steps;
+          opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                                ? ct::LQOCSolver::Backend::kHpipm
+                                : ct::LQOCSolver::Backend::kBoxRiccati;
+          gnms.Configure(dyn, cost, N, dt, opts);
+          ct::Vector u_lb(2), u_ub(2);
+          u_lb << -3.0, -2.5;
+          u_ub << 3.0, 2.5;
+          gnms.SetInputBounds(u_lb, u_ub);
+          gnms.AddPathConstraint(
+              1,
+              [](double, const ct::ConstVectorRef& x, const ct::ConstVectorRef&,
+                 ct::VectorRef g) {
+                const double dx = x(0) - 2.0, dy = x(1) - 0.05;
+                g(0) = dx * dx + dy * dy;
+              },
+              ct::Vector::Constant(1, 0.75 * 0.75),
+              ct::Vector::Constant(1, 1e6),
+              [](double, const ct::ConstVectorRef& x, const ct::ConstVectorRef&,
+                 ct::MatrixRef C, ct::MatrixRef D) {
+                C.setZero();
+                D.setZero();
+                C(0, 0) = 2.0 * (x(0) - 2.0);
+                C(0, 1) = 2.0 * (x(1) - 0.05);
+              });
+          gnms.SetInitialGuess(xi,
+                               std::vector<ct::Vector>(N, ct::Vector::Zero(2)));
+        },
+        true);
+  }
 
   // 4. 2D Powered Rocket Soft Landing
   run_suite(
@@ -319,7 +329,9 @@ int main() {
         opts.defect_tolerance = 1e-5;
         opts.globalization = mc.mode;
         opts.max_soc_steps = mc.soc_steps;
-        opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+        opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                              ? ct::LQOCSolver::Backend::kHpipm
+                              : ct::LQOCSolver::Backend::kBoxRiccati;
         gnms.Configure(dyn, cost, N, dt, opts);
         ct::Vector u_lb(2), u_ub(2);
         u_lb << 1.0, -3.5;
@@ -386,7 +398,9 @@ int main() {
         opts.defect_tolerance = 1e-5;
         opts.globalization = mc.mode;
         opts.max_soc_steps = mc.soc_steps;
-        opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+        opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                              ? ct::LQOCSolver::Backend::kHpipm
+                              : ct::LQOCSolver::Backend::kBoxRiccati;
         gnms.Configure(dyn, cost, N, dt, opts);
         ct::Vector u_lb(4), u_ub(4);
         u_lb << 0.5, -0.6, -0.6, -0.3;

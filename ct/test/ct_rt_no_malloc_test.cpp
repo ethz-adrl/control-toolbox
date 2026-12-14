@@ -618,16 +618,22 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   g_opts.qp_backend = LQOCSolver::Backend::kRiccati;
   GNMS gnms(pend, cost, 15, dt, g_opts);
 
-  // 2) GnmsMPC (Mpc & MpcRti Prepare/Feedback) with trust box & HPIPM
+  // 2) GnmsMPC (Mpc & MpcRti Prepare/Feedback) with trust box & HPIPM (or
+  // BoxRiccati)
+  const bool has_hpipm = LQOCSolver::HasHpipmSupport();
+  const auto qp_backend = has_hpipm ? LQOCSolver::Backend::kHpipm
+                                    : LQOCSolver::Backend::kBoxRiccati;
   GNMS::Options m_opts = GnmsMPC::DefaultOptions();
-  m_opts.dx_trust_radius = 0.5;
-  m_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+  m_opts.dx_trust_radius =
+      has_hpipm ? 0.5 : std::numeric_limits<double>::infinity();
+  m_opts.qp_backend = qp_backend;
   GnmsMPC mpc_ms(pend, cost, 15, dt, m_opts);
   mpc_ms.solver().SetInputBounds(u_lb, u_ub);
 
   GNMS::Options rti_opts = GnmsMPC::DefaultRtiOptions();
-  rti_opts.dx_trust_radius = 0.5;
-  rti_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+  rti_opts.dx_trust_radius =
+      has_hpipm ? 0.5 : std::numeric_limits<double>::infinity();
+  rti_opts.qp_backend = qp_backend;
   GnmsMPC mpc_rti(pend, cost, 15, dt, rti_opts);
   mpc_rti.solver().SetInputBounds(u_lb, u_ub);
 

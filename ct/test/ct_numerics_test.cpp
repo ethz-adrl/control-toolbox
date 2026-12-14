@@ -1312,9 +1312,13 @@ TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
       CostTerm::ControlBarrier(u_soft_lb, u_soft_ub, 5.0, 0.5, 0.25));
 
   // Offline Funnel + SOC + primal trust box solve from large initial defect.
+  const bool has_hpipm = LQOCSolver::HasHpipmSupport();
+  const auto qp_backend = has_hpipm ? LQOCSolver::Backend::kHpipm
+                                    : LQOCSolver::Backend::kBoxRiccati;
   GNMS::Options off_opts = GNMS::Options::Offline();
-  off_opts.dx_trust_radius = 0.8;
-  off_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+  off_opts.dx_trust_radius =
+      has_hpipm ? 0.8 : std::numeric_limits<double>::infinity();
+  off_opts.qp_backend = qp_backend;
   GNMS gnms(pend, cost, 30, dt, off_opts);
   Vector u_lb(1), u_ub(1);
   u_lb << -12.0;
@@ -1335,7 +1339,7 @@ TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
   for (bool use_rti : {false, true}) {
     GNMS::Options m_opts =
         use_rti ? GnmsMPC::DefaultRtiOptions() : GnmsMPC::DefaultOptions();
-    m_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+    m_opts.qp_backend = qp_backend;
     GnmsMPC mpc(pend, cost, 25, dt, m_opts);
     mpc.solver().SetInputBounds(u_lb, u_ub);
 
