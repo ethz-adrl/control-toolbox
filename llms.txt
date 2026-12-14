@@ -1,0 +1,38 @@
+# Control Toolbox (CT v4)
+
+> Modern C++20 optimal control, trajectory optimization, MPC, and state estimation library (`ct::ct`) with zero runtime heap allocations, HPIPM/IPOPT/MuJoCo integrations, and zero-GIL Python bindings (`import ct`, `ct.compile_ode`).
+
+Ignore legacy directories (`ct_core/`, `ct_optcon/`, `ct_rbd/`, `ct_models/`, `ct_doc/`). All new C++, Python, and embedded control code should use `ct/` (`#include "ct/ct.hpp"`, `target_link_libraries(... ct::ct)`).
+
+## Docs & Entry Points
+- [README.md](README.md): Installation, CMake `FetchContent`, presets, Python setup, and benchmarks.
+- [AGENTS.md](AGENTS.md): Agent guardrails, build/lint commands, and zero-allocation real-time rules.
+- [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md): Decision tree, API recipes, and common pitfalls.
+- [TODO.md](TODO.md): Tracked solver performance roadmap (Box-DDP, HPIPM warm-start).
+
+## Core C++ Headers (`ct/include/ct/`)
+- [ct/include/ct/ct.hpp](ct/include/ct/ct.hpp): Umbrella header.
+- [ct/include/ct/dynamics.hpp](ct/include/ct/dynamics.hpp): `DiscreteDynamics`, `RK4Integrator`, `SemiImplicitEulerIntegrator`, `ImplicitEulerIntegrator`, `ODE45Integrator`, `SwitchedDiscreteDynamics`, `PhaseSequence`, `FiniteDiffLinearizer`, `ExactDiscretize`, `FromCLibrary`.
+- [ct/include/ct/ad.hpp](ct/include/ct/ad.hpp): Zero-malloc stack-allocated dual numbers (`ct::ad::Dual<N>`, `MakeAutoDiffOde<Nx, Nu>`, `MakeAutoDiffDiscrete<Nx, Nu>`).
+- [ct/include/ct/cost.hpp](ct/include/ct/cost.hpp): `TimeActivation` (`Constant`, `Single`, `Barrier`, `Linear`, `Periodic`, `RBFGauss`, `Custom`) and `CostTerm` (`Quadratic`, `QuadraticTimeVarying`, `SmoothAbs`, `StateBarrier`, `ControlBarrier`, `Mixed`, `Linear`, `Custom`).
+- [ct/include/ct/lqr.hpp](ct/include/ct/lqr.hpp): `CARE`, `DARE`, `Lqr`, `Dlqr`, `FHDTLQR`.
+- [ct/include/ct/lqoc.hpp](ct/include/ct/lqoc.hpp): `LQOCProblem`, `LQOCSolver` (`kAuto`, `kRiccati`, `kHpipm`, `SolveWithFixedFactorization`).
+- [ct/include/ct/ilqr.hpp](ct/include/ct/ilqr.hpp): `CostModel` (`Quadratic`, `Custom`, `Composite`), `ILQR`.
+- [ct/include/ct/gnms.hpp](ct/include/ct/gnms.hpp): `GNMS` (Funnel + 1-step SOC + L1Merit + None/RTI, `Options::Offline()`, `Mpc()`, `MpcRti()`, `dx_trust_radius`).
+- [ct/include/ct/dms.hpp](ct/include/ct/dms.hpp): `DmsSolver` (sparse IPOPT Direct Multiple Shooting).
+- [ct/include/ct/mpc.hpp](ct/include/ct/mpc.hpp): `MPC` (`ILQR`-backed) and `GnmsMPC` (`GNMS`-backed, `Step`, split RTI `Prepare`/`Feedback`, multiple-shooting `Reset`).
+- [ct/include/ct/filter.hpp](ct/include/ct/filter.hpp): `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`, `DisturbanceObserver`.
+- [ct/include/ct/control.hpp](ct/include/ct/control.hpp): `PID`, `StateFeedbackPolicy` (with trajectory lookup & interpolation).
+- [ct/include/ct/constraints.hpp](ct/include/ct/constraints.hpp): `ConstraintSet` (nonlinear path & terminal inequalities).
+- [ct/include/ct/mujoco.hpp](ct/include/ct/mujoco.hpp): `ct::mujoco::MuJoCoDynamics`.
+
+## Python API (`ct/python/ct/`)
+- [ct/python/ct/__init__.py](ct/python/ct/__init__.py): Full dynamic API (`import ct`), `compile_ode`, `compile_discrete_dynamics`, `MuJoCoDynamics`.
+- [ct/python/ct/jit.py](ct/python/ct/jit.py): Compiles C/C++ ODE strings to shared libraries with optional `auto_jacobian=True` (`ct_ad::Dual`).
+
+## Quick Solver Selection
+- Linear LQR/DLQR: `ct.lqr` / `ct.dlqr` / `ct-solve --mode lqr|dlqr`.
+- Smooth single-shooting OCP: `ct.ILQR`.
+- Unstable, contact-rich, constrained, or infeasible-start OCP: `ct.GNMS` (`GNMSOptions.offline()`).
+- Hard NLP / strict path+terminal inequalities: `ct.DmsSolver`.
+- Online MPC: `ct.GnmsMPC` (`default_options()` Funnel or `default_rti_options()` `prepare`/`feedback`) or `ct.MPC`.

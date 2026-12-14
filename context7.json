@@ -1,0 +1,27 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Control Toolbox (CT v4)",
+  "description": "Fast, zero-allocation C++20 optimal control, MPC, GNMS, iLQR, DMS, LQR, and estimation library with nanobind Python bindings and optional MuJoCo bridge.",
+  "folders": [
+    "ct/include/ct",
+    "ct/python",
+    "ct/examples",
+    "ct/benchmarks",
+    "skills/control-toolbox"
+  ],
+  "excludeFolders": [
+    "ct_core",
+    "ct_optcon",
+    "ct_rbd",
+    "ct_models",
+    "ct_doc",
+    "build",
+    ".git"
+  ],
+  "rules": [
+    "Always target ct::ct (#include \"ct/ct.hpp\", namespace ct::) or the Python package `ct` (pyproject.toml); do NOT use legacy ct_core/ct_optcon/ct_rbd/ct_models templates unless explicitly requested.",
+    "Use ct::GNMS (default kFunnel + 1-step SOC globalization, Options::Offline()) for unstable, contact-rich, constrained, or infeasible-start trajectory optimization; use ct::GnmsMPC (Options::Mpc() or Options::MpcRti() Prepare/Feedback) or ct::MPC for online receding-horizon control.",
+    "In Python, always prefer ct.compile_ode(..., auto_jacobian=True) or ct.compile_discrete_dynamics(...) for zero-GIL C-speed dynamics instead of Python callbacks.",
+    "Watch argument order differences: CostModel::Quadratic(Q, R, Qf, x_ref, u_ref, P) takes Qf 3rd, whereas CostTerm::Quadratic(Q, R, x_ref, u_ref, P, Qf) takes Qf 6th."
+  ]
+}
