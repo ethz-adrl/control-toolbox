@@ -621,3 +621,23 @@ def test_pinocchio_arm_ilqr():
         assert name in ct.models.list_models()
         assert ct.models.urdf_path(name).endswith(".urdf")
         assert ct.models.mjcf_path(name).endswith(".xml")
+
+
+def test_geometry_and_quantization():
+    qn = ct.QuantizationNoise(0.25, 0.0, ct.QuantizationMethod.Floor, 2)
+    assert np.isclose(qn.apply(0.30, 0), 0.25)
+    assert np.isclose(qn.apply(0.20, 0), 0.25)
+    v = qn.apply_vector(np.array([0.1, 0.6]))
+    assert np.allclose(v, [0.0, 0.5])
+
+    pts = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [0.0, 1.0, 2.0], [1.0, 1.0, 3.0]])
+    plane, rms = ct.PlaneEstimator.estimate(pts)
+    assert rms < 1e-12
+    assert np.isclose(plane.distance(np.array([2.0, -1.0, 0.0])), 0.0, atol=1e-12)
+    assert np.isclose(plane.solve_z(0.5, 0.5), 1.5, atol=1e-12)
+
+    ell = ct.Ellipsoid.from_radii(np.array([1.0, 0.0, 0.0]), np.array([0.5, 0.25, 0.5]))
+    assert ell.is_inside(np.array([1.0, 0.0, 0.0]))
+    assert not ell.is_inside(np.array([1.6, 0.0, 0.0]))
+    g = ell.gradient(np.array([1.2, 0.1, 0.0]))
+    assert np.allclose(g, [1.6, 3.2, 0.0])

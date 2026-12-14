@@ -21,7 +21,7 @@ function(ct_apply_sanitizer_options target_name)
   endif()
 endfunction()
 
-# Legacy modules (ct_core, ct_optcon): keep -Wall clean with Boost/Eigen.
+# Internal targets with relaxed warning set when CT_STRICT_WARNINGS is OFF.
 function(ct_apply_internal_compile_options target_name)
   if(TARGET ${target_name})
     target_compile_options(${target_name} PRIVATE

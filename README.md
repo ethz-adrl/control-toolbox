@@ -91,7 +91,7 @@ Minimal single-file starters are also included in `ct/examples/` (and `ct/python
 - **`ct::models`** (`ct_models/`): Lightweight, RobCoGen-free **Example Asset Library** of 7 models (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`) with standalone C++20 headers plus self-contained URDF + MJCF descriptions and `ct.models` in Python.
 - **`ct` Python package**: `nanobind` bindings for NumPy with `.pyi` stubs plus `ct.compile_ode` / `ct.compile_discrete_dynamics` (supports `auto_jacobian=True`).
 - **`ct-solve`**: Standalone zero-dependency JSON CLI for `lqr`, `dlqr`, and `lqoc`.
-- **`ct::core` & `ct::optcon`**: Legacy fixed-dimension templated modules behind `-DCT_BUILD_LEGACY=ON`.
+- **`archive/`**: Retired legacy v3 `ct_core` & `ct_optcon` template packages (excluded from builds).
 
 ## Model Asset Library (`ct_models`)
 
@@ -133,7 +133,7 @@ Or if installed locally: `find_package(ct REQUIRED)` and link `ct::ct` (plus opt
 # Fast ct::ct + ct::pinocchio + ct::models preset (GCC, strict warnings + HPIPM)
 cmake --preset ct && cmake --build --preset ct && ctest --preset ct --output-on-failure
 
-# Full repo build (incl. legacy ct_core/ct_optcon)
+# Release build with full optional backends
 cmake --preset dev && cmake --build --preset dev && ctest --preset dev --timeout 60 --output-on-failure
 
 # Clang / ASan+UBSan presets and lint targets

@@ -1,7 +1,7 @@
 # Control Toolbox (CT v4) Agent Guide
 
 ## Preferred Stack: `ct::ct` + `ct::pinocchio` + `ct::models`
-For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::ct`** (`ct/include/ct/ct.hpp`, namespace `ct::`, Python `import ct`) and the modern **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp`, Python `ct.models`) instead of legacy `ct_core`/`ct_optcon` templates (`-DCT_BUILD_LEGACY=ON`). Legacy `ct_rbd` has been retired into `ct::pinocchio` and `ct::CostTerm` task-space costs.
+For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::ct`** (`ct/include/ct/ct.hpp`, namespace `ct::`, Python `import ct`) and the modern **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp`, Python `ct.models`) instead of archived `archive/ct_core` / `archive/ct_optcon` templates. Legacy `ct_rbd` has been retired into `ct::pinocchio` and `ct::CostTerm` task-space costs.
 
 - **Fast build**: Standalone `ct::ct` depends only on `Eigen3::Eigen` (plus optional static `HPIPM`/`BLASFEO` in `libct.a`). Optional `ct::pinocchio` adds Pinocchio v3 (`./ct/install_pinocchio.sh`) behind a Pimpl boundary (`ct/include/ct/pinocchio.hpp`) so downstream translation units pay zero Pinocchio template cost.
 - **Curated Entry Points (`ct/examples/01..06`, `ct/python/examples/`)**: Start from `01_zero_to_mpc_pendulum`, `02_quadrotor_swung_load`, `03_panda_taskspace_mpc`, `04_dual_arm_bimanual_mpc`, `05_anymal_canyon_jump`, or `06_mujoco_panda_push`.
@@ -22,7 +22,7 @@ For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::c
 
 ## Build, Lint & Test Commands
 - Fast preset: `cmake --preset ct && cmake --build --preset ct && ctest --preset ct --timeout 60 --output-on-failure`
-- Full repo build (incl. legacy `ct_core`/`ct_optcon`): `cmake --preset dev && cmake --build --preset dev && ctest --preset dev --timeout 60 --output-on-failure`
+- Release build (`dev` preset): `cmake --preset dev && cmake --build --preset dev && ctest --preset dev --timeout 60 --output-on-failure`
 - Sanitizers & Clang: `cmake --preset asan && cmake --build --preset asan && ctest --preset asan` and `cmake --preset clang && cmake --build --preset clang && ctest --preset clang`
 - Format & static analysis: `cmake --build build/ct --target check-format check-tidy`
 - Python package: `pip install --no-build-isolation --no-deps -e . && pytest -v ct/python/tests`

@@ -6,6 +6,7 @@
 #include "ct/cost.hpp"
 #include "ct/dynamics.hpp"
 #include "ct/filter.hpp"
+#include "ct/geometry.hpp"
 #include "ct/gnms.hpp"
 #include "ct/ilqr.hpp"
 #include "ct/io.hpp"

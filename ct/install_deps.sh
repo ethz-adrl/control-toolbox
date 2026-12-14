@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Usage:
 #   ./install_deps.sh --minimal   # Core deps for ct::ct only (no Boost/IPOPT/CppAD)
-#   ./install_deps.sh [--full]    # All deps including legacy ct_core/ct_optcon solvers
+#   ./install_deps.sh [--full]    # All optional solver deps (IPOPT/CppAD/Boost)
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="full"

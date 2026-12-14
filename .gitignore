@@ -12,8 +12,6 @@ CMakeCache.txt
 !FindCppADCG.cmake
 !FindLLVM.cmake
 !FindClang.cmake
-!ct_core/cmake/ct_coreConfig.cmake
-!ct_optcon/cmake/ct_optconConfig.cmake
 !ct_rbd/cmake/ct_rbdConfig.cmake
 !ct_models/cmake/ct_modelsConfig.cmake
 *.a
@@ -31,7 +29,7 @@ Doxyfile
 templateDir.h
 exampleDir.h
 CodegenOutputDirs.h
-ct_core/generated/*
+archive/ct_core/generated/*
 solution.mat
 *.tag
 *.tmp

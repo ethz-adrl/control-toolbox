@@ -124,6 +124,7 @@ set(CT_SOURCES
   src/cost.cpp
   src/dynamics.cpp
   src/filter.cpp
+  src/geometry.cpp
   src/gnms.cpp
   src/ilqr.cpp
   src/io.cpp
@@ -407,23 +408,6 @@ if(BUILD_TESTS)
         add_dependencies(ct_rt_no_malloc_test ct_test_dyn_plugin)
       endif()
       add_test(NAME ct_rt_no_malloc_test COMMAND ct_rt_no_malloc_test)
-    endif()
-
-    if(TARGET ct::optcon AND
-       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_dyn_equivalence_test.cpp")
-      add_executable(ct_dyn_equivalence_test
-        test/ct_dyn_equivalence_test.cpp
-      )
-      target_compile_definitions(ct_dyn_equivalence_test PRIVATE
-        $<$<BOOL:${CT_HAVE_HPIPM}>:CT_USE_HPIPM>
-      )
-      target_link_libraries(ct_dyn_equivalence_test PRIVATE
-        ct::ct
-        ct::optcon
-        GTest::gtest_main
-      )
-      ct_apply_internal_compile_options(ct_dyn_equivalence_test)
-      add_test(NAME ct_dyn_equivalence_test COMMAND ct_dyn_equivalence_test)
     endif()
 
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_numerics_test.cpp")

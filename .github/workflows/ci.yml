@@ -232,7 +232,7 @@ jobs:
             /opt/blasfeo
             /opt/hpipm
           key: ct-opt-deps-u2404-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh') }}
-      - name: Install full legacy dependencies
+      - name: Install full dependencies
         run: |
           ./ct/install_deps.sh --full
           sudo apt-get install -y libgtest-dev

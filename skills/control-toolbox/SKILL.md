@@ -5,7 +5,7 @@ description: Design and solve LQR/DARE, constrained LQOC, iLQR, GNMS (Funnel+SOC
 
 # Control Toolbox (CT v4) Skill
 
-Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`), **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`), and the **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp` / `ct.models`) in C++ or **`import ct`** in Python. Ignore legacy `ct_core` and `ct_optcon`.
+Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`), **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`), and the **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp` / `ct.models`) in C++ or **`import ct`** in Python. Ignore archived legacy code under `archive/`.
 
 ## 1. Choose the Right Tool
 

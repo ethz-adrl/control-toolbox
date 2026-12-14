@@ -1713,5 +1713,167 @@ TEST(CostModelTest, TaskSpaceTimeVarying) {
   EXPECT_NEAR(term.EvaluateTerminal(0.5, x), 0.0, 1e-12);
 }
 
+TEST(GeometryAndNoiseTest, QuantizationNoiseCarryOverAndBounds) {
+  QuantizationNoise qn_floor(0.25, 0.10, QuantizationNoise::Method::kFloor, 2);
+  EXPECT_DOUBLE_EQ(qn_floor.Apply(0.30, 0), 0.25 + 0.10);
+  // Remainder 0.05 carries into next sample on channel 0 (0.20 + 0.05 = 0.25).
+  EXPECT_DOUBLE_EQ(qn_floor.Apply(0.20, 0), 0.25 + 0.10);
+  // Multi-channel expansion beyond initial capacity (previously out-of-bounds).
+  EXPECT_DOUBLE_EQ(qn_floor.Apply(0.51, 5), 0.50 + 0.10);
+  EXPECT_EQ(qn_floor.num_channels(), 6u);
+
+  // Mean-preservation over a constant fractional signal with kRound.
+  QuantizationNoise qn_round(0.2, 0.0, QuantizationNoise::Method::kRound, 1);
+  double sum = 0.0;
+  for (int i = 0; i < 100; ++i) {
+    sum += qn_round.Apply(0.37, 0);
+  }
+  EXPECT_NEAR(sum / 100.0, 0.37, 0.005);
+
+  Vector vec(3);
+  vec << 0.12, 0.61, 0.99;
+  qn_floor.Reset();
+  qn_floor.ApplyInPlace(vec);
+  EXPECT_NEAR(vec(0), 0.10, 1e-12);
+  EXPECT_NEAR(vec(1), 0.60, 1e-12);
+  EXPECT_NEAR(vec(2), 0.85, 1e-12);
+
+  EXPECT_THROW((void)QuantizationNoise(0.0), std::invalid_argument);
+  EXPECT_THROW((void)QuantizationNoise(-0.1), std::invalid_argument);
+}
+
+TEST(GeometryAndNoiseTest, PlaneAndPlaneEstimatorOrthogonalFit) {
+  // Plane passing directly through origin: n = (1, 2, -2)/3, d = 0.
+  Matrix pts(5, 3);
+  pts << 0.0, 0.0, 0.0, 2.0, -1.0, 0.0, 0.0, 1.0, 1.0, 2.0, 1.0, 2.0, -2.0, 2.0,
+      1.0;
+  double rms = 1.0;
+  const Plane p = PlaneEstimator::Estimate(pts, &rms);
+  EXPECT_NEAR(rms, 0.0, 1e-12);
+  EXPECT_NEAR(p.normal().norm(), 1.0, 1e-12);
+  Vector expected_n(3);
+  expected_n << 1.0 / 3.0, 2.0 / 3.0, -2.0 / 3.0;
+  const double sign = (p.normal().dot(expected_n) >= 0.0) ? 1.0 : -1.0;
+  EXPECT_LT((sign * p.normal() - expected_n).norm(), 1e-12);
+  EXPECT_NEAR(p.offset(), 0.0, 1e-12);
+
+  Vector q(3);
+  q << 1.0, 2.0, 3.0;
+  const Vector proj = p.Project(q);
+  EXPECT_NEAR(p.Distance(proj), 0.0, 1e-12);
+  EXPECT_NEAR(p.SolveZ(proj(0), proj(1)), proj(2), 1e-12);
+
+  // Degenerate / insufficient point sets must throw.
+  Matrix colinear(3, 3);
+  colinear << 0, 0, 0, 1, 2, 3, 2, 4, 6;
+  EXPECT_THROW((void)PlaneEstimator::Estimate(colinear), std::invalid_argument);
+  EXPECT_THROW((void)PlaneEstimator::Estimate(Matrix::Zero(2, 3)),
+               std::invalid_argument);
+}
+
+TEST(GeometryAndNoiseTest, EllipsoidLevelSetGradientAndGnmsObstacleAvoidance) {
+  Vector center(3), radii(3);
+  center << 1.0, 0.0, 0.0;
+  radii << 0.6, 0.3, 0.4;
+  const double angle = 0.4;
+  Matrix R = Matrix::Identity(3, 3);
+  R(0, 0) = std::cos(angle);
+  R(0, 1) = -std::sin(angle);
+  R(1, 0) = std::sin(angle);
+  R(1, 1) = std::cos(angle);
+  const Ellipsoid obs = Ellipsoid::FromRadii(center, radii, R);
+
+  EXPECT_TRUE(obs.IsInside(center));
+  Vector p_test(3);
+  p_test << 1.4, 0.25, 0.1;
+  const Vector g = obs.Gradient(p_test);
+  for (int i = 0; i < 3; ++i) {
+    Vector pp = p_test, pm = p_test;
+    pp(i) += 1e-6;
+    pm(i) -= 1e-6;
+    const double fd = (obs.SignedLevelSet(pp) - obs.SignedLevelSet(pm)) / 2e-6;
+    EXPECT_NEAR(g(i), fd, 1e-8);
+  }
+
+  // Steer 2D double integrator from (0,0) to (2,0) around ellipsoid at (1,0).
+  const double dt = 0.05;
+  const int horizon = 40;
+  Matrix Ac = Matrix::Zero(4, 4);
+  Ac(0, 2) = 1.0;
+  Ac(1, 3) = 1.0;
+  Matrix Bc = Matrix::Zero(4, 2);
+  Bc(2, 0) = 1.0;
+  Bc(3, 1) = 1.0;
+  DiscreteDynamics dyn = DiscreteDynamics::FromContinuousLTI(Ac, Bc, dt);
+
+  Vector x_goal(4);
+  x_goal << 2.0, 0.0, 0.0, 0.0;
+  Matrix Q = Matrix::Zero(4, 4);
+  Q.diagonal() << 10.0, 10.0, 1.0, 1.0;
+  Matrix R_u = Matrix::Identity(2, 2) * 0.2;
+  CostModel cost = CostModel::Quadratic(Q, R_u, Q * 40.0, x_goal);
+
+  GNMS::Options opts = GNMS::Options::Offline();
+  opts.max_iterations = 40;
+  GNMS gnms(dyn, cost, horizon, dt, opts);
+  ConstraintSet cs;
+  obs.AddPathConstraint(
+      cs, 4, 2,
+      [](double /*t*/, const ConstVectorRef& x, VectorRef p, MatrixRef J_pos) {
+        p(0) = x(0);
+        p(1) = x(1);
+        p(2) = 0.0;
+        J_pos.setZero();
+        J_pos(0, 0) = 1.0;
+        J_pos(1, 1) = 1.0;
+      },
+      0.05);
+  // Register same ellipsoid path constraint directly on GNMS.
+  gnms.AddPathConstraint(
+      1,
+      [&obs](double /*t*/, const ConstVectorRef& x, const ConstVectorRef& /*u*/,
+             VectorRef gv) {
+        Vector p3(3);
+        p3 << x(0), x(1), 0.0;
+        gv(0) = obs.SignedLevelSet(p3);
+      },
+      Vector::Constant(1, 0.05),
+      Vector::Constant(1, std::numeric_limits<double>::infinity()),
+      [&obs](double /*t*/, const ConstVectorRef& x, const ConstVectorRef& /*u*/,
+             MatrixRef C, MatrixRef D) {
+        Vector p3(3);
+        p3 << x(0), x(1), 0.0;
+        const Vector grad = obs.Gradient(p3);
+        C.setZero();
+        C(0, 0) = grad(0);
+        C(0, 1) = grad(1);
+        D.setZero();
+      });
+
+  // Seed slight lateral detour so gradient breaks symmetry around (1,0).
+  std::vector<Vector> x_init(static_cast<std::size_t>(horizon + 1),
+                             Vector::Zero(4));
+  for (int k = 0; k <= horizon; ++k) {
+    const double s = static_cast<double>(k) / static_cast<double>(horizon);
+    x_init[static_cast<std::size_t>(k)] << 2.0 * s, 0.45 * std::sin(M_PI * s),
+        0.0, 0.0;
+  }
+  gnms.SetInitialGuess(
+      x_init,
+      std::vector<Vector>(static_cast<std::size_t>(horizon), Vector::Zero(2)));
+  StateFeedbackPolicy pol;
+  const auto res = gnms.Solve(Vector::Zero(4), pol);
+  EXPECT_TRUE(res.converged);
+  EXPECT_LT(res.max_constraint_violation, 1e-4);
+  EXPECT_LT(
+      cs.ComputeViolation(0.0, dt, gnms.x_trajectory(), gnms.u_trajectory()),
+      1e-4);
+  for (const auto& xk : gnms.x_trajectory()) {
+    Vector p3(3);
+    p3 << xk(0), xk(1), 0.0;
+    EXPECT_FALSE(obs.IsInside(p3));
+  }
+}
+
 }  // namespace
 }  // namespace ct

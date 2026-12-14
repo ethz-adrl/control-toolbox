@@ -3,11 +3,10 @@
   "configurePresets": [
     {
       "name": "dev",
-      "displayName": "Dev (Full ct + legacy ct_core/ct_optcon + Tests + Examples)",
+      "displayName": "Dev (Release ct::ct + Pinocchio + MuJoCo + IPOPT + Tests + Examples)",
       "binaryDir": "${sourceDir}/build/dev",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CT_BUILD_LEGACY": "ON",
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "ON"
@@ -19,7 +18,6 @@
       "binaryDir": "${sourceDir}/build/ct",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CT_BUILD_LEGACY": "OFF",
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "ON"
@@ -31,7 +29,6 @@
       "binaryDir": "${sourceDir}/build/asan",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
-        "CT_BUILD_LEGACY": "OFF",
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "ON",
@@ -48,7 +45,6 @@
         "CMAKE_BUILD_TYPE": "RelWithDebInfo",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CT_BUILD_LEGACY": "OFF",
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "ON"

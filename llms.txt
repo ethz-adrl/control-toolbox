@@ -2,7 +2,7 @@
 
 > Modern C++20 optimal control, trajectory optimization, MPC, and state estimation library (`ct::ct`) with zero runtime heap allocations, HPIPM/IPOPT/Pinocchio/MuJoCo integrations, curated 7-model `ct_models` asset library, and zero-GIL Python bindings (`import ct`, `ct.compile_ode`).
 
-Ignore legacy directories (`ct_core/`, `ct_optcon/`). Use `ct/` (`#include "ct/ct.hpp"`, `ct::pinocchio`, `ct::mujoco`) and `ct_models/` (`#include "ct/models/models.hpp"`, `ct.models`).
+Ignore archived legacy directories (`archive/`). Use `ct/` (`#include "ct/ct.hpp"`, `ct::pinocchio`, `ct::mujoco`) and `ct_models/` (`#include "ct/models/models.hpp"`, `ct.models`).
 
 ## Docs & Zero-to-MPC Entry Points
 - [README.md](README.md): Overview, gallery, Zero-to-MPC quickstart, CMake `FetchContent`, and benchmarks.

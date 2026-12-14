@@ -1,7 +1,10 @@
 #pragma once
 
+#include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 
 #include "ct/dynamics.hpp"
 #include "ct/lqr.hpp"
@@ -260,6 +263,38 @@ class DisturbanceObserver {
   ExtendedKalmanFilter ekf_;
   Vector x_est_;
   Vector d_est_;
+};
+
+/// Deterministic sensor quantization simulator supporting floor and nearest
+/// rounding with error-shaping remainder carry-over across calls.
+/// Zero heap allocations in Apply() and ApplyInPlace() when channel < capacity.
+class QuantizationNoise {
+ public:
+  enum class Method : std::uint8_t {
+    kFloor = 0,
+    kRound = 1,
+  };
+
+  explicit QuantizationNoise(double interval = 1.0, double bias = 0.0,
+                             Method method = Method::kFloor,
+                             std::size_t num_channels = 1);
+
+  void ReserveChannels(std::size_t num_channels);
+  void Reset();
+
+  [[nodiscard]] double Apply(double value, std::size_t channel = 0);
+  void ApplyInPlace(VectorRef values);
+
+  [[nodiscard]] double interval() const { return interval_; }
+  [[nodiscard]] double bias() const { return bias_; }
+  [[nodiscard]] Method method() const { return method_; }
+  [[nodiscard]] std::size_t num_channels() const { return rest_.size(); }
+
+ private:
+  double interval_ = 1.0;
+  double bias_ = 0.0;
+  Method method_ = Method::kFloor;
+  std::vector<double> rest_;
 };
 
 }  // namespace ct

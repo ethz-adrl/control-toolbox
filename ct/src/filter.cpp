@@ -602,4 +602,51 @@ void DisturbanceObserver::SyncViews() {
   d_est_ = aug.tail(impl_->nd);
 }
 
+QuantizationNoise::QuantizationNoise(double interval, double bias,
+                                     Method method, std::size_t num_channels)
+    : interval_(interval),
+      bias_(bias),
+      method_(method),
+      rest_(num_channels, 0.0) {
+  if (!(interval_ > 0.0) || !std::isfinite(interval_)) {
+    throw std::invalid_argument(
+        "QuantizationNoise interval must be finite and > 0");
+  }
+  if (!std::isfinite(bias_)) {
+    throw std::invalid_argument("QuantizationNoise bias must be finite");
+  }
+}
+
+void QuantizationNoise::ReserveChannels(std::size_t num_channels) {
+  if (num_channels > rest_.size()) {
+    rest_.resize(num_channels, 0.0);
+  }
+}
+
+void QuantizationNoise::Reset() {
+  for (double& r : rest_) r = 0.0;
+}
+
+double QuantizationNoise::Apply(double value, std::size_t channel) {
+  if (channel >= rest_.size()) {
+    rest_.resize(channel + 1, 0.0);
+  }
+  const double current = value + rest_[channel];
+  const double ratio = current / interval_;
+  const double n_quants =
+      (method_ == Method::kFloor) ? std::floor(ratio) : std::round(ratio);
+  const double output = n_quants * interval_;
+  rest_[channel] = current - output;
+  return output + bias_;
+}
+
+void QuantizationNoise::ApplyInPlace(VectorRef values) {
+  const auto n = static_cast<std::size_t>(values.size());
+  ReserveChannels(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    values(static_cast<Eigen::Index>(i)) =
+        Apply(values(static_cast<Eigen::Index>(i)), i);
+  }
+}
+
 }  // namespace ct

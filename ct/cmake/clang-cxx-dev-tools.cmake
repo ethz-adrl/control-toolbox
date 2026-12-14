@@ -23,21 +23,6 @@ set(_ct_format_globs
   "${_CT_DEV_ROOT}/ct_models/include/*.hpp"
   "${_CT_DEV_ROOT}/ct_models/test/*.cpp"
 )
-if(EXISTS "${_CT_DEV_ROOT}/ct_core" AND CT_BUILD_LEGACY)
-  list(APPEND _ct_format_globs
-    "${_CT_DEV_ROOT}/ct_core/*.cpp"
-    "${_CT_DEV_ROOT}/ct_core/*.hpp"
-    "${_CT_DEV_ROOT}/ct_core/*.h"
-  )
-endif()
-if(EXISTS "${_CT_DEV_ROOT}/ct_optcon" AND CT_BUILD_LEGACY)
-  list(APPEND _ct_format_globs
-    "${_CT_DEV_ROOT}/ct_optcon/*.cpp"
-    "${_CT_DEV_ROOT}/ct_optcon/*.hpp"
-    "${_CT_DEV_ROOT}/ct_optcon/*.h"
-  )
-endif()
-
 file(GLOB_RECURSE ALL_CXX_SOURCE_FILES ${_ct_format_globs})
 filter_ct_directories(ALL_CXX_SOURCE_FILES "/external/")
 filter_ct_directories(ALL_CXX_SOURCE_FILES "/generated/")

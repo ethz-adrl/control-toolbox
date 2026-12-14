@@ -1988,6 +1988,79 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("augmented_state", &ct::DisturbanceObserver::augmented_state)
       .def_prop_ro("covariance", &ct::DisturbanceObserver::covariance);
 
+  nb::enum_<ct::QuantizationNoise::Method>(m, "QuantizationMethod",
+                                           "Quantization rounding mode.")
+      .value("Floor", ct::QuantizationNoise::Method::kFloor)
+      .value("Round", ct::QuantizationNoise::Method::kRound);
+
+  nb::class_<ct::QuantizationNoise>(
+      m, "QuantizationNoise",
+      "Sensor quantization simulator with remainder carry-over.")
+      .def(nb::init<double, double, ct::QuantizationNoise::Method,
+                    std::size_t>(),
+           "interval"_a = 1.0, "bias"_a = 0.0,
+           "method"_a = ct::QuantizationNoise::Method::kFloor,
+           "num_channels"_a = 1)
+      .def("reserve_channels", &ct::QuantizationNoise::ReserveChannels,
+           "num_channels"_a)
+      .def("reset", &ct::QuantizationNoise::Reset)
+      .def("apply", &ct::QuantizationNoise::Apply, "value"_a, "channel"_a = 0)
+      .def(
+          "apply_vector",
+          [](ct::QuantizationNoise& self, const ct::Vector& values) {
+            ct::Vector out = values;
+            self.ApplyInPlace(out);
+            return out;
+          },
+          "values"_a)
+      .def_prop_ro("interval", &ct::QuantizationNoise::interval)
+      .def_prop_ro("bias", &ct::QuantizationNoise::bias)
+      .def_prop_ro("method", &ct::QuantizationNoise::method);
+
+  nb::class_<ct::Plane>(m, "Plane", "Normalized 3D plane n^T p = d.")
+      .def(nb::init<>())
+      .def(nb::init<const ct::Vector&, double>(), "normal"_a, "offset"_a)
+      .def_static("from_point_and_normal", &ct::Plane::FromPointAndNormal,
+                  "point"_a, "normal"_a)
+      .def_static("from_coefficients", &ct::Plane::FromCoefficients, "a"_a,
+                  "b"_a, "c"_a, "d"_a)
+      .def("signed_distance", &ct::Plane::SignedDistance, "point"_a)
+      .def("distance", &ct::Plane::Distance, "point"_a)
+      .def("project", &ct::Plane::Project, "point"_a)
+      .def("solve_x", &ct::Plane::SolveX, "y"_a, "z"_a)
+      .def("solve_y", &ct::Plane::SolveY, "x"_a, "z"_a)
+      .def("solve_z", &ct::Plane::SolveZ, "x"_a, "y"_a)
+      .def_prop_ro("normal", &ct::Plane::normal)
+      .def_prop_ro("offset", &ct::Plane::offset)
+      .def_prop_ro("coefficients", &ct::Plane::coefficients);
+
+  nb::class_<ct::PlaneEstimator>(
+      m, "PlaneEstimator", "Orthogonal TLS 3D plane fitter from >= 3 points.")
+      .def_static(
+          "estimate",
+          [](const ct::Matrix& points_nx3) {
+            double rms = 0.0;
+            ct::Plane p = ct::PlaneEstimator::Estimate(points_nx3, &rms);
+            return std::make_pair(p, rms);
+          },
+          "points_nx3"_a,
+          "Fit Plane minimizing orthogonal distance; returns (Plane, "
+          "rms_error).");
+
+  nb::class_<ct::Ellipsoid>(
+      m, "Ellipsoid", "Oriented 3D ellipsoid obstacle (p-c)^T Q_e (p-c) - 1.")
+      .def(nb::init<>())
+      .def_static("from_radii", &ct::Ellipsoid::FromRadii, "center"_a,
+                  "radii"_a, "rotation"_a = ct::Matrix{})
+      .def_static("sphere", &ct::Ellipsoid::Sphere, "center"_a, "radius"_a)
+      .def_static("from_precision", &ct::Ellipsoid::FromPrecision, "center"_a,
+                  "Q_e"_a)
+      .def("signed_level_set", &ct::Ellipsoid::SignedLevelSet, "p"_a)
+      .def("gradient", &ct::Ellipsoid::Gradient, "p"_a)
+      .def("is_inside", &ct::Ellipsoid::IsInside, "p"_a)
+      .def_prop_ro("center", &ct::Ellipsoid::center)
+      .def_prop_ro("precision", &ct::Ellipsoid::precision);
+
   nb::class_<ct::io::TrajectoryRecord>(
       m, "TrajectoryRecord",
       "Container for trajectory timestamps, states, and controls.")

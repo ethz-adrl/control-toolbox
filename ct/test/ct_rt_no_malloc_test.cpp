@@ -788,5 +788,32 @@ TEST(RealtimeNoMallocTest, TaskSpacePoseZeroAlloc) {
   }
 }
 
+TEST(RealtimeNoMallocTest, GeometryAndQuantizationZeroMalloc) {
+  QuantizationNoise qn(0.1, 0.0, QuantizationNoise::Method::kRound, 3);
+  Vector v(3);
+  v << 0.14, -0.27, 0.55;
+  const Ellipsoid ell =
+      Ellipsoid::FromRadii(Vector::Zero(3), Vector::Constant(3, 0.5));
+  const Plane pl = Plane::FromCoefficients(0.0, 0.0, 1.0, 0.25);
+  Vector pt(3), grad(3);
+  pt << 0.2, 0.1, 0.6;
+  double val = 0.0;
+
+  // Warm up once, then strictly assert zero heap allocations.
+  qn.ApplyInPlace(v);
+  ell.EvaluateAndGradient(pt, &val, VectorRef(grad));
+  val += pl.SignedDistance(pt);
+  {
+    RealtimeNoMallocGuard guard;
+    for (int i = 0; i < 10; ++i) {
+      qn.ApplyInPlace(v);
+      ell.EvaluateAndGradient(pt, &val, VectorRef(grad));
+      val += pl.SignedDistance(pt);
+    }
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+  qn.Reset();
+}
+
 }  // namespace
 }  // namespace ct
