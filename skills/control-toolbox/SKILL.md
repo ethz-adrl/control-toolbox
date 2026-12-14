@@ -84,6 +84,10 @@ mpc.reset_shooting_guess(gnms.x_trajectory[:26], gnms.u_trajectory[:25])
 u0, mpc_res = mpc.step(t_now=0.0, x_now=np.array([1.1, 0.0]))
 ```
 
+### Python / C++: Joint-Parameter EKF & Input Disturbance Observer
+- **Joint Pose + Parameter EKF (`ekf_diff_drive.py` / `.cpp`)**: Augment state with unknown parameters (`x = [px, py, theta, b, s_L, s_R]`) inside `ct.compile_ode(..., auto_jacobian=True)` and pass to `ct.ExtendedKalmanFilter(...)`. Requires persistent turning + forward excitation for `(b, s_L, s_R)` observability.
+- **Input Disturbance Observer (`dob_stiction_robot.py` / `.cpp`)**: Use `ct.DisturbanceObserver` with `ct.DisturbanceMode.InputDisturbance` (`Mode::kInputDisturbance` in C++) to estimate unmodeled forces/torques `d_est` (`x_{k+1} = f(x, u + d)`), then feed forward `-d_est` in control (`u = u_nom - d_est`). Tune `Q_d` vs `R` for disturbance bandwidth vs sensor noise at `v = 0` reversals.
+
 ### C++ (`#include "ct/ct.hpp"`): Split-Phase RTI `GnmsMPC`
 ```cpp
 ct::GnmsMPC mpc(dyn, cost, /*horizon=*/25, dt, ct::GnmsMPC::DefaultRtiOptions());

@@ -219,6 +219,14 @@ if(CT_BUILD_EXAMPLES)
   target_link_libraries(ct_ex_ilqr_box_pendulum PRIVATE ct)
   ct_apply_strict_compile_options(ct_ex_ilqr_box_pendulum)
 
+  add_executable(ct_ex_ekf_diff_drive examples/ekf_diff_drive.cpp)
+  target_link_libraries(ct_ex_ekf_diff_drive PRIVATE ct)
+  ct_apply_strict_compile_options(ct_ex_ekf_diff_drive)
+
+  add_executable(ct_ex_dob_stiction_robot examples/dob_stiction_robot.cpp)
+  target_link_libraries(ct_ex_dob_stiction_robot PRIVATE ct)
+  ct_apply_strict_compile_options(ct_ex_dob_stiction_robot)
+
   if(CT_HAVE_MUJOCO)
     add_executable(ct_ex_mujoco_cartpole_mpc examples/mujoco_cartpole_mpc.cpp)
     target_link_libraries(ct_ex_mujoco_cartpole_mpc PRIVATE ct_mujoco)

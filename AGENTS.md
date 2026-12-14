@@ -11,6 +11,9 @@ For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::c
   - `ct::ILQR` & `ct::MPC`: single-shooting DDP/iLQR and warm-started single-shooting MPC.
   - **`ct::GNMS` & `ct::GnmsMPC`**: multi-threaded Gauss-Newton Multiple Shooting with **`kFunnel` + 1-step SOC** globalization (`Options::Offline()`, `Options::Mpc()`, `Options::MpcRti()`).
   - `ct::DmsSolver`: banded sparse Direct Multiple Shooting backed by IPOPT (`CT_USE_IPOPT`).
+- **Estimation & disturbance rejection (`ct/include/ct/filter.hpp`)**:
+  - `ct::ExtendedKalmanFilter`, `ct::UnscentedKalmanFilter`, `ct::SteadyStateKalmanFilter`, and `ct::DisturbanceObserver` (`kStateDisturbance`, `kInputDisturbance`, `kAffineDisturbance`) allocate zero heap memory in `Predict()`/`Update()`.
+  - See `ekf_diff_drive.{cpp,py}` (6-state joint pose + wheelbase/slip EKF) and `dob_stiction_robot.{cpp,py}` (`kInputDisturbance` cancelling Stribeck stiction).
 - **Costs & modeling**:
   - `CostModel::Composite(nx, nu)` with `TimeActivation` (`Constant`, `Single`, `Barrier`, `Linear`, `Periodic`, `RBFGauss`, `Custom`) and `CostTerm` (`Quadratic`, `QuadraticTimeVarying`, `SmoothAbs`, `StateBarrier`, `ControlBarrier`, `Mixed`, `Linear`, `TaskSpacePosition`, `TaskSpacePose`, `Custom`).
   - Integrators: `RK4Integrator` (analytic variational Jacobian), `SemiImplicitEulerIntegrator`, `ImplicitEulerIntegrator`, `ODE45Integrator`, `SwitchedDiscreteDynamics` + `PhaseSequence`, and stack-allocated AD (`ct/ad.hpp`: `MakeAutoDiffOde<Nx, Nu>`, `MakeAutoDiffDiscrete<Nx, Nu>`).
