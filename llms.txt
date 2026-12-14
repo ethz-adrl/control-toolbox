@@ -2,19 +2,19 @@
 
 > Modern C++20 optimal control, trajectory optimization, MPC, and state estimation library (`ct::ct`) with zero runtime heap allocations, HPIPM/IPOPT/Pinocchio/MuJoCo integrations, curated 7-model `ct_models` asset library, and zero-GIL Python bindings (`import ct`, `ct.compile_ode`).
 
-Ignore legacy directories (`ct_core/`, `ct_optcon/`, `ct_doc/`). Use `ct/` (`#include "ct/ct.hpp"`, `ct::pinocchio`, `ct::mujoco`) and `ct_models/` (`#include "ct/models/models.hpp"`, `ct.models`).
+Ignore legacy directories (`ct_core/`, `ct_optcon/`). Use `ct/` (`#include "ct/ct.hpp"`, `ct::pinocchio`, `ct::mujoco`) and `ct_models/` (`#include "ct/models/models.hpp"`, `ct.models`).
 
 ## Docs & Zero-to-MPC Entry Points
 - [README.md](README.md): Overview, gallery, Zero-to-MPC quickstart, CMake `FetchContent`, and benchmarks.
 - [AGENTS.md](AGENTS.md): Agent guardrails, Pinocchio state conventions, and lint commands.
 - [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md): Decision tree, API recipes, and common pitfalls.
 - [ct_models/README.md](ct_models/README.md): 7-model catalog (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`).
-- [ct/examples/](ct/examples/): `01_zero_to_mpc_pendulum.cpp`, `02_quadrotor_swung_load.cpp`, `03_panda_taskspace_mpc.cpp`, `04_dual_arm_bimanual_mpc.cpp`, `05_anymal_canyon_jump.cpp`.
+- [ct/examples/](ct/examples/): `01_zero_to_mpc_pendulum.cpp`, `02_quadrotor_swung_load.cpp`, `03_panda_taskspace_mpc.cpp`, `04_dual_arm_bimanual_mpc.cpp`, `05_anymal_canyon_jump.cpp`, `06_mujoco_panda_push.cpp`.
 
 ## Core C++ Headers (`ct/include/ct/` & `ct_models/include/ct/models/`)
 - [ct/include/ct/ct.hpp](ct/include/ct/ct.hpp): Umbrella header.
 - [ct/include/ct/pinocchio.hpp](ct/include/ct/pinocchio.hpp): `PinocchioDynamics`, `ContactParams`, `TerrainKind`, analytical `computeABADerivatives`, and task-space cost factories.
-- [ct/include/ct/mujoco.hpp](ct/include/ct/mujoco.hpp): `MuJoCoDynamics`.
+- [ct/include/ct/mujoco.hpp](ct/include/ct/mujoco.hpp): `MuJoCoDynamics` (`FromXmlString`, `FromSpec`, `BodyPositionAndJacobian`, `CreateBodyPosition*Cost`, thread-local `mjd_transitionFD`).
 - [ct/include/ct/cost.hpp](ct/include/ct/cost.hpp): `TimeActivation` and `CostTerm` (incl. `TaskSpacePosition` / `TaskSpacePose` + time-varying).
 - [ct/include/ct/dynamics.hpp](ct/include/ct/dynamics.hpp): `DiscreteDynamics`, `RK4Integrator`, `SemiImplicitEulerIntegrator`, `ImplicitEulerIntegrator`, `ODE45Integrator`, `SwitchedDiscreteDynamics`.
 - [ct/include/ct/ad.hpp](ct/include/ct/ad.hpp): Zero-malloc stack-allocated dual numbers (`ct::ad::Dual<N>`).
