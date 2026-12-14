@@ -109,10 +109,10 @@ See [`ct_models/README.md`](ct_models/README.md) for full asset details, operati
 
 ## Quick Start
 
-### Dependencies
-- Minimal `ct::ct` (`Eigen3` + `cmake`): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
-- Optional **Pinocchio v3** (`ct::pinocchio`): `./ct/install_pinocchio.sh` (installs Pinocchio `v3.9.0` to `/opt/pinocchio`).
-- Full dependencies incl. IPOPT + legacy modules: `./ct/install_deps.sh --full`.
+### Dependencies (Ubuntu 22.04 LTS & 24.04 LTS, `x86_64` / `aarch64`)
+- Minimal `ct::ct` (`Eigen3` + `cmake` ≥ 3.20 + C++20): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
+- Full C++/Python dependencies (adds Clang, IPOPT, GTest, Python ≥ 3.10): `./ct/install_deps.sh --full` (append `--cppadcg` only if building CppADCodeGen).
+- Optional **Pinocchio v3** (`ct::pinocchio`) & **MuJoCo 3.5** (`ct::mujoco`): `./ct/install_pinocchio.sh` and `./ct/install_mujoco.sh`.
 
 ### CMake `FetchContent` / `find_package` (`ct::ct`)
 ```cmake
