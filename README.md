@@ -11,32 +11,38 @@ All flagship examples follow a consistent, self-documenting structure (`Config` 
 <table>
   <tr>
     <td align="center" width="50%">
+      <a href="ct/examples/06_mujoco_panda_push.cpp"><img src="docs/media/mujoco_panda_push.gif" alt="MuJoCo Panda URDF Tabletop Crate Push"/></a><br/>
+      <b>06 · MuJoCo Panda Cluttered Tabletop Push</b> (<a href="ct/examples/06_mujoco_panda_push.cpp">C++</a>)<br/>
+      Real <code>panda.urdf</code> in MuJoCo <code>mjSpec</code> · <code>mjd_transitionFD</code> contact gradients (<code>15.2 ms/step</code>, <code>2.7 cm</code> goal error)
+    </td>
+    <td align="center" width="50%">
       <a href="ct/examples/05_anymal_canyon_jump.cpp"><img src="docs/media/anymal_canyon.gif" alt="ANYmal C 1.1m Canyon Leap"/></a><br/>
       <b>05 · ANYmal C 1.1 m Canyon Leap</b> (<a href="ct/examples/05_anymal_canyon_jump.cpp">C++</a>)<br/>
       37-state floating base · <code>ct::pinocchio</code> ABA + analytical contact derivs (<code>21.5 s</code>)
     </td>
+  </tr>
+  <tr>
     <td align="center" width="50%">
       <a href="ct/examples/04_dual_arm_bimanual_mpc.cpp"><img src="docs/media/dual_arm_bimanual.gif" alt="15-DOF G1 Switched-System Handover"/></a><br/>
       <b>04 · Unitree G1 Switched-System Handover</b> (<a href="ct/examples/04_dual_arm_bimanual_mpc.cpp">C++</a> · <a href="ct/python/examples/04_dual_arm_handover.py">Python</a>)<br/>
       15-DOF upper body · <code>FromSwitched</code> 2.0 kg payload transfer (<code>192 ms</code>)
     </td>
-  </tr>
-  <tr>
     <td align="center" width="50%">
       <a href="ct/examples/03_panda_taskspace_mpc.cpp"><img src="docs/media/panda_mpc.gif" alt="Franka Panda Task-Space MPC"/></a><br/>
       <b>03 · Franka Panda SE(3) MPC</b> (<a href="ct/examples/03_panda_taskspace_mpc.cpp">C++</a> · <a href="ct/python/examples/03_panda_taskspace_mpc.py">Python</a>)<br/>
       7-DOF arm · <code>TaskSpacePoseTimeVarying</code> + <code>GnmsMPC</code> (<code>1.3 ms/step</code>, <code>1.3 cm</code> error)
     </td>
+  </tr>
+  <tr>
     <td align="center" width="50%">
       <a href="ct/examples/02_quadrotor_swung_load.cpp"><img src="docs/media/quadrotor_load.gif" alt="Quadrotor with Slung Load"/></a><br/>
       <b>02 · Quadrotor + Cable-Suspended Load</b> (<a href="ct/examples/02_quadrotor_swung_load.cpp">C++</a>)<br/>
       16-state coupled Euler-Lagrange ODE · multi-threaded <code>GNMS</code> (<code>78 ms</code>)
     </td>
-  </tr>
-  <tr>
-    <td align="center" colspan="2">
-      <a href="ct/examples/01_zero_to_mpc_pendulum.cpp"><img src="docs/media/pendulum_mpc.gif" alt="Zero-to-MPC Pendulum Swing-Up" width="72%"/></a><br/>
-      <b>01 · Torque-Constrained Double Pendulum Swing-Up</b> (<a href="ct/examples/01_zero_to_mpc_pendulum.cpp">C++</a> · <a href="ct/python/examples/01_zero_to_mpc_pendulum.py">Python</a>) — <code>GnmsMPC</code> + <code>BoxRiccati</code> (|τ₁|≤2.8, |τ₂|≤1.1 Nm, <code>125/160</code> saturated steps)
+    <td align="center" width="50%">
+      <a href="ct/examples/01_zero_to_mpc_pendulum.cpp"><img src="docs/media/pendulum_mpc.gif" alt="Zero-to-MPC Pendulum Swing-Up"/></a><br/>
+      <b>01 · Constrained Double Pendulum Swing-Up</b> (<a href="ct/examples/01_zero_to_mpc_pendulum.cpp">C++</a> · <a href="ct/python/examples/01_zero_to_mpc_pendulum.py">Python</a>)<br/>
+      <code>GnmsMPC</code> + <code>BoxRiccati</code> (|τ₁|≤2.8, |τ₂|≤1.1 Nm, <code>125/160</code> saturated)
     </td>
   </tr>
 </table>
@@ -51,6 +57,7 @@ cmake --preset ct && cmake --build --preset ct
 ./build/ct/ct_ex_03_panda_mpc         # 7-DOF Franka Panda SE(3) figure-8 MPC
 ./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF Unitree G1 switched-system 2 kg handover
 ./build/ct/ct_ex_05_anymal_canyon     # 37-state ANYmal C 1.1 m canyon jump
+./build/ct/ct_ex_06_mujoco_panda_push  # Real Panda URDF cluttered pushing in MuJoCo (mjd_transitionFD)
 
 # Python equivalents (after installing the Python package)
 python3 ct/python/examples/01_zero_to_mpc_pendulum.py
@@ -65,10 +72,13 @@ python3 ct/python/examples/04_dual_arm_handover.py
 | [`03_panda_taskspace_mpc.cpp`](ct/examples/03_panda_taskspace_mpc.cpp) | `panda` | `PinocchioDynamics`, `TaskSpacePoseTimeVarying`, `GnmsMPC` | `w_lissajous`, `q_pos`, `q_rot`, `horizon` |
 | [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | `FromUrdfString`, `FromSwitched`, `PhaseSequence`, `RBFGauss` | `payload_mass_kg`, `t_handover`, `q_meet` |
 | [`05_anymal_canyon_jump.cpp`](ct/examples/05_anymal_canyon_jump.cpp) | `anymal_c` | Free-flyer Pinocchio ABA, `TerrainKind::kCanyon`, `StateBarrier` | `canyon_x0/x1`, `x_land`, `t_takeoff/land` |
+| [`06_mujoco_panda_push.cpp`](ct/examples/06_mujoco_panda_push.cpp) | `panda` | MuJoCo `FromSpec` URDF, `mjd_transitionFD`, `BodyPositionAndJacobian` | `goal_x/y`, `horizon`, `mpc_max_iters` |
 
 Minimal single-file starters are also included in `ct/examples/`: [`lqr_pendulum.cpp`](ct/examples/lqr_pendulum.cpp) (`ct_ex_lqr_pendulum`), [`ilqr_box_pendulum.cpp`](ct/examples/ilqr_box_pendulum.cpp) (`ct_ex_ilqr_box_pendulum`), and [`mujoco_cartpole_mpc.cpp`](ct/examples/mujoco_cartpole_mpc.cpp) (`ct_ex_mujoco_cartpole_mpc`).
 
 > **Pinocchio vs Legacy RobCoGen Performance:** On the 2.6 s (`N = 260`) quadruped 1.1 m canyon jump benchmark, `PinocchioDynamics` loading `anymal_c.urdf` at runtime with analytical `computeABADerivatives` + analytical contact derivatives solves in **`~21.5 s`** vs **`35.72 s`** for the earlier compiled RobCoGen + finite-difference HyQ baseline — faster with zero codegen.
+>
+> **MuJoCo Contact Physics (`ct::mujoco`):** `06_mujoco_panda_push` parses `panda.urdf` via `mj_parseXML` into an `mjSpec` cluttered tabletop with 3 physical obstacle pillars (`nx=18, nu=7`) and runs `GnmsMPC` at **`15.2 ms/step`** (`2.7 cm` goal error, `0` obstacle hits) using thread-local `mjd_transitionFD` workspaces. Solver scope: out-of-contact steps have `||d(crate)/du|| == 0`, so pushing tasks need explicit end-effector-to-object alignment costs plus soft contact compliance (`solref[0] >= 3*dt`).
 
 ## Modules
 - **`ct::ct`** (`ct/`): Modern compiled C++20 optimal control core:
