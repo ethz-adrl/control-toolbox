@@ -3,25 +3,30 @@
 #include <memory>
 #include <string>
 
+#include "ct/cost.hpp"
 #include "ct/dynamics.hpp"
 #include "ct/types.hpp"
 
 struct mjModel_;
 struct mjData_;
+struct mjSpec_;
 using mjModel = mjModel_;
 using mjData = mjData_;
+using mjSpec = mjSpec_;
 
 namespace ct {
 
 /// Bridges a MuJoCo mjModel/mjData physics model into ct::DiscreteDynamics for
-/// real-time iLQR, MPC, and Kalman filtering.
+/// real-time iLQR, GNMS, MPC, and Kalman filtering.
 /// State ordering is [qpos; qvel; act] (dimension nq + nv + na); controls are
 /// ctrl (dimension nu). Uses native MuJoCo mjd_transitionFD when nq == nv and
 /// substeps == 1, with automatic central FD fallback otherwise.
+/// Thread-safe across worker threads (maintains a per-thread mjData workspace).
 class MuJoCoDynamics {
  public:
   static MuJoCoDynamics FromXmlString(const std::string& xml);
   static MuJoCoDynamics FromXmlPath(const std::string& path);
+  static MuJoCoDynamics FromSpec(mjSpec* spec);
 
   ~MuJoCoDynamics();
   MuJoCoDynamics(const MuJoCoDynamics& other);
@@ -49,6 +54,41 @@ class MuJoCoDynamics {
 
   [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(int substeps = 1,
                                                     double eps = 1e-6);
+
+  /// Returns MuJoCo body index or throws if `body_name` does not exist.
+  [[nodiscard]] int BodyId(const std::string& body_name) const;
+
+  /// Evaluates world position (R^3) of `body_id` for configuration `q` (R^nq).
+  [[nodiscard]] Vector BodyPosition(const ConstVectorRef& q, int body_id) const;
+
+  /// Evaluates analytical body position and Jacobian via mj_jacBody for
+  /// configurations where nq == nv.
+  void BodyPositionAndJacobian(const ConstVectorRef& x, int body_id,
+                               VectorRef p, MatrixRef J_pos) const;
+
+  /// Builds a Gauss-Newton task-space position CostTerm backed by mj_jacBody.
+  [[nodiscard]] CostTerm CreateBodyPositionCost(
+      const std::string& body_name, const ConstMatrixRef& Q_pos,
+      const ConstVectorRef& p_ref,
+      const ConstMatrixRef& Qf_pos = Matrix()) const;
+
+  [[nodiscard]] CostTerm CreateBodyPositionTimeVaryingCost(
+      const std::string& body_name, const ConstMatrixRef& Q_pos,
+      CostTerm::TaskPosRefFn ref_fn,
+      const ConstMatrixRef& Qf_pos = Matrix()) const;
+
+  /// Returns MuJoCo passive/gravity bias forces (qfrc_bias in R^nv) at `q`.
+  [[nodiscard]] Vector GravityBias(const ConstVectorRef& q) const;
+
+  /// Number of active contacts in this thread's mjData after Step().
+  [[nodiscard]] int ContactCount() const;
+
+  /// True if `geom_a` and `geom_b` are in contact in this thread's mjData.
+  [[nodiscard]] bool HasGeomContact(const std::string& geom_a,
+                                    const std::string& geom_b) const;
+
+  /// True if `geom_name` has any active contact in this thread's mjData.
+  [[nodiscard]] bool HasAnyGeomContact(const std::string& geom_name) const;
 
   [[nodiscard]] const mjModel* model() const;
   mjData* data();

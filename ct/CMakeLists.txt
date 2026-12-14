@@ -37,7 +37,7 @@ option(CT_BUILD_PYTHON "Build nanobind Python module _ct" OFF)
 
 find_package(Eigen3 REQUIRED)
 
-list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio")
+list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio" "/opt/mujoco")
 set(CT_HAVE_HPIPM FALSE)
 set(CT_HPIPM_LIBS "")
 if(CT_ENABLE_HPIPM)

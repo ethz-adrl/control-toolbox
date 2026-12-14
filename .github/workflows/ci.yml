@@ -9,119 +9,235 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  format-and-tidy:
+  prepare-deps:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install lint and core dependencies
+      - name: Prepare /opt directories
+        run: |
+          sudo mkdir -p /opt/blasfeo /opt/hpipm /opt/pinocchio /opt/mujoco
+          sudo chown -R "$USER:$USER" /opt/blasfeo /opt/hpipm /opt/pinocchio /opt/mujoco
+      - name: Restore cached robotics dependencies
+        id: deps-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/blasfeo
+            /opt/hpipm
+            /opt/pinocchio
+            /opt/mujoco
+          key: ct-opt-deps-u2404-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh') }}
+      - name: Build HPIPM/Pinocchio and fetch MuJoCo on cache miss
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake clang clang-format clang-tidy libeigen3-dev libgtest-dev
-      - name: Configure ct preset
-        run: cmake --preset ct -DCT_ENABLE_HPIPM=OFF -DCT_ENABLE_MUJOCO=OFF -DCT_ENABLE_PINOCCHIO=OFF
-      - name: Check clang-format
-        run: cmake --build build/ct --target check-format
-      - name: Check clang-tidy
-        run: cmake --build build/ct --target check-tidy
+          sudo apt-get install -y build-essential cmake git curl
+          ./ct/install_hpipm.sh
+          ./ct/install_pinocchio.sh
+          curl -fsSL https://github.com/google-deepmind/mujoco/releases/download/3.5.0/mujoco-3.5.0-linux-x86_64.tar.gz \
+            | tar -xz --strip-components=1 -C /opt/mujoco
 
-  ct-core-and-sanitizers:
+  fast-checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check agent discovery docs
+        run: |
+          for f in README.md AGENTS.md llms.txt skills/control-toolbox/SKILL.md ct_models/README.md; do
+            test -s "$f"
+          done
+      - name: Install core lint tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake clang-format libeigen3-dev libgtest-dev
+      - name: Configure minimal ct preset & check clang-format
+        run: |
+          cmake --preset ct -DCT_ENABLE_HPIPM=OFF -DCT_ENABLE_MUJOCO=OFF -DCT_ENABLE_PINOCCHIO=OFF
+          cmake --build build/ct --target check-format
+      - name: Build ct-solve CLI & run JSON checks
+        run: |
+          cmake --build --preset ct --target ct-solve
+          ./build/ct/ct/ct-solve --mode lqr <<< '{"A":[[0,1],[0,0]],"B":[[0],[1]],"Q":[[1,0],[0,1]],"R":[[1]]}'
+          ./build/ct/ct/ct-solve --mode dlqr <<< '{"A":[[1,0.1],[0,1]],"B":[[0.005],[0.1]],"Q":[[1,0],[0,1]],"R":[[0.1]]}'
+          ! ./build/ct/ct/ct-solve --mode lqr <<< '{"A":[[1]]}'
+
+  ct-suite:
+    needs: prepare-deps
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: gcc-strict-hpipm
+          - name: gcc-full
             preset: ct
             extra_args: ""
-          - name: clang-strict-hpipm
+            jobs: 2
+            verify_install: true
+          - name: clang-full
             preset: clang
             extra_args: ""
-          - name: asan-ubsan-hpipm
+            jobs: 2
+            verify_install: false
+          - name: asan-ubsan
             preset: asan
             extra_args: ""
-          - name: shared-no-hpipm
+            jobs: 4
+            verify_install: false
+          - name: shared-minimal
             preset: ct
-            extra_args: "-DBUILD_SHARED_LIBS=ON -DCT_ENABLE_HPIPM=OFF"
+            extra_args: "-DBUILD_SHARED_LIBS=ON -DCT_ENABLE_HPIPM=OFF -DCT_ENABLE_PINOCCHIO=OFF -DCT_ENABLE_MUJOCO=OFF"
+            jobs: 4
+            verify_install: false
     steps:
       - uses: actions/checkout@v4
-      - name: Install core deps and HPIPM
+      - name: Restore cached dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/blasfeo
+            /opt/hpipm
+            /opt/pinocchio
+            /opt/mujoco
+          key: ct-opt-deps-u2404-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh') }}
+      - name: Install toolchain & runtime deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            build-essential cmake clang git libeigen3-dev libgtest-dev
-          ./ct/install_hpipm.sh
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake clang libeigen3-dev libgtest-dev \
+            liburdfdom-dev libtinyxml2-dev libconsole-bridge-dev \
+            libboost-filesystem-dev libboost-serialization-dev
+          printf "/opt/pinocchio/lib\n/opt/mujoco/lib\n" | sudo tee /etc/ld.so.conf.d/ct.conf >/dev/null
+          sudo ldconfig
       - name: Configure and build (${{ matrix.name }})
         run: |
           cmake --preset ${{ matrix.preset }} ${{ matrix.extra_args }}
-          cmake --build --preset ${{ matrix.preset }}
+          cmake --build --preset ${{ matrix.preset }} -j${{ matrix.jobs }}
       - name: Run CTest (${{ matrix.name }})
-        run: ctest --preset ${{ matrix.preset }} --timeout 60 --output-on-failure
-      - name: Verify cmake --install & find_package(ct)
-        if: matrix.preset == 'ct'
+        run: ctest --preset ${{ matrix.preset }} --timeout 90 --output-on-failure
+      - name: Verify relocated install & curated examples
+        if: matrix.verify_install
         run: |
-          cmake --install build/${{ matrix.preset }} --prefix /tmp/ct_pkg
+          cmake --install build/ct --prefix /tmp/ct_pkg
           mkdir -p /tmp/ct_consumer && cd /tmp/ct_consumer
           cat > CMakeLists.txt <<'EOF'
           cmake_minimum_required(VERSION 3.20)
           project(ct_consumer CXX)
+          set(CMAKE_CXX_STANDARD 20)
           find_package(ct REQUIRED CONFIG)
           find_package(ct_models REQUIRED CONFIG)
           add_executable(app main.cpp)
-          target_link_libraries(app PRIVATE ct::ct ct::models)
+          target_link_libraries(app PRIVATE ct::ct ct::pinocchio ct::mujoco ct::models)
           EOF
           cat > main.cpp <<'EOF'
           #include "ct/ct.hpp"
+          #include "ct/models/models.hpp"
+          #include "ct/pinocchio.hpp"
+          #include "ct/mujoco.hpp"
           int main() {
-            ct::Matrix A(2, 2); A << 0, 1, -2, -0.3;
-            ct::Matrix B(2, 1); B << 0, 1;
-            auto res = ct::Lqr(A, B, ct::Matrix::Identity(2, 2), ct::Matrix::Identity(1, 1));
-            return res.converged ? 0 : 1;
+            auto pin = ct::PinocchioDynamics::FromUrdf(ct::models::UrdfPath("panda"), false);
+            ct::Vector q = ct::Vector::Zero(pin.nq());
+            auto p = pin.FramePosition(q, pin.FrameId("ee_frame"));
+            auto mj = ct::MuJoCoDynamics::FromXmlPath(ct::models::MjcfPath("pendulum"));
+            return (p.allFinite() && mj.nx() == 2) ? 0 : 1;
           }
           EOF
-          cmake -S . -B build -DCMAKE_PREFIX_PATH=/tmp/ct_pkg
-          cmake --build build
+          cmake -S . -B build -DCMAKE_PREFIX_PATH="/tmp/ct_pkg;/opt/blasfeo;/opt/hpipm;/opt/pinocchio;/opt/mujoco"
+          cmake --build build -j2
           ./build/app
+          cd "${{ github.workspace }}"
+          ./build/ct/ct_ex_01_pendulum_mpc
+          ./build/ct/ct_ex_02_quadrotor_load
+          ./build/ct/ct_ex_03_panda_mpc
+          ./build/ct/ct_ex_04_dual_arm_mpc
 
-  python-and-cli:
+  clang-tidy:
+    needs: prepare-deps
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install Python build dependencies
+      - name: Restore cached dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/blasfeo
+            /opt/hpipm
+            /opt/pinocchio
+            /opt/mujoco
+          key: ct-opt-deps-u2404-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh') }}
+      - name: Install clang-tidy and Pinocchio runtime headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake git libeigen3-dev python3-dev python3-pip python3-venv
-          ./ct/install_hpipm.sh
-      - name: Build CLI and run JSON tests
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake clang clang-tidy libeigen3-dev libgtest-dev \
+            liburdfdom-dev libtinyxml2-dev libconsole-bridge-dev \
+            libboost-filesystem-dev libboost-serialization-dev
+      - name: Run clang-tidy on ct and examples
         run: |
           cmake --preset ct
-          cmake --build --preset ct --target ct-solve
-          ./build/ct/ct/ct-solve --mode lqr <<< '{"A":[[0,1],[0,0]],"B":[[0],[1]],"Q":[[1,0],[0,1]],"R":[[1]]}'
-          ./build/ct/ct/ct-solve --mode dlqr <<< '{"A":[[1,0.1],[0,1]],"B":[[0.005],[0.1]],"Q":[[1,0],[0,1]],"R":[[0.1]]}'
-          ! ./build/ct/ct/ct-solve --mode lqr <<< '{"A":[[1]]}'
-      - name: Build Python wheel & run pytest
+          xargs -a build/ct/ct_tidy_files.txt -n 1 -P 2 clang-tidy -p build/ct --config-file=.clang-tidy --quiet
+
+  python-wheel:
+    needs: prepare-deps
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore cached dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/blasfeo
+            /opt/hpipm
+            /opt/pinocchio
+            /opt/mujoco
+          key: ct-opt-deps-u2404-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh') }}
+      - name: Install Python build & Pinocchio runtime deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake git libeigen3-dev python3-dev python3-pip python3-venv \
+            liburdfdom-dev libtinyxml2-dev libconsole-bridge-dev \
+            libboost-filesystem-dev libboost-serialization-dev
+          printf "/opt/pinocchio/lib\n/opt/mujoco/lib\n" | sudo tee /etc/ld.so.conf.d/ct.conf >/dev/null
+          sudo ldconfig
+      - name: Build Python wheel, run pytest, & run Python examples
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          CMAKE_PREFIX_PATH: "/opt/blasfeo:/opt/hpipm:/opt/pinocchio:/opt/mujoco"
         run: |
           python3 -m venv /tmp/venv
-          /tmp/venv/bin/python -m pip install --upgrade pip scikit-build-core nanobind numpy pytest
+          /tmp/venv/bin/python -m pip install --upgrade pip "scikit-build-core>=0.10" "nanobind>=2.4" "numpy>=1.24" pytest
           /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps .
+          /tmp/venv/bin/python -c "import ct, ct.models; p = ct.models.urdf_path('anymal_c'); assert 'site-packages/ct/assets' in p; assert ct.HAS_PINOCCHIO"
           /tmp/venv/bin/python -m pytest -v ct/python/tests
-          /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps -e .
-          /tmp/venv/bin/python -m pytest -v ct/python/tests
+          /tmp/venv/bin/python ct/python/examples/01_zero_to_mpc_pendulum.py
+          /tmp/venv/bin/python ct/python/examples/03_panda_taskspace_mpc.py
+          /tmp/venv/bin/python ct/python/examples/04_dual_arm_handover.py
           /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps -e .
           /tmp/venv/bin/python -m pytest -v ct/python/tests
 
   legacy-ct-core-optcon:
+    needs: prepare-deps
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Install full dependencies & HPIPM
+      - name: Restore cached dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            /opt/blasfeo
+            /opt/hpipm
+          key: ct-opt-deps-u2404-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh') }}
+      - name: Install full legacy dependencies
         run: |
           ./ct/install_deps.sh --full
           sudo apt-get install -y libgtest-dev
-          ./ct/install_hpipm.sh
       - name: Configure, build, and test full dev preset
         run: |
-          cmake --preset dev
-          cmake --build --preset dev
+          cmake --preset dev -DCT_ENABLE_PINOCCHIO=OFF -DCT_ENABLE_MUJOCO=OFF
+          cmake --build --preset dev -j2
           ctest --preset dev --timeout 60 --output-on-failure

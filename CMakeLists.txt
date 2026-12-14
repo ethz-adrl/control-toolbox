@@ -30,7 +30,7 @@ option(CT_ENABLE_HPIPM "Enable HPIPM/BLASFEO QP solver when found" ON)
 option(CT_ENABLE_IPOPT "Enable IPOPT NLP solver when found" ON)
 option(CT_ENABLE_PINOCCHIO "Enable optional Pinocchio rigid-body bridge when found" ON)
 
-list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio")
+list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio" "/opt/mujoco")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/compilerSettings.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/ct-cmake-helpers.cmake)
