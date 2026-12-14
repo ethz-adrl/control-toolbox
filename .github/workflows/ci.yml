@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check agent discovery docs
         run: |
-          for f in README.md AGENTS.md llms.txt skills/control-toolbox/SKILL.md ct_models/README.md archive/README.md; do
+          for f in README.md AGENTS.md llms.txt skills/control-toolbox/SKILL.md ct_models/README.md; do
             test -s "$f"
           done
       - name: Install core lint tools

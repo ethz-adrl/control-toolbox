@@ -4,7 +4,7 @@ set -euo pipefail
 # Usage:
 #   ./install_deps.sh --minimal         # Core deps for ct::ct only (Eigen3 + CMake + C++20)
 #   ./install_deps.sh [--full]          # Recommended deps (adds Clang, IPOPT, GTest, Python)
-#   ./install_deps.sh --full --cppadcg  # Also builds CppAD + CppADCodeGen (for archived legacy builds)
+#   ./install_deps.sh --full --cppadcg  # Also builds optional CppAD + CppADCodeGen
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MODE="full"
