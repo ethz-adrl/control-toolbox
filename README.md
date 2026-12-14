@@ -16,7 +16,7 @@ Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and e
     <td align="center" width="50%">
       <img src="docs/media/dual_arm_bimanual.gif" alt="15-DOF G1 Dual-Arm Bimanual GNMS"/><br/>
       <b>Unitree G1 Upper-Body Bimanual GNMS (15-DOF)</b><br/>
-      Dual SE(3) <code>TaskSpacePoseTimeVarying</code> in <code>19.2 ms</code>
+      0.70 m Barbell Clean &amp; Overhead Press in <code>231 ms</code>
     </td>
   </tr>
   <tr>
@@ -61,7 +61,7 @@ cmake --preset ct && cmake --build --preset ct
 ./build/ct/ct_ex_01_pendulum_mpc      # Closed-loop swing-up MPC (0.11 ms/step)
 ./build/ct/ct_ex_02_quadrotor_load    # 16-state coupled quadrotor + cable payload
 ./build/ct/ct_ex_03_panda_mpc         # 7-DOF Franka Panda SE(3) TaskSpacePose MPC
-./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF G1 Upper-Body bimanual GNMS
+./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF G1 barbell clean & overhead press GNMS
 ./build/ct/ct_ex_05_anymal_canyon     # 37-state ANYmal C 1.1m canyon jump
 ```
 
@@ -70,7 +70,7 @@ cmake --preset ct && cmake --build --preset ct
 | [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `pendulum` | Standalone C++ header + `GnmsMPC` (`BoxRiccati`) | `0.111 ms/step`, upright within `0.0001 rad` |
 | [`02_quadrotor_swung_load.cpp`](ct/examples/02_quadrotor_swung_load.cpp) | `quadrotor_with_load` | 16-state Euler-Lagrange cable ODE + `GNMS` | `78.6 ms` (37 iters), `0.92 cm` pos err, `0.014 rad` swing |
 | [`03_panda_taskspace_mpc.cpp`](ct/examples/03_panda_taskspace_mpc.cpp) | `panda` | `PinocchioDynamics` + `TaskSpacePoseTimeVarying` + `GnmsMPC` | `1.33 ms/step`, `1.28 cm` SE(3) figure-8 error |
-| [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | 15-DOF G1 Upper Body + dual-hand `GNMS` | `19.2 ms` (10 iters), `2.8 mm` grasp span error |
+| [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | 15-DOF G1 Upper Body + dual-hand `GNMS` | `231 ms` (34 iters), `0.70 m` lift, `11.4 mm` max span err |
 | [`05_anymal_canyon_jump.cpp`](ct/examples/05_anymal_canyon_jump.cpp) | `anymal_c` | 37-state URDF + `Pinocchio` ABA + analytical contact derivs | **`21.66 s`** (160 iters), `def = 0.041`, `||x_cl - x*|| = 1.73e-6` |
 
 > **Pinocchio vs Legacy RobCoGen Performance:** On the 2.6 s (`N = 260`) quadruped 1.1 m canyon jump benchmark, `PinocchioDynamics` loading `anymal_c.urdf` at runtime with analytical `computeABADerivatives` + analytical contact derivatives solves in **`21.66 s`** (`135.4 ms/iter`) vs **`35.72 s`** (`162.4 ms/iter`) for the earlier compiled RobCoGen + finite-difference HyQ baseline — faster with zero codegen.
