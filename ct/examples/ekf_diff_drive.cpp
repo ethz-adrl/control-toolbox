@@ -12,7 +12,7 @@
 /// Build & run:
 ///   cmake --preset ct && cmake --build --preset ct --target
 ///   ct_ex_ekf_diff_drive
-///   ./build/ct/ct_ex_ekf_diff_drive [--csv ekf_diff_drive.csv]
+///   ./build/ct/ct/ct_ex_ekf_diff_drive [--csv ekf_diff_drive.csv]
 
 #include <algorithm>
 #include <cmath>

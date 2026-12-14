@@ -14,7 +14,7 @@
 /// Build & run:
 ///   cmake --preset ct && cmake --build --preset ct --target
 ///   ct_ex_dob_stiction_robot
-///   ./build/ct/ct_ex_dob_stiction_robot [--csv dob_stiction.csv]
+///   ./build/ct/ct/ct_ex_dob_stiction_robot [--csv dob_stiction.csv]
 
 #include <algorithm>
 #include <cmath>

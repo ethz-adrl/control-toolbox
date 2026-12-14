@@ -250,12 +250,12 @@ if(CT_BUILD_BENCHMARKS)
     benchmarks/integrator_benchmark.cpp)
   target_link_libraries(ct_bench_integrators PRIVATE ct)
   ct_apply_strict_compile_options(ct_bench_integrators)
-endif()
 
   add_executable(ct_bench_gnms_globalization
     benchmarks/gnms_globalization_benchmark.cpp)
   target_link_libraries(ct_bench_gnms_globalization PRIVATE ct)
   ct_apply_strict_compile_options(ct_bench_gnms_globalization)
+endif()
 
 if(CT_BUILD_PYTHON)
   find_package(Python 3.10 REQUIRED COMPONENTS Interpreter Development.Module)
