@@ -181,5 +181,3 @@ u0, res = mpc.step(0.0, x0)
 ./build/ct/ct/ct_bench_gnms_globalization
 ./build/ct/ct_ex_05_anymal_canyon
 ```
-
-See [TODO.md](TODO.md) for tracked solver optimization items (Box-DDP / HPIPM primal-dual warm-starting).
