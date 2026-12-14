@@ -268,11 +268,11 @@ struct LQOCSolver::HpipmWorkspace {
   std::vector<char> arg_mem;
   std::vector<char> ws_mem;
 
-  struct d_ocp_qp_dim dim{};
-  struct d_ocp_qp qp{};
-  struct d_ocp_qp_sol qp_sol{};
-  struct d_ocp_qp_ipm_arg arg{};
-  struct d_ocp_qp_ipm_ws ws{};
+  struct d_ocp_qp_dim dim = {};
+  struct d_ocp_qp qp = {};
+  struct d_ocp_qp_sol qp_sol = {};
+  struct d_ocp_qp_ipm_arg arg = {};
+  struct d_ocp_qp_ipm_ws ws = {};
 
   Matrix ric_S1;
   Matrix ric_Lr0;

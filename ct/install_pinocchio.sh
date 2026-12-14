@@ -18,7 +18,7 @@ if command -v apt-get >/dev/null 2>&1; then
   echo "Installing Pinocchio system prerequisites via apt-get..."
   ${SUDO} apt-get update
   ${SUDO} apt-get install -y --no-install-recommends \
-    liburdfdom-dev libtinyxml2-dev libconsole-bridge-dev \
+    libeigen3-dev liburdfdom-dev libtinyxml2-dev libconsole-bridge-dev \
     libboost-filesystem-dev libboost-serialization-dev
 fi
 

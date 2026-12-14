@@ -36,7 +36,7 @@ jobs:
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake git curl
+          sudo apt-get install -y build-essential cmake git curl libeigen3-dev
           ./ct/install_hpipm.sh
           ./ct/install_pinocchio.sh
           curl -fsSL https://github.com/google-deepmind/mujoco/releases/download/3.5.0/mujoco-3.5.0-linux-x86_64.tar.gz \

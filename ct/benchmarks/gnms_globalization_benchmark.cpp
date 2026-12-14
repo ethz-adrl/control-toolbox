@@ -399,8 +399,7 @@ int main() {
   std::cout << std::left << std::setw(22) << "Problem" << std::setw(16)
             << "Mode" << std::setw(6) << "Conv" << std::setw(6) << "Iter"
             << std::setw(10) << "ODE_Eval" << std::setw(10) << "Time(ms)"
-            << std::setw(12) << "FinalDef"
-            << "Cost\n";
+            << std::setw(12) << "FinalDef" << "Cost\n";
   for (const auto& r : results) {
     std::cout << std::left << std::setw(22) << r.problem << std::setw(16)
               << r.mode << std::setw(6) << (r.converged ? "YES" : "no")
