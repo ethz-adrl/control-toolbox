@@ -6,6 +6,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Iterable
@@ -190,10 +191,10 @@ template <int N> inline Dual<N> pow(const Dual<N>& a, const Dual<N>& b) {
 def _find_compiler(compiler: str | None) -> str:
     candidates = [compiler] if compiler else [
         os.environ.get("CXX"),
-        os.environ.get("CC"),
-        "g++",
         "clang++",
+        "g++",
         "c++",
+        os.environ.get("CC"),
     ]
     for cand in candidates:
         if cand:
@@ -206,18 +207,21 @@ def _find_compiler(compiler: str | None) -> str:
 
 
 def _compile_shared(source: str, compiler: str | None, extra_cflags: Iterable[str]) -> Path:
-    flags = ("-O3", "-shared", "-fPIC", "-std=c++17", *extra_cflags)
+    is_darwin = sys.platform == "darwin"
+    ext = ".dylib" if is_darwin else ".so"
+    shared_flag = "-dynamiclib" if is_darwin else "-shared"
+    flags = ("-O3", shared_flag, "-fPIC", "-std=c++17", *extra_cflags)
     cc = _find_compiler(compiler)
     payload = "\n".join((cc, " ".join(flags), source)).encode("utf-8")
     key = hashlib.sha256(payload).hexdigest()[:24]
     cache_dir = Path(tempfile.gettempdir()) / f"ct_jit_cache_{os.getuid()}"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    so_path = cache_dir / f"ct_dyn_{key}.so"
+    so_path = cache_dir / f"ct_dyn_{key}{ext}"
     if so_path.exists():
         return so_path
 
     src_path = cache_dir / f"ct_dyn_{key}_{os.getpid()}.cpp"
-    tmp_so = cache_dir / f"ct_dyn_{key}_{os.getpid()}.so"
+    tmp_so = cache_dir / f"ct_dyn_{key}_{os.getpid()}{ext}"
     src_path.write_text(source, encoding="utf-8")
     try:
         proc = subprocess.run(

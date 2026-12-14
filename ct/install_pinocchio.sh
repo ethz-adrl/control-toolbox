@@ -10,7 +10,7 @@ else
   SUDO=""
 fi
 
-jobs="$(nproc 2>/dev/null || echo 2)"
+jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
 workdir="$(mktemp -d /tmp/ct_pinocchio_build.XXXXXX)"
 trap 'rm -rf "${workdir}"' EXIT
 
