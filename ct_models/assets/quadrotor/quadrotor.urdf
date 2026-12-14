@@ -1,0 +1,11 @@
+<?xml version="1.0"?>
+<robot name="quadrotor">
+  <link name="body">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.546"/>
+      <inertia ixx="2.32e-3" ixy="0" ixz="0" iyy="2.32e-3" iyz="0" izz="3.0e-4"/>
+    </inertial>
+    <visual><geometry><box size="0.12 0.12 0.05"/></geometry></visual>
+  </link>
+</robot>

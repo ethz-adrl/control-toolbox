@@ -1,0 +1,7 @@
+Control Toolbox (`ct_models`) is licensed under the BSD 2-Clause License.
+
+Third-party robot model descriptions under `assets/` retain their original
+permissive upstream licenses (included alongside each asset):
+- `assets/panda/`: Apache-2.0 (`panda_LICENSE`, derived from MuJoCo Menagerie / Franka Emika)
+- `assets/anymal_c/`: BSD-3-Clause (`LICENSE`, derived from ANYbotics anymal_c_simple_description)
+- `assets/humanoid_dual_arm/`: BSD-3-Clause (`LICENSE`, upper-body extraction from Unitree Robotics G1)

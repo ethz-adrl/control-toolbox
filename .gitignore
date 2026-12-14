@@ -2,6 +2,7 @@ CMakeFiles/
 CMakeCache.txt
 *.cmake
 !clang-cxx-dev-tools.cmake
+!zero_to_mpc.cmake
 !compilerSettings.cmake
 !ct-cmake-helpers.cmake
 !FindIPOPT.cmake

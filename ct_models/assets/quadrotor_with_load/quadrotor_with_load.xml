@@ -1,0 +1,29 @@
+<mujoco model="quadrotor_with_load">
+  <option timestep="0.01" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="body" pos="0 0 1.5">
+      <freejoint name="root"/>
+      <inertial pos="0 0 0" mass="0.546" diaginertia="0.00232 0.00232 0.0003"/>
+      <geom type="box" size="0.07 0.07 0.025" rgba="0.22 0.25 0.30 1"/>
+      <site name="thrust_site" pos="0 0 0" size="0.015"/>
+      <body name="gimbal" pos="0 0 0">
+        <joint name="cable_roll" type="hinge" axis="1 0 0" damping="0.005"/>
+        <inertial pos="0 0 -0.02" mass="0.01" diaginertia="1e-5 1e-5 1e-5"/>
+        <body name="load" pos="0 0 0">
+          <joint name="cable_pitch" type="hinge" axis="0 1 0" damping="0.005"/>
+          <inertial pos="0 0 -0.7" mass="0.25" diaginertia="0.001 0.001 0.001"/>
+          <geom type="capsule" fromto="0 0 0 0 0 -0.7" size="0.008" rgba="0.7 0.7 0.75 1"/>
+          <body name="load_center" pos="0 0 -0.7">
+            <geom type="sphere" size="0.06" rgba="0.92 0.42 0.15 1" mass="0.001"/>
+          </body>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="fz" site="thrust_site" gear="0 0 1 0 0 0"/>
+    <motor name="mx" site="thrust_site" gear="0 0 0 1 0 0"/>
+    <motor name="my" site="thrust_site" gear="0 0 0 0 1 0"/>
+    <motor name="mz" site="thrust_site" gear="0 0 0 0 0 1"/>
+  </actuator>
+</mujoco>

@@ -1,0 +1,50 @@
+<?xml version="1.0"?>
+<robot name="pendulum">
+  <link name="base">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="1.0"/>
+      <inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/>
+    </inertial>
+    <visual>
+      <geometry><box size="0.16 0.16 0.08"/></geometry>
+      <material name="slate"><color rgba="0.25 0.28 0.32 1"/></material>
+    </visual>
+  </link>
+  <joint name="shoulder" type="revolute">
+    <parent link="base"/>
+    <child link="link1"/>
+    <origin xyz="0 0 0"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-6.283185" upper="6.283185" effort="20.0" velocity="20.0"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <link name="link1">
+    <inertial>
+      <origin xyz="0 0 -0.5"/>
+      <mass value="1.0"/>
+      <inertia ixx="0.083333" ixy="0" ixz="0" iyy="0.083333" iyz="0" izz="0.002"/>
+    </inertial>
+    <visual>
+      <origin xyz="0 0 -0.25"/>
+      <geometry><cylinder radius="0.025" length="0.5"/></geometry>
+      <material name="blue"><color rgba="0.18 0.45 0.85 1"/></material>
+    </visual>
+  </link>
+  <joint name="tip_joint" type="fixed">
+    <parent link="link1"/>
+    <child link="tip"/>
+    <origin xyz="0 0 -0.5"/>
+  </joint>
+  <link name="tip">
+    <inertial>
+      <origin xyz="0 0 0"/>
+      <mass value="0.001"/>
+      <inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/>
+    </inertial>
+    <visual>
+      <geometry><sphere radius="0.055"/></geometry>
+      <material name="orange"><color rgba="0.92 0.42 0.15 1"/></material>
+    </visual>
+  </link>
+</robot>

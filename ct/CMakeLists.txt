@@ -29,6 +29,7 @@ option(BUILD_TESTS "Build Control Toolbox unit tests" ${CT_LIB_IS_TOP_LEVEL})
 option(CT_ENABLE_HPIPM "Enable HPIPM/BLASFEO QP solver when found" ON)
 option(CT_ENABLE_IPOPT "Enable optional IPOPT sparse DMS solver when found" ON)
 option(CT_ENABLE_MUJOCO "Enable optional MuJoCo bridge when found" ON)
+option(CT_ENABLE_PINOCCHIO "Enable optional Pinocchio rigid-body bridge when found" ON)
 option(CT_BUILD_CLI "Build ct-solve JSON CLI tool" ON)
 option(CT_BUILD_EXAMPLES "Build ct::ct minimal examples" ${BUILD_EXAMPLES})
 option(CT_BUILD_BENCHMARKS "Build ct::ct standard benchmark executables" ${BUILD_EXAMPLES})
@@ -36,7 +37,7 @@ option(CT_BUILD_PYTHON "Build nanobind Python module _ct" OFF)
 
 find_package(Eigen3 REQUIRED)
 
-list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm")
+list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio")
 set(CT_HAVE_HPIPM FALSE)
 set(CT_HPIPM_LIBS "")
 if(CT_ENABLE_HPIPM)
@@ -102,6 +103,15 @@ if(CT_ENABLE_MUJOCO)
   endif()
   if(CT_HAVE_MUJOCO)
     message(STATUS "ct::mujoco enabled")
+  endif()
+endif()
+
+set(CT_HAVE_PINOCCHIO FALSE)
+if(CT_ENABLE_PINOCCHIO)
+  find_package(pinocchio QUIET)
+  if(TARGET pinocchio::pinocchio)
+    set(CT_HAVE_PINOCCHIO TRUE)
+    message(STATUS "ct::pinocchio enabled")
   endif()
 endif()
 
@@ -175,6 +185,24 @@ if(CT_HAVE_MUJOCO)
   ct_apply_strict_compile_options(ct_mujoco)
 endif()
 
+if(CT_HAVE_PINOCCHIO)
+  add_library(ct_pinocchio
+    src/pinocchio_bridge.cpp
+    src/pinocchio_aba.cpp
+    src/pinocchio_derivs.cpp
+  )
+  add_library(ct::pinocchio ALIAS ct_pinocchio)
+  set_target_properties(ct_pinocchio PROPERTIES
+    EXPORT_NAME pinocchio
+    POSITION_INDEPENDENT_CODE ON
+  )
+  target_link_libraries(ct_pinocchio PUBLIC ct PRIVATE pinocchio::pinocchio)
+  ct_apply_strict_compile_options(ct_pinocchio)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(ct_pinocchio PRIVATE -Wno-psabi -g0)
+  endif()
+endif()
+
 if(CT_BUILD_CLI)
   add_executable(ct-solve tools/ct_solve.cpp)
   target_link_libraries(ct-solve PRIVATE ct)
@@ -240,6 +268,11 @@ if(CT_BUILD_PYTHON)
     target_compile_definitions(_ct PRIVATE CT_USE_MUJOCO)
     target_link_libraries(_ct PRIVATE ct_mujoco)
   endif()
+  if(CT_HAVE_PINOCCHIO)
+    target_compile_definitions(_ct PRIVATE CT_USE_PINOCCHIO)
+    target_link_libraries(_ct PRIVATE ct_pinocchio)
+    set_target_properties(_ct PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
+  endif()
   if(CT_HAVE_IPOPT)
     target_compile_definitions(_ct PRIVATE CT_USE_IPOPT)
   endif()
@@ -259,6 +292,12 @@ if(CT_BUILD_PYTHON)
     DESTINATION ct
     COMPONENT python
   )
+  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../ct_models/assets")
+    install(DIRECTORY ../ct_models/assets
+      DESTINATION ct
+      COMPONENT python
+    )
+  endif()
 endif()
 
 install(DIRECTORY include/ct
@@ -287,6 +326,20 @@ if(CT_HAVE_MUJOCO)
   )
   install(EXPORT ct_mujoco_export
     FILE ct_mujocoTargets.cmake
+    NAMESPACE ct::
+    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ct
+  )
+endif()
+
+if(CT_HAVE_PINOCCHIO)
+  install(TARGETS ct_pinocchio
+    EXPORT ct_pinocchio_export
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+  )
+  install(EXPORT ct_pinocchio_export
+    FILE ct_pinocchioTargets.cmake
     NAMESPACE ct::
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ct
   )
@@ -401,6 +454,22 @@ if(BUILD_TESTS)
       )
       ct_apply_strict_compile_options(ct_mujoco_test)
       add_test(NAME ct_mujoco_test COMMAND ct_mujoco_test)
+    endif()
+
+    if(CT_HAVE_PINOCCHIO AND
+       EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_pinocchio_test.cpp")
+      add_executable(ct_pinocchio_test test/ct_pinocchio_test.cpp)
+      target_compile_definitions(ct_pinocchio_test PRIVATE
+        EIGEN_RUNTIME_NO_MALLOC
+        $<$<BOOL:${CT_HAVE_HPIPM}>:CT_USE_HPIPM>
+      )
+      target_compile_options(ct_pinocchio_test PRIVATE -UNDEBUG)
+      target_link_libraries(ct_pinocchio_test PRIVATE
+        ct::pinocchio
+        GTest::gtest_main
+      )
+      ct_apply_strict_compile_options(ct_pinocchio_test)
+      add_test(NAME ct_pinocchio_test COMMAND ct_pinocchio_test)
     endif()
 
     if(CT_BUILD_BENCHMARKS)

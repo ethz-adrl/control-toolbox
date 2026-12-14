@@ -20,7 +20,7 @@ jobs:
           sudo apt-get install -y \
             build-essential cmake clang clang-format clang-tidy libeigen3-dev libgtest-dev
       - name: Configure ct preset
-        run: cmake --preset ct -DCT_ENABLE_HPIPM=OFF -DCT_ENABLE_MUJOCO=OFF
+        run: cmake --preset ct -DCT_ENABLE_HPIPM=OFF -DCT_ENABLE_MUJOCO=OFF -DCT_ENABLE_PINOCCHIO=OFF
       - name: Check clang-format
         run: cmake --build build/ct --target check-format
       - name: Check clang-tidy
@@ -67,8 +67,9 @@ jobs:
           cmake_minimum_required(VERSION 3.20)
           project(ct_consumer CXX)
           find_package(ct REQUIRED CONFIG)
+          find_package(ct_models REQUIRED CONFIG)
           add_executable(app main.cpp)
-          target_link_libraries(app PRIVATE ct::ct)
+          target_link_libraries(app PRIVATE ct::ct ct::models)
           EOF
           cat > main.cpp <<'EOF'
           #include "ct/ct.hpp"

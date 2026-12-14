@@ -1,0 +1,24 @@
+# Curated Zero-to-MPC examples using ct::ct, ct::models, and optional ct::pinocchio.
+if(TARGET ct AND TARGET ct_models)
+  add_executable(ct_ex_01_pendulum_mpc ct/examples/01_zero_to_mpc_pendulum.cpp)
+  target_link_libraries(ct_ex_01_pendulum_mpc PRIVATE ct::ct ct::models)
+  ct_apply_strict_compile_options(ct_ex_01_pendulum_mpc)
+
+  add_executable(ct_ex_02_quadrotor_load ct/examples/02_quadrotor_swung_load.cpp)
+  target_link_libraries(ct_ex_02_quadrotor_load PRIVATE ct::ct ct::models)
+  ct_apply_strict_compile_options(ct_ex_02_quadrotor_load)
+
+  if(TARGET ct_pinocchio)
+    add_executable(ct_ex_03_panda_mpc ct/examples/03_panda_taskspace_mpc.cpp)
+    target_link_libraries(ct_ex_03_panda_mpc PRIVATE ct::pinocchio ct::models)
+    ct_apply_strict_compile_options(ct_ex_03_panda_mpc)
+
+    add_executable(ct_ex_04_dual_arm_mpc ct/examples/04_dual_arm_bimanual_mpc.cpp)
+    target_link_libraries(ct_ex_04_dual_arm_mpc PRIVATE ct::pinocchio ct::models)
+    ct_apply_strict_compile_options(ct_ex_04_dual_arm_mpc)
+
+    add_executable(ct_ex_05_anymal_canyon ct/examples/05_anymal_canyon_jump.cpp)
+    target_link_libraries(ct_ex_05_anymal_canyon PRIVATE ct::pinocchio ct::models)
+    ct_apply_strict_compile_options(ct_ex_05_anymal_canyon)
+  endif()
+endif()

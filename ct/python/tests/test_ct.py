@@ -565,3 +565,59 @@ def test_box_riccati_and_hpipm_warm_start_ilqr_and_gnms():
             ref_cost = ri.final_cost
         assert abs(ri.final_cost - ref_cost) < 1e-4
         assert abs(rg.final_cost - ref_cost) < 1e-4
+
+
+def test_task_space_pose_cost():
+    def pose_fn(x):
+        c, s = np.cos(x[0]), np.sin(x[0])
+        p = np.array([c, s, x[1]])
+        R = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+        J_pos = np.array([[-s, 0.0], [c, 0.0], [0.0, 1.0]])
+        J_rot = np.array([[0.0, 0.0], [0.0, 0.0], [1.0, 0.0]])
+        return p, R, J_pos, J_rot
+
+    term = ct.CostTerm.task_space_pose(
+        2, 1, pose_fn, np.eye(3) * 10.0, np.eye(3) * 5.0,
+        np.array([0.0, 1.0, 0.2]), np.eye(3),
+    )
+    x = np.array([0.4, -0.1])
+    u = np.array([0.0])
+    c0 = term.evaluate_stage(0.0, x, u)
+    assert c0 > 0.0
+    tv = ct.CostTerm.task_space_pose_time_varying(
+        2, 1, pose_fn, np.eye(3), np.eye(3),
+        lambda t: (np.array([np.cos(t), np.sin(t), 0.0]), np.array([[np.cos(t), -np.sin(t), 0.0], [np.sin(t), np.cos(t), 0.0], [0.0, 0.0, 1.0]])),
+    )
+    assert tv.evaluate_stage(0.4, np.array([0.4, 0.0]), u) < 1e-12
+
+
+def test_pinocchio_arm_ilqr():
+    if not ct.HAS_PINOCCHIO:
+        pytest.skip("Pinocchio support not compiled in")
+    urdf = '''<robot name="arm2">
+      <link name="base"><inertial><mass value="1"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial></link>
+      <joint name="j1" type="revolute"><parent link="base"/><child link="l1"/><origin xyz="0 0 0.5"/><axis xyz="0 1 0"/><limit lower="-3.14" upper="3.14" effort="50" velocity="10"/></joint>
+      <link name="l1"><inertial><origin xyz="0 0 0.25"/><mass value="1"/><inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.01"/></inertial></link>
+      <joint name="j2" type="revolute"><parent link="l1"/><child link="l2"/><origin xyz="0 0 0.5"/><axis xyz="0 1 0"/><limit lower="-3.14" upper="3.14" effort="50" velocity="10"/></joint>
+      <link name="l2"><inertial><origin xyz="0 0 0.25"/><mass value="1"/><inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.01"/></inertial></link>
+      <joint name="ee_j" type="fixed"><parent link="l2"/><child link="ee"/><origin xyz="0 0 0.5"/></joint>
+      <link name="ee"/>
+    </robot>'''
+    pin = ct.PinocchioDynamics.from_urdf_string(urdf)
+    assert pin.nx == 4 and pin.nu == 2
+    dyn = pin.as_discrete_dynamics(0.02, 1)
+    p_ref = np.array([0.55, 0.0, 1.1])
+    cost = ct.CostModel.composite(4, 2)
+    cost.add_stage_term(pin.create_task_space_position_cost("ee", np.eye(3) * 15.0, p_ref, np.eye(3) * 80.0))
+    cost.add_terminal_term(pin.create_task_space_position_cost("ee", np.eye(3) * 15.0, p_ref, np.eye(3) * 80.0))
+    reg = ct.CostTerm.quadratic(np.eye(4) * 1e-2, np.eye(2) * 1e-3, Qf=np.eye(4) * 0.2)
+    cost.add_stage_term(reg)
+    cost.add_terminal_term(reg)
+    gnms = ct.GNMS(dyn, cost, 40, 0.02, ct.GNMSOptions.offline())
+    res, _ = gnms.solve(np.array([0.2, -0.3, 0.0, 0.0]))
+    assert res.converged
+    assert res.final_defect_l1 < 1e-6
+    for name in ("pendulum", "double_pendulum", "quadrotor", "quadrotor_with_load", "panda", "anymal_c", "humanoid_dual_arm"):
+        assert name in ct.models.list_models()
+        assert ct.models.urdf_path(name).endswith(".urdf")
+        assert ct.models.mjcf_path(name).endswith(".xml")

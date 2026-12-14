@@ -20,6 +20,8 @@ set(_ct_format_globs
   "${_CT_DEV_ROOT}/ct/benchmarks/*.cpp"
   "${_CT_DEV_ROOT}/ct/test/*.cpp"
   "${_CT_DEV_ROOT}/ct/python/*.cpp"
+  "${_CT_DEV_ROOT}/ct_models/include/*.hpp"
+  "${_CT_DEV_ROOT}/ct_models/test/*.cpp"
 )
 if(EXISTS "${_CT_DEV_ROOT}/ct_core" AND CT_BUILD_LEGACY)
   list(APPEND _ct_format_globs

@@ -16,6 +16,9 @@
 #ifdef CT_USE_MUJOCO
 #include "ct/mujoco.hpp"
 #endif
+#ifdef CT_USE_PINOCCHIO
+#include "ct/pinocchio.hpp"
+#endif
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -88,6 +91,42 @@ nb::handle BorrowCallable(const std::shared_ptr<PyCallbackSlot>& slot,
                              " Python callback is no longer alive");
   }
   return nb::handle(slot->fn);
+}
+
+ct::CostTerm::TaskPosJacFn WrapPyTaskPosFn(int nx, nb::handle owner,
+                                           nb::object fn) {
+  auto slot = AttachPyCallable(owner, std::move(fn));
+  return [nx, slot = std::move(slot)](const ct::ConstVectorRef& x,
+                                      ct::VectorRef p, ct::MatrixRef J_pos) {
+    nb::gil_scoped_acquire gil;
+    auto res = nb::cast<std::pair<ct::Vector, ct::Matrix>>(
+        BorrowCallable(slot, "pos_fn")(ct::Vector(x)));
+    ct::detail::CheckSize(res.first, 3, "pos_fn p");
+    ct::detail::CheckShape(res.second, 3, nx, "pos_fn J_pos");
+    p = res.first;
+    J_pos = res.second;
+  };
+}
+
+ct::CostTerm::TaskPoseJacFn WrapPyTaskPoseFn(int nx, nb::handle owner,
+                                             nb::object fn) {
+  auto slot = AttachPyCallable(owner, std::move(fn));
+  return [nx, slot = std::move(slot)](
+             const ct::ConstVectorRef& x, ct::VectorRef p, ct::MatrixRef R,
+             ct::MatrixRef J_pos, ct::MatrixRef J_rot) {
+    nb::gil_scoped_acquire gil;
+    auto res =
+        nb::cast<std::tuple<ct::Vector, ct::Matrix, ct::Matrix, ct::Matrix>>(
+            BorrowCallable(slot, "pose_fn")(ct::Vector(x)));
+    ct::detail::CheckSize(std::get<0>(res), 3, "pose_fn p");
+    ct::detail::CheckShape(std::get<1>(res), 3, 3, "pose_fn R");
+    ct::detail::CheckShape(std::get<2>(res), 3, nx, "pose_fn J_pos");
+    ct::detail::CheckShape(std::get<3>(res), 3, nx, "pose_fn J_rot");
+    p = std::get<0>(res);
+    R = std::get<1>(res);
+    J_pos = std::get<2>(res);
+    J_rot = std::get<3>(res);
+  };
 }
 
 ct::DiscreteDynamicsFn WrapStepSlot(int nx,
@@ -999,6 +1038,84 @@ NB_MODULE(_ct, m) {
             return ct::CostTerm::Linear(c_x, c_u);
           },
           "c_x"_a, "c_u"_a = ct::Vector{})
+      .def_static(
+          "task_space_position",
+          [](int nx, int nu, nb::callable pos_fn, const ct::Matrix& Q_pos,
+             const ct::Vector& p_ref, const ct::Matrix& Qf_pos) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto cpp_pos = WrapPyTaskPosFn(nx, out, nb::object(pos_fn));
+            nb::cast<ct::CostTerm&>(out) = ct::CostTerm::TaskSpacePosition(
+                nx, nu, std::move(cpp_pos), Q_pos, p_ref, Qf_pos);
+            return out;
+          },
+          "nx"_a, "nu"_a, "pos_fn"_a, "Q_pos"_a, "p_ref"_a = ct::Vector{},
+          "Qf_pos"_a = ct::Matrix{})
+      .def_static(
+          "task_space_position_time_varying",
+          [](int nx, int nu, nb::callable pos_fn, const ct::Matrix& Q_pos,
+             nb::callable ref_fn, const ct::Matrix& Qf_pos) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto cpp_pos = WrapPyTaskPosFn(nx, out, nb::object(pos_fn));
+            auto ref_slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TaskPosRefFn cpp_ref =
+                [ref_slot = std::move(ref_slot)](double t, ct::VectorRef pr) {
+                  nb::gil_scoped_acquire gil;
+                  auto p_o = nb::cast<ct::Vector>(
+                      BorrowCallable(ref_slot, "ref_fn")(t));
+                  ct::detail::CheckSize(p_o, 3, "ref_fn p_ref");
+                  pr = p_o;
+                };
+            nb::cast<ct::CostTerm&>(out) =
+                ct::CostTerm::TaskSpacePositionTimeVarying(
+                    nx, nu, std::move(cpp_pos), Q_pos, std::move(cpp_ref),
+                    Qf_pos);
+            return out;
+          },
+          "nx"_a, "nu"_a, "pos_fn"_a, "Q_pos"_a, "ref_fn"_a,
+          "Qf_pos"_a = ct::Matrix{})
+      .def_static(
+          "task_space_pose",
+          [](int nx, int nu, nb::callable pose_fn, const ct::Matrix& Q_pos,
+             const ct::Matrix& Q_rot, const ct::Vector& p_ref,
+             const ct::Matrix& R_ref, const ct::Matrix& Qf_pos,
+             const ct::Matrix& Qf_rot) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto cpp_pose = WrapPyTaskPoseFn(nx, out, nb::object(pose_fn));
+            nb::cast<ct::CostTerm&>(out) = ct::CostTerm::TaskSpacePose(
+                nx, nu, std::move(cpp_pose), Q_pos, Q_rot, p_ref, R_ref, Qf_pos,
+                Qf_rot);
+            return out;
+          },
+          "nx"_a, "nu"_a, "pose_fn"_a, "Q_pos"_a, "Q_rot"_a,
+          "p_ref"_a = ct::Vector{}, "R_ref"_a = ct::Matrix{},
+          "Qf_pos"_a = ct::Matrix{}, "Qf_rot"_a = ct::Matrix{})
+      .def_static(
+          "task_space_pose_time_varying",
+          [](int nx, int nu, nb::callable pose_fn, const ct::Matrix& Q_pos,
+             const ct::Matrix& Q_rot, nb::callable ref_fn,
+             const ct::Matrix& Qf_pos, const ct::Matrix& Qf_rot) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto cpp_pose = WrapPyTaskPoseFn(nx, out, nb::object(pose_fn));
+            auto ref_slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TaskPoseRefFn cpp_ref =
+                [ref_slot = std::move(ref_slot)](double t, ct::VectorRef pr,
+                                                 ct::MatrixRef Rr) {
+                  nb::gil_scoped_acquire gil;
+                  auto res = nb::cast<std::pair<ct::Vector, ct::Matrix>>(
+                      BorrowCallable(ref_slot, "ref_fn")(t));
+                  ct::detail::CheckSize(res.first, 3, "ref_fn p_ref");
+                  ct::detail::CheckShape(res.second, 3, 3, "ref_fn R_ref");
+                  pr = res.first;
+                  Rr = res.second;
+                };
+            nb::cast<ct::CostTerm&>(out) =
+                ct::CostTerm::TaskSpacePoseTimeVarying(
+                    nx, nu, std::move(cpp_pose), Q_pos, Q_rot,
+                    std::move(cpp_ref), Qf_pos, Qf_rot);
+            return out;
+          },
+          "nx"_a, "nu"_a, "pose_fn"_a, "Q_pos"_a, "Q_rot"_a, "ref_fn"_a,
+          "Qf_pos"_a = ct::Matrix{}, "Qf_rot"_a = ct::Matrix{})
       .def_prop_ro("nx", &ct::CostTerm::nx)
       .def_prop_ro("nu", &ct::CostTerm::nu)
       .def(
@@ -1938,5 +2055,171 @@ NB_MODULE(_ct, m) {
            "substeps"_a = 1, "eps"_a = 1e-6);
 #else
   m.attr("HAS_MUJOCO") = false;
+#endif
+
+#ifdef CT_USE_PINOCCHIO
+  m.attr("HAS_PINOCCHIO") = true;
+
+  nb::enum_<ct::TerrainKind>(m, "TerrainKind")
+      .value("Flat", ct::TerrainKind::kFlat)
+      .value("Canyon", ct::TerrainKind::kCanyon)
+      .value("Stairs", ct::TerrainKind::kStairs)
+      .value("Custom", ct::TerrainKind::kCustom);
+
+  nb::class_<ct::TerrainSample>(m, "TerrainSample")
+      .def(nb::init<>())
+      .def_rw("height", &ct::TerrainSample::height)
+      .def_rw("slope_x", &ct::TerrainSample::slope_x)
+      .def_rw("slope_y", &ct::TerrainSample::slope_y);
+
+  nb::class_<ct::ContactParams>(m, "ContactParams", nb::dynamic_attr())
+      .def(nb::init<>())
+      .def_rw("k", &ct::ContactParams::k)
+      .def_rw("d_xy", &ct::ContactParams::d_xy)
+      .def_rw("d_z", &ct::ContactParams::d_z)
+      .def_rw("alpha", &ct::ContactParams::alpha)
+      .def_rw("alpha_n", &ct::ContactParams::alpha_n)
+      .def_rw("z_offset", &ct::ContactParams::z_offset)
+      .def_rw("terrain", &ct::ContactParams::terrain)
+      .def_rw("canyon_x0", &ct::ContactParams::canyon_x0)
+      .def_rw("canyon_x1", &ct::ContactParams::canyon_x1)
+      .def_rw("canyon_depth", &ct::ContactParams::canyon_depth)
+      .def_rw("canyon_edge_k", &ct::ContactParams::canyon_edge_k)
+      .def_rw("stair_count", &ct::ContactParams::stair_count)
+      .def_rw("stair_x0", &ct::ContactParams::stair_x0)
+      .def_rw("stair_run", &ct::ContactParams::stair_run)
+      .def_rw("stair_rise", &ct::ContactParams::stair_rise)
+      .def_rw("stair_edge_k", &ct::ContactParams::stair_edge_k)
+      .def("match_equilibrium_height",
+           &ct::ContactParams::MatchEquilibriumHeight, "total_mass"_a,
+           "num_feet"_a = 4, "z_eq"_a = 0.0)
+      .def("sample_terrain", &ct::ContactParams::SampleTerrain, "x"_a,
+           "y"_a = 0.0);
+
+  nb::class_<ct::PinocchioDynamics>(
+      m, "PinocchioDynamics", nb::dynamic_attr(),
+      "Pinocchio rigid-body dynamics with analytical ABA derivatives.")
+      .def_static("from_urdf", &ct::PinocchioDynamics::FromUrdf, "urdf_path"_a,
+                  "floating_base"_a = false, "contact"_a = ct::ContactParams{},
+                  "contact_frames"_a = std::vector<std::string>{})
+      .def_static("from_urdf_string", &ct::PinocchioDynamics::FromUrdfString,
+                  "urdf_xml"_a, "floating_base"_a = false,
+                  "contact"_a = ct::ContactParams{},
+                  "contact_frames"_a = std::vector<std::string>{})
+      .def_static("from_mjcf", &ct::PinocchioDynamics::FromMjcf, "mjcf_path"_a,
+                  "floating_base"_a = false, "contact"_a = ct::ContactParams{},
+                  "contact_frames"_a = std::vector<std::string>{})
+      .def_prop_ro("nq", &ct::PinocchioDynamics::nq)
+      .def_prop_ro("nv", &ct::PinocchioDynamics::nv)
+      .def_prop_ro("nx", &ct::PinocchioDynamics::nx)
+      .def_prop_ro("nu", &ct::PinocchioDynamics::nu)
+      .def_prop_ro("is_floating_base", &ct::PinocchioDynamics::is_floating_base)
+      .def_prop_ro("total_mass", &ct::PinocchioDynamics::total_mass)
+      .def_prop_ro("joint_names", &ct::PinocchioDynamics::joint_names)
+      .def_prop_ro("contact_frames", &ct::PinocchioDynamics::contact_frames)
+      .def_prop_rw("contact_params", &ct::PinocchioDynamics::contact_params,
+                   &ct::PinocchioDynamics::set_contact_params)
+      .def_prop_rw("joint_damping", &ct::PinocchioDynamics::joint_damping,
+                   &ct::PinocchioDynamics::set_joint_damping)
+      .def_prop_rw("quat_stabilization",
+                   &ct::PinocchioDynamics::quat_stabilization,
+                   &ct::PinocchioDynamics::set_quat_stabilization)
+      .def("neutral_configuration",
+           &ct::PinocchioDynamics::NeutralConfiguration)
+      .def("neutral_state", &ct::PinocchioDynamics::NeutralState)
+      .def("lower_position_limits", &ct::PinocchioDynamics::LowerPositionLimits)
+      .def("upper_position_limits", &ct::PinocchioDynamics::UpperPositionLimits)
+      .def("velocity_limits", &ct::PinocchioDynamics::VelocityLimits)
+      .def("effort_limits", &ct::PinocchioDynamics::EffortLimits)
+      .def("frame_id", &ct::PinocchioDynamics::FrameId, "frame_name"_a)
+      .def(
+          "frame_pose",
+          [](const ct::PinocchioDynamics& self, const ct::Vector& q,
+             int frame_id) {
+            ct::Vector p(3);
+            ct::Matrix R(3, 3);
+            self.FramePose(q, frame_id, ct::VectorRef(p), ct::MatrixRef(R));
+            return std::make_pair(p, R);
+          },
+          "q"_a, "frame_id"_a)
+      .def(
+          "evaluate",
+          [](const ct::PinocchioDynamics& self, double t, const ct::Vector& x,
+             const ct::Vector& u) {
+            ct::Vector xd(self.nx());
+            self.Evaluate(t, x, u, ct::VectorRef(xd));
+            return xd;
+          },
+          "t"_a, "x"_a, "u"_a)
+      .def(
+          "linearize",
+          [](const ct::PinocchioDynamics& self, double t, const ct::Vector& x,
+             const ct::Vector& u) {
+            ct::Matrix A(self.nx(), self.nx());
+            ct::Matrix B(self.nx(), self.nu());
+            self.Linearize(t, x, u, ct::MatrixRef(A), ct::MatrixRef(B));
+            return std::make_pair(A, B);
+          },
+          "t"_a, "x"_a, "u"_a)
+      .def("create_task_space_position_cost",
+           &ct::PinocchioDynamics::CreateTaskSpacePositionCost, "frame_name"_a,
+           "Q_pos"_a, "p_ref"_a = ct::Vector{}, "Qf_pos"_a = ct::Matrix{})
+      .def(
+          "create_task_space_position_time_varying_cost",
+          [](const ct::PinocchioDynamics& self, const std::string& frame_name,
+             const ct::Matrix& Q_pos, nb::callable ref_fn,
+             const ct::Matrix& Qf_pos) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TaskPosRefFn cpp_ref =
+                [slot = std::move(slot)](double t, ct::VectorRef pr) {
+                  nb::gil_scoped_acquire gil;
+                  auto p_o =
+                      nb::cast<ct::Vector>(BorrowCallable(slot, "ref_fn")(t));
+                  ct::detail::CheckSize(p_o, 3, "ref_fn p_ref");
+                  pr = p_o;
+                };
+            nb::cast<ct::CostTerm&>(out) =
+                self.CreateTaskSpacePositionTimeVaryingCost(
+                    frame_name, Q_pos, std::move(cpp_ref), Qf_pos);
+            return out;
+          },
+          "frame_name"_a, "Q_pos"_a, "ref_fn"_a, "Qf_pos"_a = ct::Matrix{})
+      .def("create_task_space_pose_cost",
+           &ct::PinocchioDynamics::CreateTaskSpacePoseCost, "frame_name"_a,
+           "Q_pos"_a, "Q_rot"_a, "p_ref"_a = ct::Vector{},
+           "R_ref"_a = ct::Matrix{}, "Qf_pos"_a = ct::Matrix{},
+           "Qf_rot"_a = ct::Matrix{})
+      .def(
+          "create_task_space_pose_time_varying_cost",
+          [](const ct::PinocchioDynamics& self, const std::string& frame_name,
+             const ct::Matrix& Q_pos, const ct::Matrix& Q_rot,
+             nb::callable ref_fn, const ct::Matrix& Qf_pos,
+             const ct::Matrix& Qf_rot) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TaskPoseRefFn cpp_ref =
+                [slot = std::move(slot)](double t, ct::VectorRef pr,
+                                         ct::MatrixRef Rr) {
+                  nb::gil_scoped_acquire gil;
+                  auto res = nb::cast<std::pair<ct::Vector, ct::Matrix>>(
+                      BorrowCallable(slot, "ref_fn")(t));
+                  ct::detail::CheckSize(res.first, 3, "ref_fn p_ref");
+                  ct::detail::CheckShape(res.second, 3, 3, "ref_fn R_ref");
+                  pr = res.first;
+                  Rr = res.second;
+                };
+            nb::cast<ct::CostTerm&>(out) =
+                self.CreateTaskSpacePoseTimeVaryingCost(
+                    frame_name, Q_pos, Q_rot, std::move(cpp_ref), Qf_pos,
+                    Qf_rot);
+            return out;
+          },
+          "frame_name"_a, "Q_pos"_a, "Q_rot"_a, "ref_fn"_a,
+          "Qf_pos"_a = ct::Matrix{}, "Qf_rot"_a = ct::Matrix{})
+      .def("as_discrete_dynamics", &ct::PinocchioDynamics::AsDiscreteDynamics,
+           "dt"_a, "substeps"_a = 1, "use_semi_implicit"_a = false);
+#else
+  m.attr("HAS_PINOCCHIO") = false;
 #endif
 }

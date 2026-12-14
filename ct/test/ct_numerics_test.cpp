@@ -1557,5 +1557,157 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
   }
 }
 
+TEST(CostModelTest, TaskSpacePoseGradientAndOptimization) {
+  // 6-DOF SE(3) rigid body state x = [px, py, pz, rx, ry, rz] (exponential
+  // coordinates for SO(3) around identity via Euler/AngleAxis composition).
+  auto pose_fn = [](const ConstVectorRef& x, VectorRef p, MatrixRef R,
+                    MatrixRef J_pos, MatrixRef J_rot) {
+    // 2-link planar arm + tool pitch: q = x[0..2], dq = x[3..5].
+    constexpr int kNx = 6;
+    const double q0 = x(0);
+    const double q1 = x(1);
+    const double q2 = x(2);
+    const double c0 = std::cos(q0);
+    const double s0 = std::sin(q0);
+    const double c01 = std::cos(q0 + q1);
+    const double s01 = std::sin(q0 + q1);
+    const double c012 = std::cos(q0 + q1 + q2);
+    const double s012 = std::sin(q0 + q1 + q2);
+
+    p(0) = c0 + 0.8 * c01;
+    p(1) = s0 + 0.8 * s01;
+    p(2) = 0.2 * q2;
+
+    // Rotation in SO(3): Rz(q0 + q1) * Rx(q2)
+    Eigen::Matrix3d Rz;
+    Rz << c01, -s01, 0.0, s01, c01, 0.0, 0.0, 0.0, 1.0;
+    Eigen::Matrix3d Rx;
+    const double cr = std::cos(q2);
+    const double sr = std::sin(q2);
+    Rx << 1.0, 0.0, 0.0, 0.0, cr, -sr, 0.0, sr, cr;
+    R = Rz * Rx;
+    (void)c012;
+    (void)s012;
+
+    J_pos.setZero();
+    J_pos(0, 0) = -s0 - 0.8 * s01;
+    J_pos(0, 1) = -0.8 * s01;
+    J_pos(1, 0) = c0 + 0.8 * c01;
+    J_pos(1, 1) = 0.8 * c01;
+    J_pos(2, 2) = 0.2;
+
+    // World angular velocity = z_world*(dq0+dq1) + (Rz * x_axis)*dq2
+    J_rot.setZero();
+    J_rot(2, 0) = 1.0;
+    J_rot(2, 1) = 1.0;
+    J_rot(0, 2) = c01;
+    J_rot(1, 2) = s01;
+    (void)kNx;
+  };
+
+  const Matrix Q_pos = Matrix::Identity(3, 3) * 15.0;
+  const Matrix Q_rot = Matrix::Identity(3, 3) * 6.0;
+  Vector p_ref(3);
+  p_ref << 0.4, 1.1, 0.15;
+  Eigen::AngleAxisd aa(1.9, Eigen::Vector3d(1.0, -0.5, 0.8).normalized());
+  Matrix R_ref = aa.toRotationMatrix();
+
+  const CostTerm term = CostTerm::TaskSpacePose(6, 3, pose_fn, Q_pos, Q_rot,
+                                                p_ref, R_ref, Q_pos, Q_rot);
+
+  // Finite-difference gradient check across large 3D orientation errors.
+  Vector x(6);
+  x << 0.3, -0.7, 0.9, 0.1, -0.2, 0.05;
+  const Vector u = Vector::Zero(3);
+  Matrix Q(6, 6), R_u(3, 3), P(3, 6);
+  Vector q(6), r_u(3);
+  term.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R_u), MatrixRef(P),
+                         VectorRef(q), VectorRef(r_u));
+
+  // Verify Gauss-Newton Hessian is symmetric PSD and matches FD gradient.
+  EXPECT_LT((Q - Q.transpose()).cwiseAbs().maxCoeff(), 1e-12);
+  Eigen::SelfAdjointEigenSolver<Matrix> eig(Q);
+  EXPECT_GE(eig.eigenvalues().minCoeff(), -1e-12);
+
+  constexpr double kEps = 1e-6;
+  for (int i = 0; i < 6; ++i) {
+    Vector xp = x;
+    Vector xm = x;
+    xp(i) += kEps;
+    xm(i) -= kEps;
+    const double fd =
+        (term.EvaluateStage(0.0, xp, u) - term.EvaluateStage(0.0, xm, u)) /
+        (2.0 * kEps);
+    EXPECT_NEAR(q(i), fd, 1e-5) << "mismatch at dim " << i;
+  }
+
+  // Reachable 6-DOF target generated from q_goal = (0.7, 0.6, -0.5).
+  Vector x_goal = Vector::Zero(6);
+  x_goal.head(3) << 0.7, 0.6, -0.5;
+  Vector p_reach(3);
+  Matrix R_reach(3, 3), Jp_tmp(3, 6), Jr_tmp(3, 6);
+  pose_fn(x_goal, VectorRef(p_reach), MatrixRef(R_reach), MatrixRef(Jp_tmp),
+          MatrixRef(Jr_tmp));
+  const CostTerm reach_term = CostTerm::TaskSpacePose(
+      6, 3, pose_fn, Matrix::Identity(3, 3) * 20.0,
+      Matrix::Identity(3, 3) * 8.0, p_reach, R_reach,
+      Matrix::Identity(3, 3) * 100.0, Matrix::Identity(3, 3) * 40.0);
+
+  // Solve double-integrator end-effector reaching task with ILQR.
+  const double dt = 0.05;
+  RK4Integrator rk4(6, 3,
+                    [](double, const ConstVectorRef& xs,
+                       const ConstVectorRef& us, VectorRef x_dot) {
+                      x_dot.head(3) = xs.tail(3);
+                      x_dot.tail(3) = us;
+                    });
+  const DiscreteDynamics dyn = rk4.AsDiscreteDynamics(dt, 1);
+
+  CostModel cost = CostModel::Composite(6, 3);
+  cost.AddStageTerm(reach_term);
+  cost.AddTerminalTerm(reach_term);
+  const CostTerm reg = CostTerm::Quadratic(
+      Matrix::Identity(6, 6) * 1e-3, Matrix::Identity(3, 3) * 0.02, Vector(),
+      Vector(), Matrix(), Matrix::Identity(6, 6) * 0.05);
+  cost.AddStageTerm(reg);
+  cost.AddTerminalTerm(reg);
+
+  Vector x0 = Vector::Zero(6);
+  ILQR ilqr(dyn, cost, 30, dt);
+  StateFeedbackPolicy pol(6, 3, 30);
+  const auto res = ilqr.Solve(x0, pol);
+  EXPECT_TRUE(res.converged);
+  Vector p_end(3);
+  pose_fn(ilqr.x_trajectory().back(), VectorRef(p_end), MatrixRef(R_reach),
+          MatrixRef(Jp_tmp), MatrixRef(Jr_tmp));
+  EXPECT_LT((p_end - p_reach).norm(), 0.05);
+}
+
+TEST(CostModelTest, TaskSpaceTimeVarying) {
+  auto pos_fn = [](const ConstVectorRef& x, VectorRef p, MatrixRef J_pos) {
+    p(0) = x(0);
+    p(1) = x(1);
+    p(2) = 0.0;
+    J_pos.setZero();
+    J_pos(0, 0) = 1.0;
+    J_pos(1, 1) = 1.0;
+  };
+  auto ref_fn = [](double t, VectorRef p_ref) {
+    p_ref(0) = 0.5 + t;
+    p_ref(1) = -0.3 * t;
+    p_ref(2) = 0.0;
+  };
+  const Matrix Q_pos = Matrix::Identity(3, 3) * 4.0;
+  const CostTerm term =
+      CostTerm::TaskSpacePositionTimeVarying(2, 1, pos_fn, Q_pos, ref_fn);
+  Vector x(2);
+  x << 1.2, -0.4;
+  Vector u = Vector::Zero(1);
+  // At t = 0.5: p_ref = (1.0, -0.15, 0), e = (0.2, -0.25, 0)
+  EXPECT_NEAR(term.EvaluateStage(0.5, x, u),
+              0.5 * 4.0 * (0.2 * 0.2 + 0.25 * 0.25), 1e-12);
+  EXPECT_NEAR(term.EvaluateTerminal(0.5, x), 0.0, 1e-12);
+}
+
 }  // namespace
 }  // namespace ct

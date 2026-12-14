@@ -21,6 +21,7 @@ from ._ct import (
     GNMSResult,
     HAS_IPOPT,
     HAS_MUJOCO,
+    HAS_PINOCCHIO,
     ILQR,
     ILQROptions,
     ILQRResult,
@@ -58,6 +59,7 @@ from ._ct import (
     write_trajectory_json,
 )
 from .jit import compile_discrete_dynamics, compile_ode
+from . import models
 
 __all__ = [
     "CostModel",
@@ -80,6 +82,7 @@ __all__ = [
     "GNMSResult",
     "HAS_IPOPT",
     "HAS_MUJOCO",
+    "HAS_PINOCCHIO",
     "ILQR",
     "ILQROptions",
     "ILQRResult",
@@ -110,6 +113,7 @@ __all__ = [
     "UnscentedKalmanFilter",
     "compile_discrete_dynamics",
     "compile_ode",
+    "models",
     "dlqr",
     "exact_discretize",
     "lqr",
@@ -122,3 +126,7 @@ __all__ = [
 if HAS_MUJOCO:
     from ._ct import MuJoCoDynamics  # noqa: F401
     __all__.append("MuJoCoDynamics")
+
+if HAS_PINOCCHIO:
+    from ._ct import ContactParams, PinocchioDynamics, TerrainKind, TerrainSample  # noqa: F401
+    __all__.extend(["ContactParams", "PinocchioDynamics", "TerrainKind", "TerrainSample"])

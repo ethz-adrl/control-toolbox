@@ -90,6 +90,7 @@ class CostTerm {
     kLinear = 5,
     kCustom = 6,
     kControlBarrier = 7,
+    kTaskSpacePose = 8,
   };
 
   using TimeRefFn =
@@ -103,6 +104,19 @@ class CostTerm {
       MatrixRef R, MatrixRef P, VectorRef q, VectorRef r)>;
   using TerminalQuadFn = std::function<void(double t, const ConstVectorRef& x,
                                             MatrixRef Qf, VectorRef qf)>;
+  /// Analytical task-space position + Jacobian callback: p(x) in R^3, J_pos in
+  /// R^{3 x nx}.
+  using TaskPosJacFn = std::function<void(const ConstVectorRef& x, VectorRef p,
+                                          MatrixRef J_pos)>;
+  /// Analytical SE(3) pose + world-aligned geometric Jacobian callback:
+  /// p(x) in R^3, R(x) in SO(3), J_pos in R^{3 x nx}, J_rot in R^{3 x nx}
+  /// (where spatial angular velocity satisfies omega_world = J_rot * x_dot).
+  using TaskPoseJacFn =
+      std::function<void(const ConstVectorRef& x, VectorRef p, MatrixRef R,
+                         MatrixRef J_pos, MatrixRef J_rot)>;
+  using TaskPosRefFn = std::function<void(double t, VectorRef p_ref)>;
+  using TaskPoseRefFn =
+      std::function<void(double t, VectorRef p_ref, MatrixRef R_ref)>;
 
   CostTerm() = default;
 
@@ -153,6 +167,37 @@ class CostTerm {
       int nx, int nu, StageCostFn stage_fn,
       TerminalCostFn terminal_fn = nullptr, StageQuadFn stage_quad_fn = nullptr,
       TerminalQuadFn terminal_quad_fn = nullptr, double fd_eps = 1e-6);
+
+  /// Gauss-Newton task-space 3D position tracking cost:
+  ///   0.5 * (p(x) - p_ref)^T Q_pos (p(x) - p_ref)
+  /// with optional terminal weight Qf_pos (3x3). Zero runtime allocations.
+  [[nodiscard]] static CostTerm TaskSpacePosition(
+      int nx, int nu, TaskPosJacFn pos_fn, const ConstMatrixRef& Q_pos,
+      const ConstVectorRef& p_ref = Vector(),
+      const ConstMatrixRef& Qf_pos = Matrix());
+
+  [[nodiscard]] static CostTerm TaskSpacePositionTimeVarying(
+      int nx, int nu, TaskPosJacFn pos_fn, const ConstMatrixRef& Q_pos,
+      TaskPosRefFn ref_fn, const ConstMatrixRef& Qf_pos = Matrix());
+
+  /// Gauss-Newton 6-DOF SE(3) pose tracking cost:
+  ///   0.5 * e_pos^T Q_pos e_pos + 0.5 * e_rot^T Q_rot e_rot,
+  /// where e_pos = p(x) - p_ref and e_rot = Log_SO3(R(x) * R_ref^T).
+  /// Uses the exact SO(3) left inverse Jacobian J_l^{-1}(e_rot) * J_rot so
+  /// gradients are exact for arbitrarily large 3D rotation errors and the
+  /// Gauss-Newton Hessian is guaranteed positive semidefinite.
+  [[nodiscard]] static CostTerm TaskSpacePose(
+      int nx, int nu, TaskPoseJacFn pose_fn, const ConstMatrixRef& Q_pos,
+      const ConstMatrixRef& Q_rot, const ConstVectorRef& p_ref = Vector(),
+      const ConstMatrixRef& R_ref = Matrix(),
+      const ConstMatrixRef& Qf_pos = Matrix(),
+      const ConstMatrixRef& Qf_rot = Matrix());
+
+  [[nodiscard]] static CostTerm TaskSpacePoseTimeVarying(
+      int nx, int nu, TaskPoseJacFn pose_fn, const ConstMatrixRef& Q_pos,
+      const ConstMatrixRef& Q_rot, TaskPoseRefFn ref_fn,
+      const ConstMatrixRef& Qf_pos = Matrix(),
+      const ConstMatrixRef& Qf_rot = Matrix());
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
@@ -206,6 +251,39 @@ class CostTerm {
   mutable Vector tmp_u_;
   mutable Vector x_pert_;
   mutable Vector u_pert_;
+
+  // Task-space pose/position weights, callbacks, and pre-allocated buffers.
+  bool has_task_rot_ = false;
+  bool has_task_stage_ = false;
+  bool has_task_terminal_ = false;
+  Matrix task_Q_rot_;
+  Matrix task_Qf_rot_;
+  TaskPosJacFn task_pos_fn_;
+  TaskPoseJacFn task_pose_fn_;
+  TaskPosRefFn task_pos_ref_fn_;
+  TaskPoseRefFn task_pose_ref_fn_;
+
+  mutable Vector task_p_;
+  mutable Vector task_p_ref_;
+  mutable Vector task_e_pos_;
+  mutable Vector task_e_rot_;
+  mutable Vector task_tmp3_;
+  mutable Matrix task_R_;
+  mutable Matrix task_R_ref_;
+  mutable Matrix task_R_err_;
+  mutable Matrix task_Jl_inv_;
+  mutable Matrix task_J_pos_;
+  mutable Matrix task_J_rot_;
+  mutable Matrix task_J_eff_;
+  mutable Matrix task_QJ_;
+
+  void EvalTaskSpaceKinematics(double t, const ConstVectorRef& x) const;
+  [[nodiscard]] double EvaluateTaskSpace(double t, const ConstVectorRef& x,
+                                         const Matrix& W_pos,
+                                         const Matrix& W_rot) const;
+  void QuadraticizeTaskSpace(double t, const ConstVectorRef& x,
+                             const Matrix& W_pos, const Matrix& W_rot,
+                             MatrixRef Q_out, VectorRef q_out) const;
 };
 
 }  // namespace ct

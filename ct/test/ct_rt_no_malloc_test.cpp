@@ -729,5 +729,58 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
   }
 }
 
+TEST(RealtimeNoMallocTest, TaskSpacePoseZeroAlloc) {
+  constexpr int kNx = 37;
+  constexpr int kNu = 12;
+  auto pose_fn = [](const ConstVectorRef& x, VectorRef p, MatrixRef R,
+                    MatrixRef J_pos, MatrixRef J_rot) {
+    p(0) = x(0);
+    p(1) = x(1);
+    p(2) = x(2);
+    const double c = std::cos(x(3));
+    const double s = std::sin(x(3));
+    R.setIdentity();
+    R(0, 0) = c;
+    R(0, 1) = -s;
+    R(1, 0) = s;
+    R(1, 1) = c;
+    J_pos.setZero();
+    J_pos(0, 0) = 1.0;
+    J_pos(1, 1) = 1.0;
+    J_pos(2, 2) = 1.0;
+    J_rot.setZero();
+    J_rot(2, 3) = 1.0;
+  };
+  const Matrix W = Matrix::Identity(3, 3) * 10.0;
+  Vector p_ref(3);
+  p_ref << 1.0, 0.2, 0.4;
+  CostModel cost = CostModel::Composite(kNx, kNu);
+  const CostTerm ts_term = CostTerm::TaskSpacePose(
+      kNx, kNu, pose_fn, W, W, p_ref, Matrix::Identity(3, 3), W, W);
+  cost.AddStageTerm(ts_term);
+  cost.AddTerminalTerm(ts_term);
+  Vector x = Vector::LinSpaced(kNx, -0.4, 0.4);
+  Vector u = Vector::Zero(kNu);
+  Matrix Q(kNx, kNx), R(kNu, kNu), P(kNu, kNx), Qf(kNx, kNx);
+  Vector q(kNx), r(kNu), qf(kNx);
+
+  // Warm call before guard, then strictly assert zero heap allocations.
+  (void)cost.EvaluateStage(0, 0.0, x, u);
+  cost.QuadraticizeStage(0, 0.0, x, u, MatrixRef(Q), MatrixRef(R), MatrixRef(P),
+                         VectorRef(q), VectorRef(r));
+  {
+    RealtimeNoMallocGuard guard;
+    for (int i = 0; i < 10; ++i) {
+      volatile double v = cost.EvaluateStage(i, 0.1 * i, x, u);
+      v += cost.EvaluateTerminal(0.1 * i, x);
+      (void)v;
+      cost.QuadraticizeStage(i, 0.1 * i, x, u, MatrixRef(Q), MatrixRef(R),
+                             MatrixRef(P), VectorRef(q), VectorRef(r));
+      cost.QuadraticizeTerminal(0.1 * i, x, MatrixRef(Qf), VectorRef(qf));
+    }
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+}
+
 }  // namespace
 }  // namespace ct

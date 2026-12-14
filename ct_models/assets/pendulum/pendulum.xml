@@ -1,0 +1,19 @@
+<mujoco model="pendulum">
+  <option timestep="0.01" gravity="0 0 -9.81"/>
+  <worldbody>
+    <body name="base" pos="0 0 0">
+      <geom type="box" size="0.08 0.08 0.04" rgba="0.25 0.28 0.32 1" mass="1.0"/>
+      <body name="link1" pos="0 0 0">
+        <joint name="shoulder" type="hinge" axis="0 1 0" damping="0.1"/>
+        <inertial pos="0 0 -0.5" mass="1.0" diaginertia="0.083333 0.083333 0.002"/>
+        <geom type="capsule" fromto="0 0 0 0 0 -0.5" size="0.025" rgba="0.18 0.45 0.85 1"/>
+        <body name="tip" pos="0 0 -0.5">
+          <geom type="sphere" size="0.055" rgba="0.92 0.42 0.15 1" mass="0.001"/>
+        </body>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="torque" joint="shoulder" gear="1" ctrllimited="true" ctrlrange="-20 20"/>
+  </actuator>
+</mujoco>

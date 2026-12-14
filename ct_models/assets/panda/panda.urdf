@@ -1,0 +1,114 @@
+<?xml version="1.0"?>
+<robot name="panda">
+  <link name="link0">
+    <inertial>
+      <origin xyz="-0.041018 -0.00014 0.049974" rpy="0 0 0"/>
+      <mass value="0.629769"/>
+      <inertia ixx="0.00315" ixy="8.2904e-7" ixz="0.00015" iyy="0.00388" iyz="8.2299e-6" izz="0.004285"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <link name="link1">
+    <inertial>
+      <origin xyz="0.003875 0.002081 -0.04762" rpy="0 0 0"/>
+      <mass value="4.970684"/>
+      <inertia ixx="0.70337" ixy="-0.00013900" ixz="0.0067720" iyy="0.70661" iyz="0.019169" izz="0.0091170"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <link name="link2">
+    <inertial>
+      <origin xyz="-0.003141 -0.02872 0.003495" rpy="0 0 0"/>
+      <mass value="0.646926"/>
+      <inertia ixx="0.0079620" ixy="-3.925e-3" ixz="1.0254e-2" iyy="2.8110e-2" iyz="7.04e-4" izz="2.5995e-2"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <link name="link3">
+    <inertial>
+      <origin xyz="2.7518e-2 3.9252e-2 -6.6502e-2" rpy="0 0 0"/>
+      <mass value="3.228604"/>
+      <inertia ixx="3.7242e-2" ixy="-4.761e-3" ixz="-1.1396e-2" iyy="3.6155e-2" iyz="-1.2805e-2" izz="1.083e-2"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <link name="link4">
+    <inertial>
+      <origin xyz="-5.317e-2 1.04419e-1 2.7454e-2" rpy="0 0 0"/>
+      <mass value="3.587895"/>
+      <inertia ixx="2.5853e-2" ixy="7.796e-3" ixz="-1.332e-3" iyy="1.9552e-2" iyz="8.641e-3" izz="2.8323e-2"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <link name="link5">
+    <inertial>
+      <origin xyz="-1.1953e-2 4.1065e-2 -3.8437e-2" rpy="0 0 0"/>
+      <mass value="1.225946"/>
+      <inertia ixx="3.5549e-2" ixy="-2.117e-3" ixz="-4.037e-3" iyy="2.9474e-2" iyz="2.29e-4" izz="8.627e-3"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <link name="link6">
+    <inertial>
+      <origin xyz="6.0149e-2 -1.4117e-2 -1.0517e-2" rpy="0 0 0"/>
+      <mass value="1.666555"/>
+      <inertia ixx="1.964e-3" ixy="1.09e-4" ixz="-1.158e-3" iyy="4.354e-3" iyz="3.41e-4" izz="5.433e-3"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <link name="link7">
+    <inertial>
+      <origin xyz="1.0517e-2 -4.252e-3 6.1597e-2" rpy="0 0 0"/>
+      <mass value="7.35522e-01"/>
+      <inertia ixx="1.2516e-2" ixy="-4.28e-4" ixz="-1.196e-3" iyy="1.0027e-2" iyz="-7.41e-4" izz="4.815e-3"/>
+    </inertial>
+    <visual><geometry><cylinder radius="0.045" length="0.16"/></geometry></visual>
+  </link>
+  <joint name="joint1" type="revolute">
+    <parent link="link0"/><child link="link1"/>
+    <origin xyz="0 0 0.333" rpy="0 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2.8973" upper="2.8973" effort="87" velocity="2.175"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="joint2" type="revolute">
+    <parent link="link1"/><child link="link2"/>
+    <origin xyz="0 0 0" rpy="-1.57079632679 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-1.7628" upper="1.7628" effort="87" velocity="2.175"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="joint3" type="revolute">
+    <parent link="link2"/><child link="link3"/>
+    <origin xyz="0 -0.316 0" rpy="1.57079632679 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2.8973" upper="2.8973" effort="87" velocity="2.175"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="joint4" type="revolute">
+    <parent link="link3"/><child link="link4"/>
+    <origin xyz="0.0825 0 0" rpy="1.57079632679 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-3.0718" upper="-0.0698" effort="87" velocity="2.175"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="joint5" type="revolute">
+    <parent link="link4"/><child link="link5"/>
+    <origin xyz="-0.0825 0.384 0" rpy="-1.57079632679 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2.8973" upper="2.8973" effort="12" velocity="2.610"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="joint6" type="revolute">
+    <parent link="link5"/><child link="link6"/>
+    <origin xyz="0 0 0" rpy="1.57079632679 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-0.0175" upper="3.7525" effort="12" velocity="2.610"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="joint7" type="revolute">
+    <parent link="link6"/><child link="link7"/>
+    <origin xyz="0.088 0 0" rpy="1.57079632679 0 0"/><axis xyz="0 0 1"/>
+    <limit lower="-2.8973" upper="2.8973" effort="12" velocity="2.610"/>
+    <dynamics damping="0.1"/>
+  </joint>
+  <joint name="ee_joint" type="fixed">
+    <parent link="link7"/><child link="ee_frame"/>
+    <origin xyz="0 0 0.107" rpy="0 0 -0.78539816339"/>
+  </joint>
+  <link name="ee_frame"/>
+</robot>

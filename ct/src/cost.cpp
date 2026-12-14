@@ -1,6 +1,7 @@
 #include "ct/cost.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -217,6 +218,108 @@ void FDQuadraticizeTerminal(const CostTerm::TerminalCostFn& fn, int nx,
       Qf(j, i) = hij;
     }
   }
+}
+
+void So3LogAndLeftJacobianInv(const Matrix& R, Vector& r_out,
+                              Matrix& Jl_inv_out) {
+  const double trace_val = R(0, 0) + R(1, 1) + R(2, 2);
+  const double cos_theta = std::clamp(0.5 * (trace_val - 1.0), -1.0, 1.0);
+  const double wx = 0.5 * (R(2, 1) - R(1, 2));
+  const double wy = 0.5 * (R(0, 2) - R(2, 0));
+  const double wz = 0.5 * (R(1, 0) - R(0, 1));
+  const double sin_theta = std::sqrt(wx * wx + wy * wy + wz * wz);
+  const double theta = std::atan2(sin_theta, cos_theta);
+
+  if (theta < 1e-6) {
+    const double scale = 1.0 + (sin_theta * sin_theta) / 6.0;
+    r_out(0) = scale * wx;
+    r_out(1) = scale * wy;
+    r_out(2) = scale * wz;
+  } else if (sin_theta > 1e-6) {
+    const double scale = theta / sin_theta;
+    r_out(0) = scale * wx;
+    r_out(1) = scale * wy;
+    r_out(2) = scale * wz;
+  } else {
+    int max_i = 0;
+    if (R(1, 1) > R(0, 0)) {
+      max_i = 1;
+    }
+    if (R(2, 2) > R(max_i, max_i)) {
+      max_i = 2;
+    }
+    const double diag = std::max(0.0, 0.5 * (R(max_i, max_i) + 1.0));
+    const double comp = std::sqrt(diag);
+    std::array<double, 3> ax = {0.0, 0.0, 0.0};
+    if (comp > 1e-12) {
+      ax[max_i] = comp;
+      const double inv_2comp = 0.5 / comp;
+      for (int j = 0; j < 3; ++j) {
+        if (j != max_i) {
+          ax[j] = 0.5 * (R(max_i, j) + R(j, max_i)) * inv_2comp;
+        }
+      }
+      const double norm =
+          std::sqrt(ax[0] * ax[0] + ax[1] * ax[1] + ax[2] * ax[2]);
+      if (norm > 1e-12) {
+        ax[0] /= norm;
+        ax[1] /= norm;
+        ax[2] /= norm;
+      }
+    } else {
+      ax[0] = 1.0;
+    }
+    if (ax[0] * wx + ax[1] * wy + ax[2] * wz < 0.0) {
+      ax[0] = -ax[0];
+      ax[1] = -ax[1];
+      ax[2] = -ax[2];
+    }
+    r_out(0) = theta * ax[0];
+    r_out(1) = theta * ax[1];
+    r_out(2) = theta * ax[2];
+  }
+
+  double alpha = 1.0 / 12.0;
+  const double theta2 = theta * theta;
+  if (theta < 1e-4) {
+    alpha = 1.0 / 12.0 + theta2 / 720.0;
+  } else {
+    const double half = 0.5 * theta;
+    const double cot_half = std::cos(half) / std::sin(half);
+    alpha = (1.0 / theta2) - (cot_half / (2.0 * theta));
+  }
+
+  const double rx = r_out(0);
+  const double ry = r_out(1);
+  const double rz = r_out(2);
+  const double rx2 = rx * rx;
+  const double ry2 = ry * ry;
+  const double rz2 = rz * rz;
+  const double rxry = alpha * rx * ry;
+  const double rxrz = alpha * rx * rz;
+  const double ryrz = alpha * ry * rz;
+
+  Jl_inv_out(0, 0) = 1.0 - alpha * (ry2 + rz2);
+  Jl_inv_out(0, 1) = 0.5 * rz + rxry;
+  Jl_inv_out(0, 2) = -0.5 * ry + rxrz;
+  Jl_inv_out(1, 0) = -0.5 * rz + rxry;
+  Jl_inv_out(1, 1) = 1.0 - alpha * (rx2 + rz2);
+  Jl_inv_out(1, 2) = 0.5 * rx + ryrz;
+  Jl_inv_out(2, 0) = 0.5 * ry + rxrz;
+  Jl_inv_out(2, 1) = -0.5 * rx + ryrz;
+  Jl_inv_out(2, 2) = 1.0 - alpha * (rx2 + ry2);
+}
+
+bool HasNonZeroWeight(const Matrix& W) {
+  return W.size() > 0 && W.cwiseAbs().maxCoeff() > 0.0;
+}
+
+Matrix NormalizeWeight3x3(const ConstMatrixRef& W, const char* name) {
+  if (W.size() == 0) {
+    return Matrix::Zero(3, 3);
+  }
+  detail::CheckShape(W, 3, 3, name);
+  return Matrix(W);
 }
 
 }  // namespace
@@ -578,6 +681,187 @@ CostTerm CostTerm::Custom(int nx, int nu, StageCostFn stage_fn,
   return term;
 }
 
+namespace {
+
+void InitTaskSpaceBuffers(
+    CostTerm* term, int nx, int nu, const ConstMatrixRef& Q_pos,
+    const ConstMatrixRef& Q_rot, const ConstVectorRef& p_ref,
+    const ConstMatrixRef& R_ref, const ConstMatrixRef& Qf_pos,
+    const ConstMatrixRef& Qf_rot, bool with_rot, Matrix* Q_pos_out,
+    Matrix* Q_rot_out, Matrix* Qf_pos_out, Matrix* Qf_rot_out,
+    Vector* p_ref_out, Matrix* R_ref_out, bool* has_stage, bool* has_terminal) {
+  detail::CheckPositive(nx, "nx");
+  detail::CheckNonNegative(nu, "nu");
+  *Q_pos_out = NormalizeWeight3x3(Q_pos, "Q_pos");
+  *Qf_pos_out = NormalizeWeight3x3(Qf_pos, "Qf_pos");
+  if (with_rot) {
+    *Q_rot_out = NormalizeWeight3x3(Q_rot, "Q_rot");
+    *Qf_rot_out = NormalizeWeight3x3(Qf_rot, "Qf_rot");
+  } else {
+    *Q_rot_out = Matrix::Zero(3, 3);
+    *Qf_rot_out = Matrix::Zero(3, 3);
+  }
+  if (p_ref.size() > 0) {
+    detail::CheckSize(p_ref, 3, "p_ref");
+    *p_ref_out = p_ref;
+  } else {
+    *p_ref_out = Vector::Zero(3);
+  }
+  if (with_rot && R_ref.size() > 0) {
+    detail::CheckShape(R_ref, 3, 3, "R_ref");
+    *R_ref_out = R_ref;
+  } else {
+    *R_ref_out = Matrix::Identity(3, 3);
+  }
+  *has_stage = HasNonZeroWeight(*Q_pos_out) ||
+               (with_rot && HasNonZeroWeight(*Q_rot_out));
+  *has_terminal = HasNonZeroWeight(*Qf_pos_out) ||
+                  (with_rot && HasNonZeroWeight(*Qf_rot_out));
+  (void)term;
+}
+
+}  // namespace
+
+CostTerm CostTerm::TaskSpacePosition(int nx, int nu, TaskPosJacFn pos_fn,
+                                     const ConstMatrixRef& Q_pos,
+                                     const ConstVectorRef& p_ref,
+                                     const ConstMatrixRef& Qf_pos) {
+  if (!pos_fn) {
+    throw std::invalid_argument(
+        "CostTerm::TaskSpacePosition requires non-empty pos_fn");
+  }
+  CostTerm term;
+  term.kind_ = Kind::kTaskSpacePose;
+  term.nx_ = nx;
+  term.nu_ = nu;
+  term.has_task_rot_ = false;
+  InitTaskSpaceBuffers(&term, nx, nu, Q_pos, Matrix(), p_ref, Matrix(), Qf_pos,
+                       Matrix(), false, &term.Q_, &term.task_Q_rot_, &term.Qf_,
+                       &term.task_Qf_rot_, &term.task_p_ref_, &term.task_R_ref_,
+                       &term.has_task_stage_, &term.has_task_terminal_);
+  term.task_pos_fn_ = std::move(pos_fn);
+  term.task_p_ = Vector::Zero(3);
+  term.task_e_pos_ = Vector::Zero(3);
+  term.task_tmp3_ = Vector::Zero(3);
+  term.task_J_pos_ = Matrix::Zero(3, nx);
+  term.task_QJ_ = Matrix::Zero(3, nx);
+  return term;
+}
+
+CostTerm CostTerm::TaskSpacePositionTimeVarying(int nx, int nu,
+                                                TaskPosJacFn pos_fn,
+                                                const ConstMatrixRef& Q_pos,
+                                                TaskPosRefFn ref_fn,
+                                                const ConstMatrixRef& Qf_pos) {
+  if (!ref_fn) {
+    throw std::invalid_argument(
+        "CostTerm::TaskSpacePositionTimeVarying requires non-empty ref_fn");
+  }
+  CostTerm term =
+      TaskSpacePosition(nx, nu, std::move(pos_fn), Q_pos, Vector(), Qf_pos);
+  term.task_pos_ref_fn_ = std::move(ref_fn);
+  return term;
+}
+
+CostTerm CostTerm::TaskSpacePose(int nx, int nu, TaskPoseJacFn pose_fn,
+                                 const ConstMatrixRef& Q_pos,
+                                 const ConstMatrixRef& Q_rot,
+                                 const ConstVectorRef& p_ref,
+                                 const ConstMatrixRef& R_ref,
+                                 const ConstMatrixRef& Qf_pos,
+                                 const ConstMatrixRef& Qf_rot) {
+  if (!pose_fn) {
+    throw std::invalid_argument(
+        "CostTerm::TaskSpacePose requires non-empty pose_fn");
+  }
+  CostTerm term;
+  term.kind_ = Kind::kTaskSpacePose;
+  term.nx_ = nx;
+  term.nu_ = nu;
+  term.has_task_rot_ = true;
+  InitTaskSpaceBuffers(&term, nx, nu, Q_pos, Q_rot, p_ref, R_ref, Qf_pos,
+                       Qf_rot, true, &term.Q_, &term.task_Q_rot_, &term.Qf_,
+                       &term.task_Qf_rot_, &term.task_p_ref_, &term.task_R_ref_,
+                       &term.has_task_stage_, &term.has_task_terminal_);
+  term.task_pose_fn_ = std::move(pose_fn);
+  term.task_p_ = Vector::Zero(3);
+  term.task_e_pos_ = Vector::Zero(3);
+  term.task_e_rot_ = Vector::Zero(3);
+  term.task_tmp3_ = Vector::Zero(3);
+  term.task_R_ = Matrix::Identity(3, 3);
+  term.task_R_err_ = Matrix::Identity(3, 3);
+  term.task_Jl_inv_ = Matrix::Identity(3, 3);
+  term.task_J_pos_ = Matrix::Zero(3, nx);
+  term.task_J_rot_ = Matrix::Zero(3, nx);
+  term.task_J_eff_ = Matrix::Zero(3, nx);
+  term.task_QJ_ = Matrix::Zero(3, nx);
+  return term;
+}
+
+CostTerm CostTerm::TaskSpacePoseTimeVarying(
+    int nx, int nu, TaskPoseJacFn pose_fn, const ConstMatrixRef& Q_pos,
+    const ConstMatrixRef& Q_rot, TaskPoseRefFn ref_fn,
+    const ConstMatrixRef& Qf_pos, const ConstMatrixRef& Qf_rot) {
+  if (!ref_fn) {
+    throw std::invalid_argument(
+        "CostTerm::TaskSpacePoseTimeVarying requires non-empty ref_fn");
+  }
+  CostTerm term = TaskSpacePose(nx, nu, std::move(pose_fn), Q_pos, Q_rot,
+                                Vector(), Matrix(), Qf_pos, Qf_rot);
+  term.task_pose_ref_fn_ = std::move(ref_fn);
+  return term;
+}
+
+void CostTerm::EvalTaskSpaceKinematics(double t,
+                                       const ConstVectorRef& x) const {
+  if (has_task_rot_) {
+    task_pose_fn_(x, VectorRef(task_p_), MatrixRef(task_R_),
+                  MatrixRef(task_J_pos_), MatrixRef(task_J_rot_));
+    if (task_pose_ref_fn_) {
+      task_pose_ref_fn_(t, VectorRef(task_p_ref_), MatrixRef(task_R_ref_));
+    }
+    task_e_pos_.noalias() = task_p_ - task_p_ref_;
+    task_R_err_.noalias() = task_R_ * task_R_ref_.transpose();
+    So3LogAndLeftJacobianInv(task_R_err_, task_e_rot_, task_Jl_inv_);
+  } else {
+    task_pos_fn_(x, VectorRef(task_p_), MatrixRef(task_J_pos_));
+    if (task_pos_ref_fn_) {
+      task_pos_ref_fn_(t, VectorRef(task_p_ref_));
+    }
+    task_e_pos_.noalias() = task_p_ - task_p_ref_;
+  }
+}
+
+double CostTerm::EvaluateTaskSpace(double t, const ConstVectorRef& x,
+                                   const Matrix& W_pos,
+                                   const Matrix& W_rot) const {
+  EvalTaskSpaceKinematics(t, x);
+  task_tmp3_.noalias() = W_pos * task_e_pos_;
+  double v = 0.5 * task_e_pos_.dot(task_tmp3_);
+  if (has_task_rot_) {
+    task_tmp3_.noalias() = W_rot * task_e_rot_;
+    v += 0.5 * task_e_rot_.dot(task_tmp3_);
+  }
+  return v;
+}
+
+void CostTerm::QuadraticizeTaskSpace(double t, const ConstVectorRef& x,
+                                     const Matrix& W_pos, const Matrix& W_rot,
+                                     MatrixRef Q_out, VectorRef q_out) const {
+  EvalTaskSpaceKinematics(t, x);
+  task_tmp3_.noalias() = W_pos * task_e_pos_;
+  q_out.noalias() = task_J_pos_.transpose() * task_tmp3_;
+  task_QJ_.noalias() = W_pos * task_J_pos_;
+  Q_out.noalias() = task_J_pos_.transpose() * task_QJ_;
+  if (has_task_rot_) {
+    task_J_eff_.noalias() = task_Jl_inv_ * task_J_rot_;
+    task_tmp3_.noalias() = W_rot * task_e_rot_;
+    q_out.noalias() += task_J_eff_.transpose() * task_tmp3_;
+    task_QJ_.noalias() = W_rot * task_J_eff_;
+    Q_out.noalias() += task_J_eff_.transpose() * task_QJ_;
+  }
+}
+
 double CostTerm::EvaluateStage(double t, const ConstVectorRef& x,
                                const ConstVectorRef& u) const {
   if (nx_ > 0) {
@@ -649,6 +933,8 @@ double CostTerm::EvaluateStage(double t, const ConstVectorRef& x,
     }
     case Kind::kCustom:
       return stage_fn_ ? stage_fn_(t, x, u) : 0.0;
+    case Kind::kTaskSpacePose:
+      return has_task_stage_ ? EvaluateTaskSpace(t, x, Q_, task_Q_rot_) : 0.0;
   }
   return 0.0;
 }
@@ -693,6 +979,9 @@ double CostTerm::EvaluateTerminal(double t, const ConstVectorRef& x) const {
         return terminal_fn_(t, x);
       }
       return 0.0;
+    case Kind::kTaskSpacePose:
+      return has_task_terminal_ ? EvaluateTaskSpace(t, x, Qf_, task_Qf_rot_)
+                                : 0.0;
   }
   return 0.0;
 }
@@ -792,6 +1081,11 @@ void CostTerm::QuadraticizeStage(double t, const ConstVectorRef& x,
                             r);
       }
       return;
+    case Kind::kTaskSpacePose:
+      if (has_task_stage_) {
+        QuadraticizeTaskSpace(t, x, Q_, task_Q_rot_, Q, q);
+      }
+      return;
   }
 }
 
@@ -840,6 +1134,11 @@ void CostTerm::QuadraticizeTerminal(double t, const ConstVectorRef& x,
       } else if (terminal_fn_) {
         FDQuadraticizeTerminal(terminal_fn_, nx_, fd_eps_, t, x,
                                VectorRef(x_pert_), Qf, qf);
+      }
+      return;
+    case Kind::kTaskSpacePose:
+      if (has_task_terminal_) {
+        QuadraticizeTaskSpace(t, x, Qf_, task_Qf_rot_, Qf, qf);
       }
       return;
   }

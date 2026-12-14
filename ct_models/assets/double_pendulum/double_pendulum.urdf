@@ -1,0 +1,34 @@
+<?xml version="1.0"?>
+<robot name="double_pendulum">
+  <link name="base">
+    <inertial><mass value="1.0"/><inertia ixx="0.01" ixy="0" ixz="0" iyy="0.01" iyz="0" izz="0.01"/></inertial>
+    <visual><geometry><box size="0.16 0.16 0.08"/></geometry></visual>
+  </link>
+  <joint name="joint1" type="revolute">
+    <parent link="base"/><child link="link1"/>
+    <origin xyz="0 0 0"/><axis xyz="0 1 0"/>
+    <limit lower="-6.283185" upper="6.283185" effort="30.0" velocity="20.0"/>
+    <dynamics damping="0.05"/>
+  </joint>
+  <link name="link1">
+    <inertial><origin xyz="0 0 -0.25"/><mass value="1.0"/><inertia ixx="0.025" ixy="0" ixz="0" iyy="0.025" iyz="0" izz="0.002"/></inertial>
+    <visual><origin xyz="0 0 -0.25"/><geometry><cylinder radius="0.024" length="0.5"/></geometry></visual>
+  </link>
+  <joint name="joint2" type="revolute">
+    <parent link="link1"/><child link="link2"/>
+    <origin xyz="0 0 -0.5"/><axis xyz="0 1 0"/>
+    <limit lower="-6.283185" upper="6.283185" effort="30.0" velocity="20.0"/>
+    <dynamics damping="0.05"/>
+  </joint>
+  <link name="link2">
+    <inertial><origin xyz="0 0 -0.25"/><mass value="0.8"/><inertia ixx="0.02" ixy="0" ixz="0" iyy="0.02" iyz="0" izz="0.0015"/></inertial>
+    <visual><origin xyz="0 0 -0.25"/><geometry><cylinder radius="0.02" length="0.5"/></geometry></visual>
+  </link>
+  <joint name="tip_joint" type="fixed">
+    <parent link="link2"/><child link="tip"/><origin xyz="0 0 -0.5"/>
+  </joint>
+  <link name="tip">
+    <inertial><mass value="0.001"/><inertia ixx="1e-6" ixy="0" ixz="0" iyy="1e-6" iyz="0" izz="1e-6"/></inertial>
+    <visual><geometry><sphere radius="0.045"/></geometry></visual>
+  </link>
+</robot>

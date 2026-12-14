@@ -2,6 +2,9 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(ct)
+if(@CT_BUILD_MODELS@)
+  find_dependency(ct_models)
+endif()
 
 set(CT_BUILD_LEGACY @CT_BUILD_LEGACY@)
 if(CT_BUILD_LEGACY)

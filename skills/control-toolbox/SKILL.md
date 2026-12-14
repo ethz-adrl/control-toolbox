@@ -5,7 +5,7 @@ description: Design and solve LQR/DARE, constrained LQOC, iLQR, GNMS (Funnel+SOC
 
 # Control Toolbox (CT v4) Skill
 
-Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`) in C++ or **`import ct`** in Python. Ignore legacy `ct_core`, `ct_optcon`, `ct_rbd`, and `ct_models`.
+Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`), **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`), and the **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp` / `ct.models`) in C++ or **`import ct`** in Python. Ignore legacy `ct_core` and `ct_optcon`.
 
 ## 1. Choose the Right Tool
 
@@ -46,6 +46,7 @@ Use `CostModel::Composite(nx, nu)` to combine modular terms with `TimeActivation
 - `CostTerm::SmoothAbs(...)` (pseudo-Huber tracking)
 - `CostTerm::StateBarrier(x_lb, x_ub, weight, margin, softness)`
 - **`CostTerm::ControlBarrier(u_lb, u_ub, weight, margin, softness)`** — keeps joint torques/actuators smooth inside realistic soft envelopes without hitting hard box rails.
+- `CostTerm::TaskSpacePosition(...)` / `CostTerm::TaskSpacePose(...)` (plus `TimeVarying` variants and `PinocchioDynamics::CreateTaskSpace*Cost`)
 - `CostTerm::Custom(...)` — supply `stage_quad_fn` / `terminal_quad_fn` (analytic Gauss-Newton Hessians!) to avoid finite differences.
 
 ## 4. Minimal End-to-End Recipes
