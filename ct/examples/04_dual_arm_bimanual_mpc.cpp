@@ -4,7 +4,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <numbers>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -12,140 +12,191 @@
 #include "ct/models/assets.hpp"
 #include "ct/pinocchio.hpp"
 
+namespace {
+
+std::string LoadTextFile(const std::string& path) {
+  std::ifstream ifs(path);
+  if (!ifs) {
+    throw std::runtime_error("Failed to open URDF: " + path);
+  }
+  std::ostringstream ss;
+  ss << ifs.rdbuf();
+  return ss.str();
+}
+
+// Attaches a rigid payload body (mass_kg) to either left or right hand link
+// so Pinocchio ABA + computeABADerivatives capture true load transfer.
+std::string AttachPayloadToHand(const std::string& urdf_xml,
+                                const std::string& hand_link, double mass_kg) {
+  const std::string addon =
+      "\n  <link name=\"handover_payload\">\n"
+      "    <inertial>\n"
+      "      <origin xyz=\"0 0 0\" rpy=\"0 0 0\" />\n"
+      "      <mass value=\"" +
+      std::to_string(mass_kg) +
+      "\" />\n"
+      "      <inertia ixx=\"0.004\" ixy=\"0\" ixz=\"0\" "
+      "iyy=\"0.004\" iyz=\"0\" izz=\"0.004\" />\n"
+      "    </inertial>\n"
+      "  </link>\n"
+      "  <joint name=\"handover_payload_joint\" type=\"fixed\">\n"
+      "    <origin xyz=\"0.045 0 0\" rpy=\"0 0 0\" />\n"
+      "    <parent link=\"" +
+      hand_link +
+      "\" />\n"
+      "    <child link=\"handover_payload\" />\n"
+      "  </joint>\n</robot>\n";
+  const std::size_t pos = urdf_xml.rfind("</robot>");
+  if (pos == std::string::npos) {
+    throw std::runtime_error("Invalid URDF XML: missing </robot>");
+  }
+  return urdf_xml.substr(0, pos) + addon;
+}
+
+}  // namespace
+
 int main(int argc, char** argv) {
   std::string csv_path;
   if (argc > 2 && std::string(argv[1]) == "--csv") {
     csv_path = argv[2];
   }
 
-  ct::PinocchioDynamics pin = ct::PinocchioDynamics::FromUrdf(
-      ct::models::UrdfPath("humanoid_dual_arm"), false);
-  pin.set_joint_damping(0.28);
-  const int nx = pin.nx();
-  const int nu = pin.nu();  // 15: waist_yaw + 7 left + 7 right
+  // Build Mode 0 (2.0 kg payload on left hand) and Mode 1 (2.0 kg on right).
+  const std::string base_urdf =
+      LoadTextFile(ct::models::UrdfPath("humanoid_dual_arm"));
+  ct::PinocchioDynamics pin_left = ct::PinocchioDynamics::FromUrdfString(
+      AttachPayloadToHand(base_urdf, "left_rubber_hand", 2.0), false);
+  ct::PinocchioDynamics pin_right = ct::PinocchioDynamics::FromUrdfString(
+      AttachPayloadToHand(base_urdf, "right_rubber_hand", 2.0), false);
+  pin_left.set_joint_damping(0.30);
+  pin_right.set_joint_damping(0.30);
+
+  const int nx = pin_left.nx();
+  const int nu = pin_left.nu();  // 15: waist_yaw + 7 left + 7 right
   constexpr double dt = 0.025;
-  constexpr int N = 100;  // 2.5s barbell clean, press & overhead twist
-  const ct::DiscreteDynamics dyn = pin.AsDiscreteDynamics(dt, 1, true);
+  constexpr int N = 100;  // 2.50 s total horizon
+  constexpr double t_handover = 1.25;
 
-  // Start in deep hang posture gripping the barbell at hip height.
+  ct::PhaseSequence schedule(0);
+  schedule.AddSwitch(t_handover, 1);
+  const ct::DiscreteDynamics dyn = ct::DiscreteDynamics::FromSwitched(
+      nx, nu,
+      {pin_left.AsDiscreteDynamics(dt, 1, true),
+       pin_right.AsDiscreteDynamics(dt, 1, true)},
+      schedule);
+
+  // Start posture: torso turned left (+0.45 rad), left arm holding payload
+  // low on the left side, right arm relaxed at right side.
   ct::Vector x0 = ct::Vector::Zero(nx);
-  x0(1) = 0.42;   // left_shoulder_pitch_joint
-  x0(2) = 0.14;   // left_shoulder_roll_joint
-  x0(4) = 0.55;   // left_elbow_joint
-  x0(8) = 0.42;   // right_shoulder_pitch_joint
-  x0(9) = -0.14;  // right_shoulder_roll_joint
-  x0(11) = 0.55;  // right_elbow_joint
+  x0(0) = 0.48;   // waist_yaw_joint (turned left)
+  x0(1) = 0.25;   // left_shoulder_pitch
+  x0(2) = 0.65;   // left_shoulder_roll (out left)
+  x0(4) = 0.25;   // left_elbow
+  x0(8) = 0.30;   // right_shoulder_pitch
+  x0(9) = -0.25;  // right_shoulder_roll
+  x0(11) = 0.35;  // right_elbow
 
-  const int l_id = pin.FrameId("left_rubber_hand");
-  const int r_id = pin.FrameId("right_rubber_hand");
-  ct::Vector p_l0(3), p_r0(3);
-  ct::Matrix R_l0(3, 3), R_r0(3, 3);
-  pin.FramePose(x0.head(nu), l_id, ct::VectorRef(p_l0), ct::MatrixRef(R_l0));
-  pin.FramePose(x0.head(nu), r_id, ct::VectorRef(p_r0), ct::MatrixRef(R_r0));
-  const Eigen::Vector3d p_hang = 0.5 * (p_l0 + p_r0);
-  const double half_grip = 0.5 * (p_l0(1) - p_r0(1));
-  const double grip_span = 2.0 * half_grip;
-  const Eigen::Vector3d p_rack(0.24, 0.0, 0.27);
-  const Eigen::Vector3d p_overhead(0.14, 0.0, 0.62);
+  // Rest posture target for whichever arm is currently unloaded.
+  ct::Vector x_rest = ct::Vector::Zero(nx);
+  x_rest(1) = 0.20;
+  x_rest(2) = 0.25;
+  x_rest(4) = 0.55;
+  x_rest(8) = 0.20;
+  x_rest(9) = -0.25;
+  x_rest(11) = 0.55;
 
-  auto smoothstep = [](double a, double b, double t) {
-    const double u = std::clamp((t - a) / (b - a), 0.0, 1.0);
-    return u * u * (3.0 - 2.0 * u);
-  };
-
-  // Barbell center (in world frame), waist yaw twist, and hand elevation pitch.
-  auto lift_state = [p_hang, p_rack, p_overhead, smoothstep](
-                        double t, Eigen::Vector3d& center, double& yaw,
-                        double& pitch_delta) {
-    if (t < 0.55) {
-      const double s = smoothstep(0.0, 0.55, t);
-      center = (1.0 - s) * p_hang + s * p_rack;
-      center(0) += 0.07 * std::sin(std::numbers::pi * s);  // pull past thighs
-      yaw = 0.0;
-      pitch_delta = -0.75 * s;
-    } else if (t < 1.20) {
-      const double s = smoothstep(0.55, 1.20, t);
-      center = (1.0 - s) * p_rack + s * p_overhead;
-      center(0) += 0.07 * std::sin(std::numbers::pi * s);  // clear chin & head
-      yaw = 0.0;
-      pitch_delta = -0.75 - 1.15 * s;
-    } else if (t < 1.95) {
-      const double s = (t - 1.20) / 0.75;
-      center = p_overhead;
-      center(2) += 0.03 * std::sin(2.0 * std::numbers::pi * s);
-      yaw = 0.55 * std::sin(2.0 * std::numbers::pi * s);
-      pitch_delta = -1.90;
-    } else {
-      const double s = smoothstep(1.95, 2.50, t);
-      center = (1.0 - s) * p_overhead + s * p_hang;
-      center(0) += 0.10 * std::sin(std::numbers::pi * s);
-      yaw = 0.0;
-      pitch_delta = -1.90 * (1.0 - s);
-    }
-    const double cy = std::cos(yaw);
-    const double sy = std::sin(yaw);
-    center = Eigen::Vector3d(cy * center(0) - sy * center(1),
-                             sy * center(0) + cy * center(1), center(2));
-  };
-
-  auto left_ref = [lift_state, half_grip, R_l0](double t, ct::VectorRef p,
-                                                ct::MatrixRef R) {
-    Eigen::Vector3d c;
-    double yaw = 0.0, pitch = 0.0;
-    lift_state(t, c, yaw, pitch);
-    const Eigen::Matrix3d R_yaw =
-        Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
-    const Eigen::Matrix3d R_bar =
-        R_yaw *
-        Eigen::AngleAxisd(pitch, Eigen::Vector3d::UnitY()).toRotationMatrix();
-    p = c + R_yaw * Eigen::Vector3d(0.0, half_grip, 0.0);
-    R = R_bar * R_l0;
-  };
-
-  auto right_ref = [lift_state, half_grip, R_r0](double t, ct::VectorRef p,
-                                                 ct::MatrixRef R) {
-    Eigen::Vector3d c;
-    double yaw = 0.0, pitch = 0.0;
-    lift_state(t, c, yaw, pitch);
-    const Eigen::Matrix3d R_yaw =
-        Eigen::AngleAxisd(yaw, Eigen::Vector3d::UnitZ()).toRotationMatrix();
-    const Eigen::Matrix3d R_bar =
-        R_yaw *
-        Eigen::AngleAxisd(pitch, Eigen::Vector3d::UnitY()).toRotationMatrix();
-    p = c - R_yaw * Eigen::Vector3d(0.0, half_grip, 0.0);
-    R = R_bar * R_r0;
-  };
+  const int l_id = pin_left.FrameId("left_rubber_hand");
+  const int r_id = pin_left.FrameId("right_rubber_hand");
+  const Eigen::Vector3d p_pickup = pin_left.FramePosition(x0.head(nu), l_id);
+  const Eigen::Vector3d p_dropoff(0.20, -0.35, 0.44);
+  const Eigen::Vector3d p_right_wait(0.16, -0.28, 0.02);
+  const Eigen::Vector3d p_left_retract(0.16, 0.32, 0.04);
 
   ct::CostModel cost = ct::CostModel::Composite(nx, nu);
-  const ct::Matrix Q_pos = ct::Matrix::Identity(3, 3) * 320.0;
-  const ct::Matrix Q_rot = ct::Matrix::Identity(3, 3) * 3.0;
-  cost.AddStageTerm(pin.CreateTaskSpacePoseTimeVaryingCost(
-      "left_rubber_hand", Q_pos, Q_rot, left_ref, Q_pos * 2.0, Q_rot * 2.0));
-  cost.AddStageTerm(pin.CreateTaskSpacePoseTimeVaryingCost(
-      "right_rubber_hand", Q_pos, Q_rot, right_ref, Q_pos * 2.0, Q_rot * 2.0));
-  cost.AddTerminalTerm(pin.CreateTaskSpacePoseTimeVaryingCost(
-      "left_rubber_hand", Q_pos, Q_rot, left_ref, Q_pos * 2.0, Q_rot * 2.0));
-  cost.AddTerminalTerm(pin.CreateTaskSpacePoseTimeVaryingCost(
-      "right_rubber_hand", Q_pos, Q_rot, right_ref, Q_pos * 2.0, Q_rot * 2.0));
 
+  // 1. Handover rendezvous at t = t_handover (discover meeting point in 3D):
+  //    Pull relative hand offset p_L(q) - p_R(q) -> (0, 0.07, 0) at t_h,
+  //    and gently damp velocities during the transfer window.
+  const ct::Matrix Q_meet = ct::Matrix::Identity(3, 3) * 1400.0;
+  const Eigen::Vector3d d_grasp(0.0, 0.07, 0.0);
+  auto rel_pos_fn = [pin_left, l_id, r_id, nx](const ct::ConstVectorRef& x,
+                                               ct::VectorRef p,
+                                               ct::MatrixRef J_pos) {
+    ct::Vector pl(3), pr(3);
+    ct::Matrix Rl(3, 3), Rr(3, 3);
+    ct::Matrix Jl_pos = ct::Matrix::Zero(3, nx);
+    ct::Matrix Jr_pos = ct::Matrix::Zero(3, nx);
+    ct::Matrix J_rot_tmp(3, nx);
+    pin_left.StateFramePoseAndJacobian(x, l_id, ct::VectorRef(pl),
+                                       ct::MatrixRef(Rl), ct::MatrixRef(Jl_pos),
+                                       ct::MatrixRef(J_rot_tmp));
+    pin_left.StateFramePoseAndJacobian(x, r_id, ct::VectorRef(pr),
+                                       ct::MatrixRef(Rr), ct::MatrixRef(Jr_pos),
+                                       ct::MatrixRef(J_rot_tmp));
+    p = pl - pr;
+    J_pos = Jl_pos - Jr_pos;
+  };
+  cost.AddStageTerm(
+      ct::CostTerm::TaskSpacePosition(nx, nu, rel_pos_fn, Q_meet, d_grasp),
+      ct::TimeActivation::RBFGauss({t_handover}, 0.09, 1.0));
+
+  ct::Matrix Q_vh = ct::Matrix::Zero(nx, nx);
+  Q_vh.diagonal().tail(nu).setConstant(14.0);
+  cost.AddStageTerm(ct::CostTerm::Quadratic(Q_vh, ct::Matrix::Zero(nu, nu)),
+                    ct::TimeActivation::RBFGauss({t_handover}, 0.08, 1.0));
+
+  // 2. Mode 0 guidance: left lifts from pickup while right pre-positions.
+  cost.AddStageTerm(
+      pin_left.CreateTaskSpacePositionCost(
+          "left_rubber_hand", ct::Matrix::Identity(3, 3) * 180.0, p_pickup),
+      ct::TimeActivation::Single(0.0, 0.25, 1.0));
+  cost.AddStageTerm(
+      pin_left.CreateTaskSpacePositionCost(
+          "right_rubber_hand", ct::Matrix::Identity(3, 3) * 35.0, p_right_wait),
+      ct::TimeActivation::Single(0.0, 0.35, 1.0));
+
+  // Soft chest-front bias around handover so arms meet cleanly in front.
+  cost.AddStageTerm(pin_left.CreateTaskSpacePositionCost(
+                        "left_rubber_hand", ct::Matrix::Identity(3, 3) * 45.0,
+                        Eigen::Vector3d(0.28, 0.04, 0.26)),
+                    ct::TimeActivation::RBFGauss({t_handover}, 0.25, 1.0));
+
+  // 3. Mode 1 goal: right hand hoists transferred payload to high right shelf,
+  //    while left hand retracts smoothly out of the way.
+  const ct::Matrix Q_place = ct::Matrix::Identity(3, 3) * 420.0;
+  cost.AddStageTerm(pin_right.CreateTaskSpacePositionCost(
+                        "right_rubber_hand", Q_place, p_dropoff, Q_place * 3.0),
+                    ct::TimeActivation::Barrier(1.85, 2.55, 12.0, 1.0));
+  cost.AddTerminalTerm(pin_right.CreateTaskSpacePositionCost(
+      "right_rubber_hand", Q_place, p_dropoff, Q_place * 3.0));
+
+  cost.AddStageTerm(pin_left.CreateTaskSpacePositionCost(
+                        "left_rubber_hand", ct::Matrix::Identity(3, 3) * 90.0,
+                        p_left_retract, ct::Matrix::Identity(3, 3) * 180.0),
+                    ct::TimeActivation::Barrier(1.85, 2.55, 12.0, 1.0));
+  cost.AddTerminalTerm(pin_left.CreateTaskSpacePositionCost(
+      "left_rubber_hand", ct::Matrix::Identity(3, 3) * 90.0, p_left_retract,
+      ct::Matrix::Identity(3, 3) * 180.0));
+
+  // 4. Joint/velocity/torque regularization across the 15-DOF upper body.
   ct::Matrix Q_reg = ct::Matrix::Zero(nx, nx);
-  Q_reg.diagonal().head(nu).setConstant(0.03);
-  Q_reg.diagonal()(0) = 0.002;  // encourage waist yaw twist
-  Q_reg.diagonal().tail(nu).setConstant(0.06);
-  ct::Matrix R_reg = ct::Matrix::Identity(nu, nu) * 2.5e-3;
-  R_reg(0, 0) = 5e-4;
-  const ct::CostTerm reg = ct::CostTerm::Quadratic(Q_reg, R_reg, x0);
+  Q_reg.diagonal().head(nu).setConstant(0.25);
+  Q_reg.diagonal()(0) =
+      0.05;  // allow natural waist turn left -> center -> right
+  Q_reg.diagonal().tail(nu).setConstant(0.15);
+  const ct::Matrix R_reg = ct::Matrix::Identity(nu, nu) * 4e-3;
+  const ct::CostTerm reg = ct::CostTerm::Quadratic(Q_reg, R_reg, x_rest);
   cost.AddStageTerm(reg);
   cost.AddTerminalTerm(reg);
 
   ct::GNMS::Options opts = ct::GnmsMPC::DefaultOptions();
-  opts.max_iterations = 45;
+  opts.max_iterations = 60;
   opts.num_threads = 4;
   opts.lm_init = 1e-2;
   opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
 
   ct::GNMS gnms(dyn, cost, N, dt, opts);
-  gnms.SetInputBounds(-pin.EffortLimits(), pin.EffortLimits());
+  gnms.SetInputBounds(-pin_left.EffortLimits(), pin_left.EffortLimits());
   ct::StateFeedbackPolicy pol(nx, nu, N);
 
   const auto t0 = std::chrono::steady_clock::now();
@@ -155,26 +206,19 @@ int main(int argc, char** argv) {
                         .count();
 
   const auto& xt = gnms.x_trajectory();
-  double max_span_err = 0.0;
-  double max_bar_z = -1e9;
-  double min_bar_z = 1e9;
-  for (int k = 0; k <= N; ++k) {
-    const ct::Vector pl = pin.FramePosition(xt[k].head(nu), l_id);
-    const ct::Vector pr = pin.FramePosition(xt[k].head(nu), r_id);
-    max_span_err =
-        std::max(max_span_err, std::abs((pl - pr).norm() - grip_span));
-    const double bz = 0.5 * (pl(2) + pr(2));
-    max_bar_z = std::max(max_bar_z, bz);
-    min_bar_z = std::min(min_bar_z, bz);
-  }
-  const ct::Vector pl_f = pin.FramePosition(xt.back().head(nu), l_id);
-  const ct::Vector pr_f = pin.FramePosition(xt.back().head(nu), r_id);
-  const double span_err = std::abs((pl_f - pr_f).norm() - grip_span);
+  const auto& ut = gnms.u_trajectory();
+  const int k_h = static_cast<int>(std::llround(t_handover / dt));
+  const ct::Vector pl_h = pin_left.FramePosition(xt[k_h].head(nu), l_id);
+  const ct::Vector pr_h = pin_left.FramePosition(xt[k_h].head(nu), r_id);
+  const double handover_gap = (pl_h - pr_h - d_grasp).norm();
+  const ct::Vector pr_f = pin_right.FramePosition(xt.back().head(nu), r_id);
+  const double dropoff_err = (pr_f - p_dropoff).norm();
 
   if (!csv_path.empty()) {
     std::ofstream csv(csv_path);
-    csv << "t,lx,ly,lz,rx,ry,rz,lref_x,lref_y,lref_z,rref_x,rref_y,rref_z";
+    csv << "t,mode,lx,ly,lz,rx,ry,rz";
     for (int i = 0; i < nu; ++i) csv << ",q" << i;
+    for (int i = 0; i < nu; ++i) csv << ",u" << i;
     const std::vector<std::string> g1_vis_frames = {
         "pelvis",           "torso_link",
         "head_link",        "left_shoulder_pitch_link",
@@ -187,20 +231,18 @@ int main(int argc, char** argv) {
     csv << "\n";
     for (int k = 0; k <= N; ++k) {
       const double t = k * dt;
-      const ct::Vector pl = pin.FramePosition(xt[k].head(nu), l_id);
-      const ct::Vector pr = pin.FramePosition(xt[k].head(nu), r_id);
-      ct::Vector pr1(3), pr2(3);
-      ct::Matrix rr(3, 3);
-      left_ref(t, ct::VectorRef(pr1), ct::MatrixRef(rr));
-      right_ref(t, ct::VectorRef(pr2), ct::MatrixRef(rr));
-      csv << std::setprecision(7) << t << "," << pl(0) << "," << pl(1) << ","
-          << pl(2) << "," << pr(0) << "," << pr(1) << "," << pr(2) << ","
-          << pr1(0) << "," << pr1(1) << "," << pr1(2) << "," << pr2(0) << ","
-          << pr2(1) << "," << pr2(2);
+      const int mode = schedule.ModeAt(t);
+      const ct::Vector pl = pin_left.FramePosition(xt[k].head(nu), l_id);
+      const ct::Vector pr = pin_left.FramePosition(xt[k].head(nu), r_id);
+      const ct::Vector uk = (k < N) ? ut[k] : ut[N - 1];
+      csv << std::setprecision(7) << t << "," << mode << "," << pl(0) << ","
+          << pl(1) << "," << pl(2) << "," << pr(0) << "," << pr(1) << ","
+          << pr(2);
       for (int i = 0; i < nu; ++i) csv << "," << xt[k](i);
+      for (int i = 0; i < nu; ++i) csv << "," << uk(i);
       for (const auto& fn : g1_vis_frames) {
         const ct::Vector pf =
-            pin.FramePosition(xt[k].head(nu), pin.FrameId(fn));
+            pin_left.FramePosition(xt[k].head(nu), pin_left.FrameId(fn));
         csv << "," << pf(0) << "," << pf(1) << "," << pf(2);
       }
       csv << "\n";
@@ -209,9 +251,8 @@ int main(int argc, char** argv) {
 
   std::cout << "[04_dual_arm_bimanual] converged=" << res.converged
             << ", iters=" << res.iterations << ", time=" << ms
-            << " ms, lift_stroke=" << (max_bar_z - min_bar_z)
-            << " m, max_span_err=" << max_span_err
-            << " m, span_err=" << span_err
+            << " ms, handover_gap=" << handover_gap
+            << " m, dropoff_err=" << dropoff_err
             << " m, defect=" << res.final_defect_l1 << "\n";
-  return (res.converged && span_err < 0.05) ? 0 : 1;
+  return (res.converged && handover_gap < 0.05 && dropoff_err < 0.05) ? 0 : 1;
 }
