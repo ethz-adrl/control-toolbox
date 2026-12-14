@@ -270,6 +270,9 @@ double GNMS::ComputeStateBoundViolation(
   return viol;
 }
 
+// Evaluates all N shooting intervals [x_k, u_k] -> x_shoot[k] = f_k(x_k, u_k)
+// in parallel across [0, horizon_), accumulating stage costs and L1 shooting
+// defects d_k = x_shoot[k] - x[k+1]. Non-finite states/costs return +inf.
 void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
                                 const std::vector<Vector>& u_traj,
                                 std::vector<Vector>& x_shoot_out,
@@ -290,6 +293,7 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
       const double t_k = t0 + static_cast<double>(k) * dt_;
       stage_costs_[idx] = cm.EvaluateStage(k, t_k, x_traj[idx], u_traj[idx]);
       dyn.Evaluate(t_k, x_traj[idx], u_traj[idx], x_shoot_out[idx]);
+      // Multiple-shooting continuity gap: d_k = Phi(x_k, u_k) - x_{k+1}.
       defects_out[idx].noalias() = x_shoot_out[idx] - x_traj[idx + 1];
     }
   };
@@ -334,12 +338,21 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
   *defect_l1_out = total_def;
 }
 
+// Assembles the stagewise SQP / LQOC subproblem around (x_nom_, u_nom_):
+//   min sum_k [0.5 dx_k^T Q_k dx_k + q_k^T dx_k + 0.5 du_k^T R_k du_k
+//              + r_k^T du_k + du_k^T P_k dx_k] + terminal(dx_N)
+//   s.t. dx_{k+1} = A_k dx_k + B_k du_k + b_k,  where b_k = d_k = Phi_k -
+//   x_{k+1}.
+// Because b_k carries the shooting defect, a full unit step closes all
+// linear defects simultaneously.
 void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
   const bool use_trust_x = std::isfinite(opts_.dx_trust_radius);
   double max_def_k = 0.0;
   for (int k = 0; k < horizon_; ++k) {
     max_def_k += defects_[static_cast<std::size_t>(k)].lpNorm<1>();
   }
+  // Inflate the primal state trust-region box by 2 * ||d||_1 so a Newton step
+  // that closes large initial defects is not clipped infeasible.
   const double trust_r = opts_.dx_trust_radius + 2.0 * max_def_k;
   lq_prob_.has_u_bounds = has_u_bounds_;
   lq_prob_.has_x_bounds = has_x_bounds_ || use_trust_x;
@@ -352,6 +365,9 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
       lq_prob_.dx_ub[idx].noalias() = x_ub_ - x_nom_[idx];
       return;
     }
+    // Intersect physical state bounds with [-trust_r, +trust_r]. If x_nom is
+    // currently outside x_bounds beyond trust_r, anchor at 0 so the QP stays
+    // feasible while pulling x back toward the feasible box.
     if (!has_x_bounds_) {
       lq_prob_.dx_lb[idx].setConstant(-trust_r);
       lq_prob_.dx_ub[idx].setConstant(trust_r);
@@ -440,6 +456,8 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
   }
 }
 
+// Linearized directional objective slope df = sum(q_k^T dx_k + r_k^T du_k)
+// used in the Funnel switching condition and Armijo sufficient-decrease check.
 double GNMS::ComputeDirectionalObjectiveDerivative(
     const LQOCProblem::Solution& sol) const {
   double df = 0.0;
@@ -453,6 +471,10 @@ double GNMS::ComputeDirectionalObjectiveDerivative(
   return df;
 }
 
+// Applies damped SQP primal update x_try = x_nom + alpha * dx,
+// u_try = clamp(u_nom + alpha * du) directly at shooting nodes.
+// Note x0 is pinned (dx_0 = 0); defects are closed only asymptotically as alpha
+// -> 1.
 void GNMS::BuildCandidate(const ConstVectorRef& x0, double alpha,
                           const LQOCProblem::Solution& sol) {
   x_try_[0] = x0;
@@ -540,6 +562,9 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         }
         lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
       }
+      // Fallback 1: if the primal trust box conflicted with bounds/dynamics and
+      // caused QP infeasibility, strip dx_trust_radius and re-solve with only
+      // user state bounds.
       if (!lq_ok && std::isfinite(opts_.dx_trust_radius) &&
           lq_prob_.has_x_bounds) {
         lq_prob_.has_x_bounds = has_x_bounds_;
@@ -563,6 +588,9 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
         }
       }
+      // Fallback 2: if linearized general inequality constraints made the HPIPM
+      // subproblem infeasible, switch this iterate to smooth AL
+      // quadraticization.
       if (!lq_ok && has_nl && !force_al_step) {
         force_al_step = true;
         lm_reg = 0.0;
@@ -618,6 +646,8 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                                : std::max(1.0, 2.0 * theta_nom);
       }
 
+      // Exact L1 merit penalty parameter rho >= 1.5 * ||lambda||_inf + 1
+      // guarantees the linearized QP step is a descent direction for L1Merit.
       merit_rho = std::max(merit_rho, 1.5 * max_lam + 1.0);
       constexpr double kStatePenalty = 1e4;
       const double merit_nom =
@@ -723,7 +753,9 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
             }
 
             // One-step Second-Order Correction (SOC) when full step fails due
-            // to manifold curvature (Maratos effect) without cost blow-up.
+            // to manifold curvature (Maratos effect) without cost blow-up:
+            // solve the SAME factored Riccati system with modified RHS
+            // b_k <- d_k + d_k^try via SolveWithFixedFactorization (cost O(N)).
             const double f_try = cost_try + al_try;
             const double theta_try =
                 def_try + vb_try + (force_al_step ? 0.0 : vnl_try);

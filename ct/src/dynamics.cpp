@@ -284,6 +284,11 @@ void RK4Integrator::Step(double t, double dt, const ConstVectorRef& x,
   x_next = x_cur_;
 }
 
+// Propagates exact variational sensitivities (Phi_x = dx_{t+dt}/dx_t,
+// Phi_u = dx_{t+dt}/du) alongside the 4th-order Runge-Kutta stages:
+//   s_ix = A_c(x_i) * (Phi_x + c_i h s_{i-1,x}),  s_iu = B_c(x_i) + A_c(x_i) *
+//   ...
+// Avoids stepping whole-horizon finite differences across substeps.
 void RK4Integrator::LinearizeStep(double t, double dt, const ConstVectorRef& x,
                                   const ConstVectorRef& u, MatrixRef A,
                                   MatrixRef B, int substeps) const {
@@ -703,6 +708,10 @@ void SemiImplicitEulerIntegrator::Step(double t, double dt,
   x_next = x_cur_;
 }
 
+// Symplectic / semi-implicit Euler variational sensitivity step:
+// first advance velocity v_{s+1} = v_s + h * a(q_s, v_s, u) and update (svx,
+// svu), then feed the updated velocity sensitivities into position q_{s+1} =
+// q_s + h * qdot(q_s, v_{s+1}).
 void SemiImplicitEulerIntegrator::LinearizeStep(double t, double dt,
                                                 const ConstVectorRef& x,
                                                 const ConstVectorRef& u,
@@ -904,6 +913,9 @@ void ImplicitEulerIntegrator::SetOptions(const Options& opts) {
   fd_.set_eps(opts_.fd_eps);
 }
 
+// Solves the backward Euler nonlinear implicit equation per substep:
+//   F(x_next) = x_next - x_cur - h * f(t_next, x_next, u) = 0
+// via damped Newton iteration (I - h * df/dx) * delta = F(x_next).
 void ImplicitEulerIntegrator::SolveSubstep(double t_cur, double h,
                                            const ConstVectorRef& u,
                                            VectorRef x_io) const {
@@ -1009,6 +1021,10 @@ void ImplicitEulerIntegrator::LinearizeStep(double t, double dt,
       fd_.LinearizeWithNominal(ode_fn_, t_next, x_cur_, u, f_buf_, ac_, bc_);
     }
 
+    // Implicit Function Theorem (IFT) sensitivity propagation along
+    // x_{s+1} - h * f(x_{s+1}, u) = x_s:
+    //   (I - h A_c) * Phi_x^{+} = Phi_x
+    //   (I - h A_c) * Phi_u^{+} = Phi_u + h * B_c
     lu_mat_.noalias() = eye_ - h * ac_;
     if (FactorizeLUInPlace(lu_mat_, piv_)) {
       rhs_u_.noalias() = phi_u_ + h * bc_;
@@ -1080,6 +1096,9 @@ LtiDiscretization ExactDiscretize(const ConstMatrixRef& A_c,
                              .B_d = Matrix::Zero(nx, nu)};
   }
 
+  // Van Loan block matrix exponential identity:
+  //   exp([[A_c dt, B_c dt], [0, 0]]) = [[A_d, B_d], [0, I]]
+  // giving exact zero-order-hold (ZOH) discretization without inverting A_c.
   const int n = nx + nu;
   Matrix M = Matrix::Zero(n, n);
   M.topLeftCorner(nx, nx) = A_c * dt;
@@ -1446,6 +1465,9 @@ bool ODE45Integrator::Integrate(double t0, double t1, const ConstVectorRef& x,
   double h_mag = std::min(opts_.dt_init, std::abs(span));
 
   // Dormand-Prince 5(4) FSAL coefficients.
+  // Adaptive Dormand-Prince RK4(5) Butcher tableau (7 stages with FSAL reuse):
+  // advances x with 5th-order weights (b_i), estimates local error via the
+  // embedded 4th-order difference (e_i), and accepts when scaled err_norm <= 1.
   constexpr double c2 = 1.0 / 5.0;
   constexpr double c3 = 3.0 / 10.0;
   constexpr double c4 = 4.0 / 5.0;

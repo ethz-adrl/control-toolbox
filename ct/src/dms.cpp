@@ -248,6 +248,9 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     r_buf_.resize(nu_);
   }
 
+  // Direct Multiple Shooting sparse NLP layout for IPOPT:
+  //   Decision vector z = [x_0, u_0, ..., x_{N-1}, u_{N-1}, x_N] (C 0-indexed)
+  //   Constraints g(z) = [Phi(x_k, u_k) - x_{k+1} = 0, g_path_k, g_term]
   bool get_nlp_info(Ipopt::Index& n, Ipopt::Index& m, Ipopt::Index& nnz_jac_g,
                     Ipopt::Index& nnz_h_lag,
                     IndexStyleEnum& index_style) override {
@@ -575,6 +578,9 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     return true;
   }
 
+  // Lower-triangular sparse block-diagonal Gauss-Newton Hessian of the
+  // objective scaled by obj_factor: blocks Q_k (nx x nx), P_k (nu x nx cross
+  // term), and R_k (nu x nu), optionally damped by hess_reg_ * I.
   bool eval_h(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
               Ipopt::Number obj_factor, Ipopt::Index /*m*/,
               const Ipopt::Number* /*lambda*/, bool /*new_lambda*/,
@@ -794,6 +800,8 @@ DmsSolver::Result DmsSolver::Solve(const ConstVectorRef& x0,
   Ipopt::SmartPtr<Ipopt::TNLP> nlp(raw_nlp);
 
   Ipopt::SmartPtr<Ipopt::IpoptApplication> app = IpoptApplicationFactory();
+  // Configure IPOPT with either the exact Gauss-Newton stagewise Hessian
+  // above or limited-memory BFGS when custom non-convex Hessians are skipped.
   Ipopt::SmartPtr<Ipopt::OptionsList> ip_opts = app->Options();
   ip_opts->SetIntegerValue("print_level", opts_.print_level);
   ip_opts->SetStringValue("sb", opts_.print_level == 0 ? "yes" : "no");

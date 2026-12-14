@@ -13,6 +13,9 @@ namespace {
 constexpr double kHpipmFreeBound = 1e12;
 constexpr double kDualClamp = 1e6;
 
+// Powell-Hestenes-Rockafellar (PHR) two-sided inequality Augmented Lagrangian:
+// evaluates effective first-order multiplier s_eff = lam + rho * v and active
+// quadratic penalty weight (rho when shifted violation exceeds 0, else 0).
 void ActiveConstraintMultiplierAndWeight(double g, double lb, double ub,
                                          double lam, double rho, double* eff_s,
                                          double* weight) {
@@ -285,6 +288,9 @@ double ConstraintSet::ComputeViolation(
   return viol;
 }
 
+// Linearizes general path & terminal inequalities lb <= g(x, u) <= ub around
+// (x_nom, u_nom) into QP general-constraint form lb - g <= C dx + D du <= ub -
+// g.
 void ConstraintSet::PopulateLQOCProblem(double t0, double dt,
                                         const std::vector<Vector>& x_nom,
                                         const std::vector<Vector>& u_nom,
@@ -354,6 +360,10 @@ void ConstraintSet::PopulateLQOCProblem(double t0, double dt,
   }
 }
 
+// Updates general-constraint QP bounds for Second-Order Correction (SOC):
+// removes linearized step C*dx + D*du from actual trial evaluation g(x_try,
+// u_try) so the SOC QP compensates for nonlinear constraint curvature without
+// refactoring.
 void ConstraintSet::ApplySocBoundOffset(double t0, double dt,
                                         const std::vector<Vector>& x_try,
                                         const std::vector<Vector>& u_try,
@@ -454,6 +464,8 @@ double ConstraintSet::EvaluateAugmentedLagrangian(
   return total;
 }
 
+// Adds Gauss-Newton Hessian & gradient contributions of active PHR Augmented
+// Lagrangian inequality penalties (q += s_eff * J^T, Q += rho * C^T C, ...).
 void ConstraintSet::AddAugmentedLagrangianStageQuad(
     int stage, double t, double rho, const ConstVectorRef& x,
     const ConstVectorRef& u, MatrixRef Q, MatrixRef R, MatrixRef P, VectorRef q,

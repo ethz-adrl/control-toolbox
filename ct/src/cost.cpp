@@ -36,6 +36,9 @@ void SoftplusDerivs(double z, double mu, double* val, double* d1, double* d2) {
   *d2 = (sig * (1.0 - sig)) / mu;
 }
 
+// Smooth squared-softplus hinge barrier: 0.5 * weight * sp(violation +
+// margin)^2, providing C^infty gradients and strictly positive-semidefinite
+// Hessians.
 double EvaluateSoftBarrier(const ConstVectorRef& z, const ConstVectorRef& lb,
                            const ConstVectorRef& ub, double weight,
                            double margin, double softness) {
@@ -220,6 +223,11 @@ void FDQuadraticizeTerminal(const CostTerm::TerminalCostFn& fn, int nx,
   }
 }
 
+// Maps a rotation matrix R in SO(3) to its axis-angle vector r = log(R)^vee
+// and computes the inverse left Jacobian Jl(r)^{-1} so manifold increments
+// pull back cleanly to body/spatial angular Jacobians:
+//   - small theta (< 1e-6): Taylor expansion avoids 0/0 division
+//   - pi singularity (sin_theta <= 1e-6): extracts unit axis from sym(R+I)/2
 void So3LogAndLeftJacobianInv(const Matrix& R, Vector& r_out,
                               Matrix& Jl_inv_out) {
   const double trace_val = R(0, 0) + R(1, 1) + R(2, 2);
@@ -845,6 +853,11 @@ double CostTerm::EvaluateTaskSpace(double t, const ConstVectorRef& x,
   return v;
 }
 
+// Gauss-Newton pull-back of SE(3) task-space pose error
+// [p - p_ref; log(R R_ref^T)^vee] into state space:
+//   J_rot_eff = Jl(e_rot)^{-1} * J_rot
+//   q += J_pos^T W_pos e_pos + J_rot_eff^T W_rot e_rot,
+//   Q += J_pos^T W_pos J_pos + J_rot_eff^T W_rot J_rot_eff.
 void CostTerm::QuadraticizeTaskSpace(double t, const ConstVectorRef& x,
                                      const Matrix& W_pos, const Matrix& W_rot,
                                      MatrixRef Q_out, VectorRef q_out) const {

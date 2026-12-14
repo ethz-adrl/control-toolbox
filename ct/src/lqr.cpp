@@ -194,6 +194,11 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
   S_.noalias() = B * R_inv_B_T_;
   S_ = 0.5 * (S_ + S_.transpose());
 
+  // Solves the Continuous Algebraic Riccati Equation:
+  //   A^T P + P A - P B R^-1 B^T P + Q = 0,  K = R^-1 B^T P
+  // Primary method: zero-alloc Matrix Sign iteration on the 2nx Hamiltonian
+  //   Z_{k+1} = 0.5 * (c Z_k + Z_k^-1 / c),  c = sqrt(||Z^-1|| / ||Z||)
+  // whose stable invariant subspace satisfies (Z_inf + I) * [I; P] = 0.
   // Hamiltonian matrix H = [[A, -S], [-Q_sym, -A^T]].
   // Note: A and Q may alias A_eff_ and Q_eff_ when called from the N overload.
   tmp_nx_nx_ = Q.transpose();
@@ -271,6 +276,8 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
   }
 
   bool ok = solved_p;
+  // Fallback when H has eigenvalues too close to the imaginary axis or
+  // poorly conditioned sign solves: reorder Schur blocks directly.
   if (!ok) {
     ok =
         SolveCareComplexSchur(H_, nx, P) &&
@@ -384,6 +391,9 @@ void DARE::ComputeGainFromP(const ConstMatrixRef& A, const ConstMatrixRef& B,
   llt_nu_.solveInPlace(K);
 }
 
+// Discrete Algebraic Riccati Equation via backward dynamic-programming
+// value iteration starting from P_0 = Q using the Joseph-stabilized
+// closed-loop update. Slower than SDA but monotone when poorly scaled.
 bool DARE::SolveValueIteration(const ConstMatrixRef& A, const ConstMatrixRef& B,
                                const ConstMatrixRef& Q, const ConstMatrixRef& R,
                                const ConstMatrixRef* N, MatrixRef K,
@@ -428,6 +438,10 @@ bool DARE::SolveValueIteration(const ConstMatrixRef& A, const ConstMatrixRef& B,
   return converged && P.allFinite() && K.allFinite();
 }
 
+// Discrete Algebraic Riccati Equation via the Structure-Preserving Doubling
+// Algorithm (SDA): initializes (A_0, G_0 = B R^-1 B^T, H_0 = Q) (after
+// cross-term elimination) and squares the symplectic pencil each step for
+// quadratic convergence H_k -> P in O(log) iterations.
 bool DARE::SolveDoubling(const ConstMatrixRef& A, const ConstMatrixRef& B,
                          const ConstMatrixRef& Q, const ConstMatrixRef& R,
                          const ConstMatrixRef* N, MatrixRef K, MatrixRef P,
@@ -634,6 +648,7 @@ bool FHDTLQR::RiccatiRhs(double t, const ConstMatrixRef& P,
   K_out = BT_P_;
   r_llt_.solveInPlace(K_out);
 
+  // Backward-time derivative dP/dtau = -dP/dt for finite-horizon LQR ODE:
   // dP/d(tau) = Q + A^T P + P A - (P B + N) R^-1 (B^T P + N^T)
   P_dot = 0.5 * (Q_buf_ + Q_buf_.transpose());
   P_dot.noalias() += A_buf_.transpose() * P;
@@ -715,6 +730,8 @@ FHDTLQR::Result FHDTLQR::Solve(int nx, int nu,
     return res;
   }
 
+  // Integrate P(t) backward from P(tf) = Qf down to t0 via 4th-order RK4
+  // using positive step h in reversed time tau = tf - t.
   for (int k = num_steps - 1; k >= 0; --k) {
     const double tk = t0 + static_cast<double>(k) * h;
     const double tk_next = tk + h;

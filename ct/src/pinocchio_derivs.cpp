@@ -11,6 +11,11 @@ namespace ct {
 
 using namespace pinocchio_detail;
 
+// Computes continuous-time state-space linearization (A = df/dx, B = df/du)
+// using Pinocchio's analytical Articulated Body Algorithm derivatives.
+// For floating-base robots, transforms body-frame spatial velocities, unit
+// quaternion kinematics (with unit-norm stabilization), and generalized contact
+// forces.
 void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
                                   const ConstVectorRef& u, MatrixRef A,
                                   MatrixRef B) const {
@@ -80,7 +85,10 @@ void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
       impl_->J_pos_c.noalias() = impl_->J_frame.topRows<3>();
       impl_->J_rot_c.noalias() = impl_->J_frame.bottomRows<3>();
 
-      // v_{c,W} = R_{oMf} * v_{c,LOCAL}, so for fixed v:
+      // Map contact frame force derivatives df/dp, df/dv into generalized
+      // torque derivatives via frame Jacobian J_c^T * (...); an additional
+      // [f_w]_x * J_rot term captures torque rotation under virtual orientation
+      // perturbations. v_{c,W} = R_{oMf} * v_{c,LOCAL}, so for fixed v:
       //   dv_{c,W}/dxi = R_{oMf} * dv_{c,LOCAL}/dxi - [v_{c,W}]_x * J_{rot,c}.
       impl_->term_dv.noalias() = oMf.rotation() * impl_->v_dq.topRows<3>();
       impl_->term_dv.noalias() -= Skew3(v_w) * impl_->J_rot_c;
@@ -123,6 +131,11 @@ void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
     return;
   }
 
+  // Floating-base tangent blocks: map quaternion perturbations dq in R^4 to
+  // body rotation vectors via tangent Jacobian (2/||q||)*H_quat, assemble
+  // quaternion kinematics Jacobian (with Baumgarte unit-norm stabilization),
+  // and transform Pinocchio tangent-space ddq_dq columns back to Euclidean
+  // state.
   Eigen::Matrix<double, 3, 4> H_quat;
   BuildQuatTangentMap(qh.data(), &H_quat);
   const double tangent_scale = 2.0 / qn;

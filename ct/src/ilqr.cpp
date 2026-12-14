@@ -292,6 +292,12 @@ double CostModel::EvaluateTerminal(double t, const ConstVectorRef& x) const {
   return 0.5 * dx_.dot(tmp_x_);
 }
 
+// Builds the second-order Taylor expansion of stage cost l(x, u) about (x, u):
+//   l(x + dx, u + du) ~= l0 + q^T dx + r^T du
+//                        + 0.5 dx^T Q dx + 0.5 du^T R du + du^T P dx
+// Note P has shape (nu, nx). Composite models accumulate active CostTerms
+// weighted by TimeActivation::Eval(t); generic Custom callbacks fall back to
+// central finite differences.
 void CostModel::QuadraticizeStage(int stage, double t, const ConstVectorRef& x,
                                   const ConstVectorRef& u, MatrixRef Q,
                                   MatrixRef R, MatrixRef P, VectorRef q,
@@ -364,6 +370,10 @@ void CostModel::QuadraticizeStage(int stage, double t, const ConstVectorRef& x,
   R.setZero();
   P.setZero();
 
+  // Second derivatives amplify rounding noise by 1/h^2, so use a coarser
+  // step eps2 ~= 0.1 * sqrt(fd_eps) for Hessians while keeping fd_eps_ for
+  // first-order central gradients. Floor R(i, i) >= 1e-6 so backward sweeps
+  // stay strictly positive definite.
   const double eps2 = std::max(1e-4, std::sqrt(fd_eps_) * 0.1);
   for (int i = 0; i < nx_; ++i) {
     const double h1 = fd_eps_ * std::max(1.0, std::abs(x(i)));
@@ -672,6 +682,9 @@ void ILQR::SetConstantInitialGuess(const ConstVectorRef& u_init) {
   lq_solver_.ResetWarmStart();
 }
 
+// Shifts the open-loop nominal control sequence forward by `shift_steps` for
+// receding-horizon MPC warm-starting, duplicating the final control on the
+// newly exposed tail steps, and shifts HPIPM primal/dual caches in lockstep.
 void ILQR::ShiftWarmStart(int shift_steps) {
   if (shift_steps <= 0) {
     return;
@@ -718,6 +731,8 @@ void ILQR::ClampInput(VectorRef u) const {
   }
 }
 
+// Integrates the current nominal control sequence u_nom_ forward from x0 to
+// produce a dynamically feasible reference trajectory x_nom_ and total cost.
 double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
   x_nom_[0] = x0;
   double total_cost = 0.0;
@@ -732,6 +747,10 @@ double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
   return total_cost;
 }
 
+// Nonlinear closed-loop forward pass for step size alpha in (0, 1]:
+//   u_try[k] = clamp(u_nom[k] + alpha * lv[k] + L[k] * (x_try[k] - x_nom[k]))
+// Applying feedback L[k] around the linearized state deviation keeps the
+// closed-loop rollout stabilized even for open-loop unstable systems.
 double ILQR::RolloutCandidate(const ConstVectorRef& x0, double t0,
                               double alpha) {
   x_try_[0] = x0;
@@ -767,6 +786,11 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     policy.Resize(nx_, nu_, horizon_);
   }
 
+  // Path/terminal constraints take one of two paths:
+  //   1) Direct SQP-style linearized inequality constraints in HPIPM
+  //      (`use_direct_qp == true`, single outer loop), or
+  //   2) Augmented Lagrangian (`outer_iters > 1`) when HPIPM is disabled or
+  //      the plain Riccati backend is selected.
   const bool has_nl = !constraints_.empty();
   const bool use_direct_qp =
       has_nl && LQOCSolver::HasHpipmSupport() &&
@@ -790,6 +814,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     constraints_.ResetDuals();
   }
 
+  // Start with lm_reg = 0 so quadratic/LTI problems take an undamped exact
+  // Gauss-Newton/Riccati step on iteration 0 and converge in 1 iteration;
+  // damping only turns on when the LQ step fails or line search rejects.
   bool have_valid_qp = false;
   double lm_reg = 0.0;
   const double lm_floor = std::max(opts_.lm_init, 1e-6);
@@ -800,6 +827,10 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     bool force_al_step = has_nl && !use_direct_qp;
 
     for (int iter = 0; iter < opts_.max_iterations; ++iter) {
+      // --- Phase 1: Linearize dynamics and quadraticize costs along x_nom ---
+      // Because x_nom_ is obtained from forward integration, shooting defects
+      // vanish (b_k = 0). Box bounds are shifted to perturbation coords:
+      //   du_lb = u_lb - u_nom,  du_ub = u_ub - u_nom (and similarly for dx).
       lq_prob_.has_u_bounds = has_u_bounds_;
       lq_prob_.has_x_bounds = has_x_bounds_;
       lq_prob_.has_general_constraints = false;
@@ -842,6 +873,11 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         constraints_.PopulateLQOCProblem(t0, dt_, x_nom_, u_nom_, lq_prob_);
       }
 
+      // --- Phase 2: Backward LQOC pass with adaptive LM regularization ---
+      // Solves min sum_k [0.5 dx^T Q dx + q^T dx + 0.5 du^T R du + r^T du +
+      // du^T P dx] s.t. dx_{k+1} = A_k dx_k + B_k du_k, returning feedforward
+      // lv_k and gain L_k. If Cholesky/QP fails (e.g. indefinite Hessian),
+      // boost lm_reg by lm_factor.
       bool lq_ok = false;
       while (lm_reg <= opts_.lm_max) {
         auto lq_opts = lq_solver_.options();
@@ -887,6 +923,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         break;
       }
 
+      // Terminate early if the QP step norm ||du||_inf is already below
+      // step_tolerance and all constraints are within tolerance.
       double max_du = 0.0;
       for (int k = 0; k < horizon_; ++k) {
         max_du = std::max(max_du, lq_sol_.du[k].lpNorm<Eigen::Infinity>());
@@ -899,6 +937,10 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         break;
       }
 
+      // --- Phase 3: Backtracking line search on nonlinear rollout ---
+      // Select acceptance criterion: exact scalar cost when
+      // unconstrained/u-bounded, or L1/AL merit (cost + penalty * violation)
+      // when state/path constrained.
       constexpr double kStatePenalty = 1e4;
       const double al_nom = force_al_step
                                 ? constraints_.EvaluateAugmentedLagrangian(
@@ -944,6 +986,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         alpha *= opts_.line_search_decay;
       }
 
+      // --- Phase 4: Accept iterate, decay LM damping, check relative
+      // convergence ---
       if (accepted) {
         x_nom_.swap(x_try_);
         u_nom_.swap(u_try_);
@@ -988,6 +1032,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         (viol_box <= 1e-6 && viol_nl <= opts_.constraint_tolerance)) {
       break;
     }
+    // Outer AL update: shift multipliers lambda += rho * violation and grow
+    // rho.
     if (!use_direct_qp) {
       constraints_.UpdateDuals(t0, dt_, al_rho, x_nom_, u_nom_);
       al_rho = std::min(opts_.al_rho_max, al_rho * opts_.al_rho_factor);
@@ -995,6 +1041,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     }
   }
 
+  // Export converged nominal trajectory and local LQR feedback gains L_k.
   for (int k = 0; k < horizon_; ++k) {
     if (!have_valid_qp) {
       lq_sol_.L[k].setZero();

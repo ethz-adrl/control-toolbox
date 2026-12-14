@@ -9,6 +9,8 @@ namespace ct {
 
 namespace {
 
+// Maps elapsed wall/sim time (t_now - last_time) onto integer horizon
+// steps so the previous open-loop trajectory/dual warm start aligns with t_now.
 int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
                       double dt) {
   int shift = 0;
@@ -65,6 +67,8 @@ void MPC::Reset(const ConstVectorRef& u_init) {
   }
 }
 
+// Full closed-loop MPC tick: advance warm-start horizon, solve bounded iLQR
+// from x_now at t_now, and return the first control input u0.
 ILQR::Result MPC::Step(double t_now, const ConstVectorRef& x_now,
                        VectorRef u0) {
   detail::CheckSize(x_now, solver_.nx(), "x_now");
@@ -151,12 +155,18 @@ GNMS::Result GnmsMPC::Step(double t_now, const ConstVectorRef& x_now,
   return res;
 }
 
+// Real-Time Iteration (RTI) prepare phase: shift warm start and run a bounded
+// GNMS pass starting from the predicted state x_pred_ = x_nom[0] BEFORE the
+// new state measurement arrives.
 GNMS::Result GnmsMPC::Prepare(double t_now) {
   UpdateClockAndShift(t_now);
   x_pred_ = solver_.x_trajectory()[0];
   return solver_.Solve(x_pred_, policy_, t_now);
 }
 
+// Real-Time Iteration (RTI) feedback phase: evaluate the already-computed
+// linear feedback policy u0 = u_nom[0] + L_0 * (x_now - x_pred) and clamp,
+// giving microsecond latency upon state arrival.
 void GnmsMPC::Feedback(const ConstVectorRef& x_now, VectorRef u0) const {
   detail::CheckSize(x_now, solver_.nx(), "x_now");
   detail::CheckSize(u0, solver_.nu(), "u0");

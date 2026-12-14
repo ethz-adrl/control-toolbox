@@ -90,6 +90,8 @@ void ExtendedKalmanFilter::ComputeMeasurementJacobian(double t,
   }
 }
 
+// EKF time update: linearize f(x, u) to obtain (A, B), propagate state via
+// nonlinear dynamics Evaluate(), and advance P <- A P A^T + Q.
 const Vector& ExtendedKalmanFilter::Predict(double t, const ConstVectorRef& u) {
   detail::CheckSize(u, nu_, "u");
   dynamics_.Linearize(t, x_, u, A_, B_);
@@ -103,6 +105,8 @@ const Vector& ExtendedKalmanFilter::Predict(double t, const ConstVectorRef& u) {
   return x_;
 }
 
+// EKF measurement update: form innovation S = H P H^T + R, Cholesky-solve
+// Kalman gain K = P H^T S^-1, update state, and symmetrize covariance.
 bool ExtendedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
   detail::CheckSize(y, ny_, "y");
   ComputeMeasurementJacobian(t, x_, H_);
@@ -189,6 +193,10 @@ void UnscentedKalmanFilter::Configure(
   if (opts_.alpha <= 0.0) {
     throw std::invalid_argument("UKF alpha must be > 0");
   }
+  // Scaled Unscented Transform (Wan & van der Merwe):
+  //   lambda = alpha^2 (nx + kappa) - nx,  gamma = sqrt(nx + lambda)
+  //   w_m[0] = lambda / (nx + lambda),     w_c[0] = w_m[0] + (1 - alpha^2 +
+  //   beta)
   const auto d_nx = static_cast<double>(nx_);
   const double lambda = opts_.alpha * opts_.alpha * (d_nx + opts_.kappa) - d_nx;
   const double denom = d_nx + lambda;
@@ -232,6 +240,8 @@ void UnscentedKalmanFilter::Reset(const ConstVectorRef& x0,
   P_ = 0.5 * (P0 + P0.transpose());
 }
 
+// Builds 2*nx + 1 sigma columns [x, x + gamma*L_i, x - gamma*L_i] from the
+// lower Cholesky factor L of covariance P (returns false if P is not SPD).
 bool UnscentedKalmanFilter::TryGenerateSigmaPoints() {
   p_llt_.compute(P_);
   if (p_llt_.info() != Eigen::Success) {
@@ -253,6 +263,8 @@ void UnscentedKalmanFilter::GenerateSigmaPoints() {
   }
 }
 
+// UKF time update: propagate 2*nx + 1 sigma points through nonlinear dynamics,
+// then recover predicted mean x_ = sum w_m sigma and covariance P_ + Q.
 const Vector& UnscentedKalmanFilter::Predict(double t,
                                              const ConstVectorRef& u) {
   detail::CheckSize(u, nu_, "u");
@@ -274,6 +286,9 @@ const Vector& UnscentedKalmanFilter::Predict(double t,
   return x_;
 }
 
+// UKF measurement update: map sigma points through h_fn, accumulate innovation
+// covariance S = R + sum w_c dy dy^T and cross-covariance P_xy = sum w_c dx
+// dy^T.
 bool UnscentedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
   detail::CheckSize(y, ny_, "y");
   if (!TryGenerateSigmaPoints()) {
@@ -356,6 +371,9 @@ bool SteadyStateKalmanFilter::Configure(const ConstMatrixRef& A,
   P_.resize(nx_, nx_);
   Matrix K_T(ny_, nx_);
 
+  // Kalman-LQR duality: solve DARE on (A^T, C^T, Q, R) for steady-state
+  // prediction covariance P, then form measurement-update gain K = P C^T (R + C
+  // P C^T)^-1.
   DARE dare(nx_, ny_);
   if (!dare.Solve(A.transpose(), C.transpose(), Q, R, K_T, P_)) {
     return false;
@@ -460,6 +478,10 @@ void DisturbanceObserver::Configure(
   xi0.head(nx) = x0;
   xi0.tail(nd) = d0;
 
+  // Augmented dynamics xi = [x; d] of dimension nx + nd:
+  //   kInputDisturbance: x_{k+1} = f(x_k, u_k + d_k)  => dA/dd = B_nom
+  //   kStateDisturbance: x_{k+1} = f(x_k, u_k) + Bd d => dA/dd = Bd
+  //   d_{k+1} = gamma * d_k  (leaky integrator / random walk when gamma == 1)
   DiscreteDynamics aug_dyn(
       na, nu,
       [state](double t, const ConstVectorRef& xi, const ConstVectorRef& u,

@@ -711,6 +711,10 @@ bool LQOCSolver::SolveWithFixedFactorization(const LQOCProblem& problem,
   return SolveRiccati(problem, sol);
 }
 
+// Closed-loop Riccati forward sweep from dx_0 = 0:
+//   du_k     = lv_k + L_k * dx_k
+//   dx_{k+1} = b_k + A_k * dx_k + B_k * du_k
+//   lam_k    = sv_k + S_k * dx_k   (Lagrange multipliers of dynamics)
 void LQOCSolver::RunRiccatiForwardPass(const LQOCProblem& p,
                                        LQOCProblem::Solution& sol) {
   const int N = p.horizon;
@@ -730,6 +734,13 @@ void LQOCSolver::RunRiccatiForwardPass(const LQOCProblem& p,
   sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
 }
 
+// Unconstrained LQR / finite-horizon Riccati backward sweep followed by
+// forward rollout. Recursively eliminates du_k by factoring
+//   H_k = R_k + B_k^T S_{k+1} B_k + reg * I,
+//   G_k = P_k + B_k^T S_{k+1} A_k,
+//   gv_k = r_k + B_k^T (sv_{k+1} + S_{k+1} b_k),
+// giving L_k = -H_k^{-1} G_k, lv_k = -H_k^{-1} gv_k, and quadratic value update
+// S_k, sv_k. Caches LLT factorizations and gains for SolveRiccatiRHS().
 bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
                               LQOCProblem::Solution& sol) {
   const int nx = p.nx;
@@ -808,6 +819,9 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
   return true;
 }
 
+// Fast O(N) RHS-only Riccati back-substitution reusing cached Cholesky
+// factors h_llt_k_ and gains L_k_ when only linear terms (b_k, q_k, r_k) change
+// (e.g., GNMS Second-Order Correction steps).
 bool LQOCSolver::SolveRiccatiRHS(const LQOCProblem& p,
                                  LQOCProblem::Solution& sol) {
   const int N = p.horizon;
@@ -831,6 +845,10 @@ bool LQOCSolver::SolveRiccatiRHS(const LQOCProblem& p,
   return true;
 }
 
+// Factors only the free-control principal submatrix of H_ (indices where
+// box_act_[k][i] == 0). Clamped indices are masked with zeros off-diagonal
+// and 1.0 on the diagonal so fixed-size Cholesky solves leave clamped
+// rows cleanly decoupled.
 bool LQOCSolver::FactorBoxFreeSubspace(int k, double base_reg) {
   const int nu = nu_;
   auto& llt = h_llt_k_[k];
@@ -898,6 +916,12 @@ bool LQOCSolver::FactorBoxFreeSubspace(int k, double base_reg) {
   return false;
 }
 
+// Custom active-set solver for input-box-constrained LQOC problems
+// (du_lb[k] <= du_k <= du_ub[k], no state/path constraints):
+//   Phase 1: Primal-Dual Active Set (Semi-Smooth Newton) alternating Riccati
+//            sweeps on the free subspace with KKT sign flips and anti-cycling.
+//   Phase 2: Monotonic feasible active-set polish if PDAS detects an active-set
+//   cycle.
 bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
                                  LQOCProblem::Solution& sol) {
   const int nx = p.nx;
@@ -1013,6 +1037,10 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
     return true;
   };
 
+  // Adjoint backward pass evaluating state costates box_lam_ and control
+  // reduced gradients box_gu_ = dL / d(du_k) for KKT complementarity checks:
+  //   free:  box_gu_k(i) == 0,  lower-active: box_gu >= 0,  upper-active:
+  //   box_gu <= 0.
   auto eval_duals = [&](const std::vector<Vector>& dx_vec,
                         const std::vector<Vector>& du_vec) {
     box_lam_[N].noalias() = p.Q[N] * dx_vec[N];
@@ -1484,6 +1512,9 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     d_ocp_qp_ipm_get_ric_K(&w.qp, &w.arg, &w.ws, k, sol.L[k].data());
   }
 
+  // HPIPM only exposes the feedback gain K_k for k >= 1 (x_0 is fixed in its
+  // OCP QP convention), so recover stage-0 feedback gain from Cholesky factor
+  // Lr_0: L_0 = -(Lr_0 * Lr_0^T)^{-1} * (P_0 + B_0^T P_1 A_0).
   if (N >= 1) {
     d_ocp_qp_ipm_get_ric_Lr(&w.qp, &w.arg, &w.ws, 0, w.ric_Lr0.data());
     w.ric_Lr0_inv = w.I_nu;
