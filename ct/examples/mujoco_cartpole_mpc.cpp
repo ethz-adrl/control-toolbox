@@ -1,3 +1,12 @@
+/// @file mujoco_cartpole_mpc.cpp
+/// @brief Minimal example: Closed-loop MPC on a MuJoCo XML cart-pole via
+///        ct::MuJoCoDynamics (mj_step + mjd_transitionFD).
+///
+/// Build & run:
+///   cmake --preset ct && cmake --build --preset ct --target
+///   ct_ex_mujoco_cartpole_mpc
+///   ./build/ct/ct/ct_ex_mujoco_cartpole_mpc
+
 #include <cmath>
 #include <iostream>
 

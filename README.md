@@ -4,40 +4,71 @@ Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and e
 
 > **For AI coding agents:** See [AGENTS.md](AGENTS.md), [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md), and [llms.txt](llms.txt).
 
-## Gallery: Zero-to-MPC & Multi-Body Robotics
+## Examples
+
+All flagship examples follow a consistent, self-documenting structure (`Config` block at the top, numbered setup stages, `--help`, and `--csv` export) so both humans and agents can read, run, and modify them in minutes.
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/media/anymal_canyon.gif" alt="ANYmal C 1.1m Canyon Leap"/><br/>
-      <b>ANYmal C 1.1m Canyon Leap (37-state, 12-DOF)</b><br/>
-      <code>ct::pinocchio</code> ABA + analytical contact derivatives (<code>21.66 s</code> total)
+      <a href="ct/examples/05_anymal_canyon_jump.cpp"><img src="docs/media/anymal_canyon.gif" alt="ANYmal C 1.1m Canyon Leap"/></a><br/>
+      <b>05 · ANYmal C 1.1 m Canyon Leap</b> (<a href="ct/examples/05_anymal_canyon_jump.cpp">C++</a>)<br/>
+      37-state floating base · <code>ct::pinocchio</code> ABA + analytical contact derivs (<code>21.5 s</code>)
     </td>
     <td align="center" width="50%">
-      <img src="docs/media/dual_arm_bimanual.gif" alt="15-DOF G1 Dual-Arm Bimanual GNMS"/><br/>
-      <b>Unitree G1 Switched-System Handover (15-DOF)</b><br/>
-      2.0 kg payload <code>FromSwitched</code> transfer in <code>192 ms</code>
+      <a href="ct/examples/04_dual_arm_bimanual_mpc.cpp"><img src="docs/media/dual_arm_bimanual.gif" alt="15-DOF G1 Switched-System Handover"/></a><br/>
+      <b>04 · Unitree G1 Switched-System Handover</b> (<a href="ct/examples/04_dual_arm_bimanual_mpc.cpp">C++</a> · <a href="ct/python/examples/04_dual_arm_handover.py">Python</a>)<br/>
+      15-DOF upper body · <code>FromSwitched</code> 2.0 kg payload transfer (<code>192 ms</code>)
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/media/panda_mpc.gif" alt="Franka Panda Task-Space MPC"/><br/>
-      <b>Franka Emika Panda SE(3) MPC (7-DOF)</b><br/>
-      Receding-horizon <code>GnmsMPC</code> at <code>1.33 ms/step</code>, <code>1.28 cm</code> error
+      <a href="ct/examples/03_panda_taskspace_mpc.cpp"><img src="docs/media/panda_mpc.gif" alt="Franka Panda Task-Space MPC"/></a><br/>
+      <b>03 · Franka Panda SE(3) MPC</b> (<a href="ct/examples/03_panda_taskspace_mpc.cpp">C++</a> · <a href="ct/python/examples/03_panda_taskspace_mpc.py">Python</a>)<br/>
+      7-DOF arm · <code>TaskSpacePoseTimeVarying</code> + <code>GnmsMPC</code> (<code>1.3 ms/step</code>, <code>1.3 cm</code> error)
     </td>
     <td align="center" width="50%">
-      <img src="docs/media/quadrotor_load.gif" alt="Quadrotor with Slung Load"/><br/>
-      <b>Quadrotor + Cable-Suspended Payload (16-state)</b><br/>
-      Agile 3D transport & swing suppression in <code>78.6 ms</code>
+      <a href="ct/examples/02_quadrotor_swung_load.cpp"><img src="docs/media/quadrotor_load.gif" alt="Quadrotor with Slung Load"/></a><br/>
+      <b>02 · Quadrotor + Cable-Suspended Load</b> (<a href="ct/examples/02_quadrotor_swung_load.cpp">C++</a>)<br/>
+      16-state coupled Euler-Lagrange ODE · multi-threaded <code>GNMS</code> (<code>78 ms</code>)
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="docs/media/pendulum_mpc.gif" alt="Zero-to-MPC Pendulum Swing-Up" width="72%"/><br/>
-      <b>Zero-to-MPC Pendulum Swing-Up</b> — <code>GnmsMPC</code> at <code>0.11 ms/step</code>
+      <a href="ct/examples/01_zero_to_mpc_pendulum.cpp"><img src="docs/media/pendulum_mpc.gif" alt="Zero-to-MPC Pendulum Swing-Up" width="72%"/></a><br/>
+      <b>01 · Pendulum Swing-Up MPC</b> (<a href="ct/examples/01_zero_to_mpc_pendulum.cpp">C++</a> · <a href="ct/python/examples/01_zero_to_mpc_pendulum.py">Python</a>) — <code>GnmsMPC</code> + <code>BoxRiccati</code> at <code>0.11 ms/step</code>
     </td>
   </tr>
 </table>
+
+### Build & Run Examples
+
+```bash
+# C++ curated examples (each also accepts --csv out.csv and --help)
+cmake --preset ct && cmake --build --preset ct
+./build/ct/ct_ex_01_pendulum_mpc      # Closed-loop pendulum swing-up MPC
+./build/ct/ct_ex_02_quadrotor_load    # 16-state quadrotor + cable-suspended payload
+./build/ct/ct_ex_03_panda_mpc         # 7-DOF Franka Panda SE(3) figure-8 MPC
+./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF Unitree G1 switched-system 2 kg handover
+./build/ct/ct_ex_05_anymal_canyon     # 37-state ANYmal C 1.1 m canyon jump
+
+# Python equivalents (after installing the Python package)
+python3 ct/python/examples/01_zero_to_mpc_pendulum.py
+python3 ct/python/examples/03_panda_taskspace_mpc.py
+python3 ct/python/examples/04_dual_arm_handover.py
+```
+
+| Example | Model (`ct_models`) | Core CT Features Demonstrated | Tunable `Config` Knobs |
+| --- | --- | --- | --- |
+| [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `pendulum` | Standalone C++ header, `GnmsMPC`, `BoxRiccati` bounds | `dt`, `horizon`, `torque_limit`, `q_*` |
+| [`02_quadrotor_swung_load.cpp`](ct/examples/02_quadrotor_swung_load.cpp) | `quadrotor_with_load` | 16-state coupled ODE, multi-threaded `GNMS`, `HPIPM` | `goal_x/y/z`, `horizon`, `u_lb/u_ub` |
+| [`03_panda_taskspace_mpc.cpp`](ct/examples/03_panda_taskspace_mpc.cpp) | `panda` | `PinocchioDynamics`, `TaskSpacePoseTimeVarying`, `GnmsMPC` | `w_lissajous`, `q_pos`, `q_rot`, `horizon` |
+| [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | `FromUrdfString`, `FromSwitched`, `PhaseSequence`, `RBFGauss` | `payload_mass_kg`, `t_handover`, `q_meet` |
+| [`05_anymal_canyon_jump.cpp`](ct/examples/05_anymal_canyon_jump.cpp) | `anymal_c` | Free-flyer Pinocchio ABA, `TerrainKind::kCanyon`, `StateBarrier` | `canyon_x0/x1`, `x_land`, `t_takeoff/land` |
+
+Minimal single-file starters are also included in `ct/examples/`: [`lqr_pendulum.cpp`](ct/examples/lqr_pendulum.cpp) (`ct_ex_lqr_pendulum`), [`ilqr_box_pendulum.cpp`](ct/examples/ilqr_box_pendulum.cpp) (`ct_ex_ilqr_box_pendulum`), and [`mujoco_cartpole_mpc.cpp`](ct/examples/mujoco_cartpole_mpc.cpp) (`ct_ex_mujoco_cartpole_mpc`).
+
+> **Pinocchio vs Legacy RobCoGen Performance:** On the 2.6 s (`N = 260`) quadruped 1.1 m canyon jump benchmark, `PinocchioDynamics` loading `anymal_c.urdf` at runtime with analytical `computeABADerivatives` + analytical contact derivatives solves in **`~21.5 s`** vs **`35.72 s`** for the earlier compiled RobCoGen + finite-difference HyQ baseline — faster with zero codegen.
 
 ## Modules
 - **`ct::ct`** (`ct/`): Modern compiled C++20 optimal control core:
@@ -51,29 +82,6 @@ Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and e
 - **`ct` Python package**: `nanobind` bindings for NumPy with `.pyi` stubs plus `ct.compile_ode` / `ct.compile_discrete_dynamics` (supports `auto_jacobian=True`).
 - **`ct-solve`**: Standalone zero-dependency JSON CLI for `lqr`, `dlqr`, and `lqoc`.
 - **`ct::core` & `ct::optcon`**: Legacy fixed-dimension templated modules behind `-DCT_BUILD_LEGACY=ON`.
-
-## Zero to MPC: 5 Curated Starting Points
-
-Build and run all 5 curated examples (or start directly from their Python equivalents in [`ct/python/examples/`](ct/python/examples/)):
-
-```bash
-cmake --preset ct && cmake --build --preset ct
-./build/ct/ct_ex_01_pendulum_mpc      # Closed-loop swing-up MPC (0.11 ms/step)
-./build/ct/ct_ex_02_quadrotor_load    # 16-state coupled quadrotor + cable payload
-./build/ct/ct_ex_03_panda_mpc         # 7-DOF Franka Panda SE(3) TaskSpacePose MPC
-./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF G1 switched-system 2kg payload handover
-./build/ct/ct_ex_05_anymal_canyon     # 37-state ANYmal C 1.1m canyon jump
-```
-
-| Example | Model (`ct_models`) | Engine & Algorithm | Measured Result |
-| --- | --- | --- | --- |
-| [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `pendulum` | Standalone C++ header + `GnmsMPC` (`BoxRiccati`) | `0.111 ms/step`, upright within `0.0001 rad` |
-| [`02_quadrotor_swung_load.cpp`](ct/examples/02_quadrotor_swung_load.cpp) | `quadrotor_with_load` | 16-state Euler-Lagrange cable ODE + `GNMS` | `78.6 ms` (37 iters), `0.92 cm` pos err, `0.014 rad` swing |
-| [`03_panda_taskspace_mpc.cpp`](ct/examples/03_panda_taskspace_mpc.cpp) | `panda` | `PinocchioDynamics` + `TaskSpacePoseTimeVarying` + `GnmsMPC` | `1.33 ms/step`, `1.28 cm` SE(3) figure-8 error |
-| [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | `FromSwitched` 2.0 kg Pinocchio modes + `GNMS` | `192 ms` (21 iters), `7.3 mm` handover gap, `3.9 cm` dropoff err |
-| [`05_anymal_canyon_jump.cpp`](ct/examples/05_anymal_canyon_jump.cpp) | `anymal_c` | 37-state URDF + `Pinocchio` ABA + analytical contact derivs | **`21.66 s`** (160 iters), `def = 0.041`, `||x_cl - x*|| = 1.73e-6` |
-
-> **Pinocchio vs Legacy RobCoGen Performance:** On the 2.6 s (`N = 260`) quadruped 1.1 m canyon jump benchmark, `PinocchioDynamics` loading `anymal_c.urdf` at runtime with analytical `computeABADerivatives` + analytical contact derivatives solves in **`21.66 s`** (`135.4 ms/iter`) vs **`35.72 s`** (`162.4 ms/iter`) for the earlier compiled RobCoGen + finite-difference HyQ baseline — faster with zero codegen.
 
 ## Model Asset Library (`ct_models`)
 

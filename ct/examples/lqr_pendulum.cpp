@@ -1,3 +1,11 @@
+/// @file lqr_pendulum.cpp
+/// @brief Minimal example: Infinite-horizon LQR stabilization of an inverted
+///        pendulum simulated with RK4Integrator.
+///
+/// Build & run:
+///   cmake --preset ct && cmake --build --preset ct --target ct_ex_lqr_pendulum
+///   ./build/ct/ct/ct_ex_lqr_pendulum
+
 #include <cmath>
 #include <iostream>
 

@@ -1,3 +1,12 @@
+/// @file ilqr_box_pendulum.cpp
+/// @brief Minimal example: Input-bounded iLQR pendulum swing-up via
+///        RK4Integrator::AsDiscreteDynamics and SetInputBounds.
+///
+/// Build & run:
+///   cmake --preset ct && cmake --build --preset ct --target
+///   ct_ex_ilqr_box_pendulum
+///   ./build/ct/ct/ct_ex_ilqr_box_pendulum
+
 #include <cmath>
 #include <iostream>
 
