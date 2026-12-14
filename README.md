@@ -110,7 +110,7 @@ include(FetchContent)
 FetchContent_Declare(
   ct
   GIT_REPOSITORY https://github.com/ethz-adrl/control-toolbox.git
-  GIT_TAG v4-modernize
+  GIT_TAG v4.0.1-beta
   SOURCE_SUBDIR ct
 )
 FetchContent_MakeAvailable(ct)
