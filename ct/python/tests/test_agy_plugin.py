@@ -82,14 +82,20 @@ def test_plugin_manifest_and_portability() -> None:
     assert "CostModel::Quadratic" in rules_text
     assert "/Users/" not in rules_text and "/home/" not in rules_text
 
+    viewer_html = (PLUGIN_DIR / "ui" / "viewer.html").read_text(encoding="utf-8")
+    assert "ui/initialize" in viewer_html and "ui/notifications/tool-result" in viewer_html
+    assert 'src="http' not in viewer_html and 'href="http' not in viewer_html
+
 
 def test_mcp_handshake_and_offline_tools() -> None:
-    """Verify initialize, tools/list, ct_inspect_env, ct_list_models, and codegen."""
+    """Verify initialize, resources, tools/list _meta, ct_inspect_env, ct_list_models, and codegen."""
     responses = _rpc_session([
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "ping"},
         {"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+        {"jsonrpc": "2.0", "id": 9, "method": "resources/list"},
+        {"jsonrpc": "2.0", "id": 10, "method": "resources/read", "params": {"uri": "ui://control-toolbox/viewer.html"}},
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "ct_inspect_env", "arguments": {}}},
         {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "ct_list_models", "arguments": {}}},
         {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "ct_codegen_template", "arguments": {"system": "cartpole", "language": "python"}}},
@@ -98,6 +104,7 @@ def test_mcp_handshake_and_offline_tools() -> None:
     ])
     by_id = {r["id"]: r for r in responses}
     assert by_id[1]["result"]["serverInfo"]["name"] == "control-toolbox-mcp"
+    assert "resources" in by_id[1]["result"]["capabilities"]
     assert by_id[2]["result"] == {}
 
     tool_names = [t["name"] for t in by_id[3]["result"]["tools"]]
@@ -110,6 +117,18 @@ def test_mcp_handshake_and_offline_tools() -> None:
         "ct_solve_gnms",
         "ct_codegen_template",
     ]
+    tools_by_name = {t["name"]: t for t in by_id[3]["result"]["tools"]}
+    for ui_tool in ("ct_list_models", "ct_solve_lqoc", "ct_solve_gnms"):
+        assert tools_by_name[ui_tool]["_meta"]["ui"]["resourceUri"] == "ui://control-toolbox/viewer.html"
+    assert tools_by_name["ct_list_models"]["_meta"]["com.google.antigravity/ui"]["entrypoints"][0]["type"] == "aux_pane"
+
+    res_list = by_id[9]["result"]["resources"]
+    assert res_list[0]["uri"] == "ui://control-toolbox/viewer.html"
+    assert res_list[0]["mimeType"] == "text/html;profile=mcp-app"
+    res_read = by_id[10]["result"]["contents"][0]
+    assert res_read["mimeType"] == "text/html;profile=mcp-app"
+    assert "<title>Control Toolbox Viewer</title>" in res_read["text"]
+    assert len(res_read["text"].encode("utf-8")) < 10 * 1024 * 1024
 
     env_info = json.loads(by_id[4]["result"]["content"][0]["text"])
     assert Path(env_info["repo_root"]) == REPO_ROOT
@@ -118,6 +137,8 @@ def test_mcp_handshake_and_offline_tools() -> None:
     models_info = json.loads(by_id[5]["result"]["content"][0]["text"])
     names = {m["name"] for m in models_info["models"]}
     assert {"pendulum", "double_pendulum", "panda", "anymal_c"}.issubset(names)
+    assert by_id[5]["result"]["structuredContent"]["kind"] == "models"
+    assert len(by_id[5]["result"]["structuredContent"]["models"]) == len(models_info["models"])
 
     tmpl = json.loads(by_id[6]["result"]["content"][0]["text"])
     assert "ct.compile_ode" in tmpl["code"]
@@ -309,6 +330,8 @@ def test_mcp_validate_ode_and_solve_gnms() -> None:
     assert len(gnms_res["x_trajectory"]) == 31
     assert len(gnms_res["u_trajectory"]) == 30
     assert sum(v * v for v in gnms_res["x_trajectory"][-1]) < 1e-2
+    assert by_id[4]["result"]["structuredContent"]["kind"] == "gnms"
+    assert by_id[4]["result"]["structuredContent"]["u_lb"] == [-8.0]
 
     tmpl = json.loads(by_id[5]["result"]["content"][0]["text"])
     exec(compile(tmpl["code"], "<ct_codegen_template>", "exec"), {})

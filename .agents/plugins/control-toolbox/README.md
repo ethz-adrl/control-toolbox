@@ -7,6 +7,7 @@ An Antigravity plugin bundling **Control Toolbox v4 (`ct`)** domain skills and a
 - `plugin.json` — Plugin manifest, metadata, and starter prompts.
 - `rules/AGENTS.md` — Always-on CT v4 API guardrails and MCP tool preferences.
 - `skills/control-toolbox/SKILL.md` — Progressive-disclosure solver selection, zero-GIL `compile_ode`/AutoDiff, cost/activation, and RTI MPC playbook.
+- `ui/viewer.html` — Self-contained MCP App (`ui://control-toolbox/viewer.html`, MIME `text/html;profile=mcp-app`) rendering inline trajectory/bounds plots for `ct_solve_gnms`/`ct_solve_lqoc` and a side-pane (`aux_pane`) robot model inspector for `ct_list_models`.
 - `mcp_config.json`, `mcp/launch.py`, & `mcp/server.py` — Portable MCP stdio server with virtualenv auto-detection exposing:
   - `ct_inspect_env`: Checks available `ct` Python extensions (`HAS_MUJOCO`, `HAS_IPOPT`, `HAS_PINOCCHIO`), `ct-solve`, and model assets.
   - `ct_list_models`: Lists bundled URDF/MJCF robot assets (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`) with parsed DOF/joint counts.

@@ -35,6 +35,18 @@ DEFAULT_MODEL_NAMES = (
     "humanoid_dual_arm",
 )
 
+VIEWER_URI = "ui://control-toolbox/viewer.html"
+VIEWER_MIME = "text/html;profile=mcp-app"
+VIEWER_PATH = Path(__file__).resolve().parents[1] / "ui" / "viewer.html"
+
+
+def _load_viewer_html() -> str:
+    """Load the self-contained MCP App HTML document."""
+    override = os.environ.get("CT_VIEWER_HTML")
+    if override and Path(override).is_file():
+        return Path(override).read_text(encoding="utf-8")
+    return VIEWER_PATH.read_text(encoding="utf-8")
+
 
 def _repo_root() -> Path | None:
     """Infer repository root when running from <repo>/.agents/plugins/control-toolbox."""
@@ -635,6 +647,14 @@ TOOLS: list[dict[str, Any]] = [
             },
             "additionalProperties": False,
         },
+        "_meta": {
+            "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
+            "com.google.antigravity/ui": {
+                "entrypoints": [
+                    {"type": "aux_pane", "title": "CT Models & Viewer"}
+                ]
+            },
+        },
     },
     {
         "name": "ct_solve_lqr",
@@ -677,6 +697,9 @@ TOOLS: list[dict[str, Any]] = [
                 "x_ub": {"type": "array", "items": {"type": "number"}},
             },
             "additionalProperties": False,
+        },
+        "_meta": {
+            "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
         },
     },
     {
@@ -744,6 +767,9 @@ TOOLS: list[dict[str, Any]] = [
             },
             "additionalProperties": False,
         },
+        "_meta": {
+            "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
+        },
     },
     {
         "name": "ct_codegen_template",
@@ -776,6 +802,27 @@ def _send_response(msg: dict[str, Any]) -> None:
     sys.stdout.flush()
 
 
+def _structured_content(name: str, data: dict[str, Any], args: dict[str, Any]) -> dict[str, Any] | None:
+    """Build structuredContent payloads for MCP App tools."""
+    if name == "ct_list_models":
+        return {"kind": "models", **data}
+    if name in ("ct_solve_lqoc", "ct_solve_gnms"):
+        kind = "lqoc" if name == "ct_solve_lqoc" else "gnms"
+        out: dict[str, Any] = {
+            "kind": kind,
+            **data,
+            "horizon": args.get("horizon"),
+            "dt": args.get("dt"),
+            "u_lb": args.get("u_lb"),
+            "u_ub": args.get("u_ub"),
+            "x_lb": args.get("x_lb"),
+            "x_ub": args.get("x_ub"),
+            "solve_args": args,
+        }
+        return out
+    return None
+
+
 def _handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
     """Dispatch a single JSON-RPC request; return None for notifications."""
     method = req.get("method")
@@ -792,14 +839,55 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
             "id": req_id,
             "result": {
                 "protocolVersion": proto,
-                "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": "control-toolbox-mcp", "version": "0.1.0"},
+                "capabilities": {
+                    "tools": {"listChanged": False},
+                    "resources": {"listChanged": False},
+                },
+                "serverInfo": {"name": "control-toolbox-mcp", "version": "0.2.0"},
             },
         }
     if method == "ping":
         return {"jsonrpc": "2.0", "id": req_id, "result": {}}
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "resources/list":
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "resources": [
+                    {
+                        "uri": VIEWER_URI,
+                        "name": "Control Toolbox Viewer",
+                        "description": "Interactive trajectory, bounds, and robot model inspector UI",
+                        "mimeType": VIEWER_MIME,
+                        "_meta": {"ui": {"prefersBorder": True}},
+                    }
+                ]
+            },
+        }
+    if method == "resources/read":
+        uri = params.get("uri")
+        if uri != VIEWER_URI:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Unknown resource URI: {uri}"},
+            }
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "contents": [
+                    {
+                        "uri": VIEWER_URI,
+                        "mimeType": VIEWER_MIME,
+                        "text": _load_viewer_html(),
+                        "_meta": {"ui": {"prefersBorder": True}},
+                    }
+                ]
+            },
+        }
     if method == "tools/call":
         name = params.get("name")
         args = params.get("arguments") or {}
@@ -811,13 +899,17 @@ def _handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
             }
         try:
             data = HANDLERS[name](args)
+            res_obj: dict[str, Any] = {
+                "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+                "isError": False,
+            }
+            structured = _structured_content(name, data, args)
+            if structured is not None:
+                res_obj["structuredContent"] = structured
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
-                "result": {
-                    "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
-                    "isError": False,
-                },
+                "result": res_obj,
             }
         except Exception as exc:
             return {

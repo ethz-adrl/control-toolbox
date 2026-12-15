@@ -1,0 +1,1199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Control Toolbox Viewer</title>
+  <style>
+    :root {
+      --bg-1: var(--color-background-primary, var(--background, #ffffff));
+      --bg-2: var(--color-background-secondary, var(--card, #f6f8fa));
+      --bg-3: var(--color-background-tertiary, var(--sidebar, #eef2f6));
+      --fg-1: var(--color-text-primary, var(--foreground, #111827));
+      --fg-2: var(--color-text-secondary, var(--muted-foreground, #4b5563));
+      --fg-3: var(--color-text-tertiary, var(--muted-foreground, #6b7280));
+      --border: var(--color-border-primary, var(--card-border, #d0d7de));
+      --border-2: var(--color-border-secondary, var(--border, #e5e7eb));
+      --accent: var(--color-background-info, var(--primary, #0ea5e9));
+      --accent-fg: var(--color-text-info, var(--accent, #0284c7));
+      --ok-bg: rgba(16, 185, 129, 0.14);
+      --ok-fg: var(--color-text-success, var(--success, #059669));
+      --warn-bg: rgba(245, 158, 11, 0.14);
+      --warn-fg: var(--color-text-warning, var(--warning, #d97706));
+      --err-bg: rgba(239, 68, 68, 0.14);
+      --err-fg: var(--color-text-danger, var(--error, #dc2626));
+      --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --c0: var(--chart-1, #0284c7);
+      --c1: var(--chart-2, #059669);
+      --c2: var(--chart-3, #d97706);
+      --c3: var(--chart-4, #7c3aed);
+      --c4: var(--chart-5, #db2777);
+      --c5: var(--chart-6, #0d9488);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      html:not([data-theme="light"]):not(.light) {
+        --bg-1: var(--color-background-primary, var(--background, #0f141c));
+        --bg-2: var(--color-background-secondary, var(--card, #161d28));
+        --bg-3: var(--color-background-tertiary, var(--sidebar, #1f2937));
+        --fg-1: var(--color-text-primary, var(--foreground, #f3f4f6));
+        --fg-2: var(--color-text-secondary, var(--muted-foreground, #cbd5e1));
+        --fg-3: var(--color-text-tertiary, var(--muted-foreground, #94a3b8));
+        --border: var(--color-border-primary, var(--card-border, #2b3648));
+        --border-2: var(--color-border-secondary, var(--border, #232d3d));
+        --accent-fg: var(--color-text-info, var(--accent, #38bdf8));
+        --ok-fg: var(--color-text-success, var(--success, #34d399));
+        --warn-fg: var(--color-text-warning, var(--warning, #fbbf24));
+        --err-fg: var(--color-text-danger, var(--error, #f87171));
+        --c0: var(--chart-1, #38bdf8);
+        --c1: var(--chart-2, #34d399);
+        --c2: var(--chart-3, #fbbf24);
+        --c3: var(--chart-4, #a78bfa);
+        --c4: var(--chart-5, #f472b6);
+        --c5: var(--chart-6, #2dd4bf);
+      }
+    }
+
+    html[data-theme="dark"] {
+      --bg-1: var(--color-background-primary, #0f141c);
+      --bg-2: var(--color-background-secondary, #161d28);
+      --bg-3: var(--color-background-tertiary, #1f2937);
+      --fg-1: var(--color-text-primary, #f3f4f6);
+      --fg-2: var(--color-text-secondary, #cbd5e1);
+      --fg-3: var(--color-text-tertiary, #94a3b8);
+      --border: var(--color-border-primary, #2b3648);
+      --border-2: var(--color-border-secondary, #232d3d);
+      --accent-fg: var(--color-text-info, #38bdf8);
+      --ok-fg: var(--color-text-success, #34d399);
+      --warn-fg: var(--color-text-warning, #fbbf24);
+      --err-fg: var(--color-text-danger, #f87171);
+      --c0: #38bdf8;
+      --c1: #34d399;
+      --c2: #fbbf24;
+      --c3: #a78bfa;
+      --c4: #f472b6;
+      --c5: #2dd4bf;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: var(--bg-1);
+      color: var(--fg-1);
+      font-family: var(--font);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .app {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      max-width: 1100px;
+      margin: 0 auto;
+    }
+
+    .topbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 10px 12px;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .brand-mark {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      background: #0f172a;
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+
+    .title {
+      font-weight: 600;
+      font-size: 14px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .subtitle {
+      font-size: 12px;
+      color: var(--fg-3);
+    }
+
+    .tabs {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .tab-btn, .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-1);
+      color: var(--fg-2);
+      font-family: var(--font);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+
+    .tab-btn:hover, .btn:hover {
+      background: var(--bg-3);
+      color: var(--fg-1);
+    }
+
+    .tab-btn.active {
+      background: var(--accent-fg);
+      border-color: var(--accent-fg);
+      color: #ffffff;
+    }
+
+    .btn-primary {
+      background: var(--accent-fg);
+      border-color: var(--accent-fg);
+      color: #ffffff;
+    }
+
+    .btn-primary:hover {
+      opacity: 0.92;
+      background: var(--accent-fg);
+      color: #ffffff;
+    }
+
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.02em;
+    }
+    .badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
+    .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
+    .badge-err { background: var(--err-bg); color: var(--err-fg); }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+      gap: 8px;
+    }
+
+    .kpi {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+
+    .kpi-label {
+      font-size: 11px;
+      color: var(--fg-3);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .kpi-val {
+      font-family: var(--mono);
+      font-size: 14px;
+      font-weight: 600;
+      margin-top: 2px;
+      color: var(--fg-1);
+    }
+
+    .panel {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px;
+    }
+
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      font-size: 12px;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      user-select: none;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid transparent;
+    }
+
+    .legend-item:hover { background: var(--bg-3); }
+    .legend-item.muted { opacity: 0.4; }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      flex-shrink: 0;
+    }
+
+    .charts-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 780px) {
+      .charts-grid.two-col {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+
+    .svg-wrap {
+      width: 100%;
+      overflow: hidden;
+      position: relative;
+    }
+
+    svg.chart {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+
+    .readout {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--fg-2);
+      padding: 6px 8px;
+      background: var(--bg-1);
+      border: 1px solid var(--border-2);
+      border-radius: 6px;
+      margin-top: 6px;
+      min-height: 28px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .controls-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: end;
+    }
+
+    .field {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      min-width: 100px;
+    }
+
+    .field label {
+      font-size: 11px;
+      color: var(--fg-3);
+      font-weight: 500;
+    }
+
+    .field input, .field select {
+      background: var(--bg-1);
+      color: var(--fg-1);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 5px 8px;
+      font-family: var(--mono);
+      font-size: 12px;
+    }
+
+    .model-layout {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 10px;
+    }
+
+    @media (min-width: 720px) {
+      .model-layout {
+        grid-template-columns: 280px 1fr;
+      }
+    }
+
+    .model-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .model-card {
+      text-align: left;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg-1);
+      color: var(--fg-1);
+      cursor: pointer;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      font-family: var(--font);
+    }
+
+    .model-card:hover { background: var(--bg-3); }
+    .model-card.selected {
+      border-color: var(--accent-fg);
+      background: var(--bg-3);
+    }
+
+    .mono { font-family: var(--mono); }
+    .muted-text { color: var(--fg-3); font-size: 12px; }
+
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 6px;
+    }
+
+    .chip {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: var(--bg-3);
+      border: 1px solid var(--border);
+      color: var(--fg-2);
+    }
+
+    .path-box {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 6px 8px;
+      background: var(--bg-1);
+      border: 1px solid var(--border-2);
+      border-radius: 6px;
+      word-break: break-all;
+      color: var(--fg-2);
+    }
+
+    .actions-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 10px;
+    }
+
+    .empty {
+      padding: 24px 16px;
+      text-align: center;
+      color: var(--fg-3);
+    }
+  </style>
+</head>
+<body>
+  <div class="app" id="app-root">
+    <div class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 64 64" fill="none">
+            <line x1="12" y1="50" x2="52" y2="50" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
+            <line x1="14" y1="12" x2="14" y2="52" stroke="#64748b" stroke-width="4" stroke-linecap="round"/>
+            <path d="M16 24 C26 12, 34 44, 50 30" stroke="#38bdf8" stroke-width="5" stroke-linecap="round"/>
+          </svg>
+        </div>
+        <div style="min-width:0">
+          <div class="title" id="header-title">Control Toolbox v4 Viewer</div>
+          <div class="subtitle" id="header-sub">Waiting for solver or model payload...</div>
+        </div>
+      </div>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="trajectory">Trajectory &amp; Bounds</button>
+        <button class="tab-btn" data-tab="models">Robot Models</button>
+      </div>
+    </div>
+
+    <div id="view-trajectory"></div>
+    <div id="view-models" style="display:none"></div>
+  </div>
+
+  <script>
+    (function () {
+      const COLORS = [
+        "var(--c0)", "var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"
+      ];
+
+      const state = {
+        activeTab: "trajectory",
+        trajData: null,
+        modelsData: null,
+        selectedModel: null,
+        modelFilter: "",
+        mutedX: new Set(),
+        mutedU: new Set(),
+        hoverStep: null,
+        hostCaps: {},
+        connected: false,
+        busy: false,
+        statusMsg: "",
+      };
+
+      // --- MCP Apps SEP-1865 JSON-RPC 2.0 over postMessage ---
+      let nextRpcId = 1;
+      const pendingRpc = new Map();
+
+      function postJsonRpc(msg) {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(msg, "*");
+        }
+      }
+
+      function sendRequest(method, params) {
+        const id = nextRpcId++;
+        return new Promise((resolve, reject) => {
+          pendingRpc.set(id, { resolve, reject });
+          postJsonRpc({ jsonrpc: "2.0", id, method, params: params || {} });
+          setTimeout(() => {
+            if (pendingRpc.has(id)) {
+              pendingRpc.delete(id);
+              reject(new Error("Host RPC timeout for " + method));
+            }
+          }, 15000);
+        });
+      }
+
+      function sendNotification(method, params) {
+        postJsonRpc({ jsonrpc: "2.0", method, params: params || {} });
+      }
+
+      function applyHostContext(ctx) {
+        if (!ctx || typeof ctx !== "object") return;
+        if (ctx.theme === "dark" || ctx.theme === "light") {
+          document.documentElement.setAttribute("data-theme", ctx.theme);
+        }
+        const vars = ctx.styles && ctx.styles.variables;
+        if (vars && typeof vars === "object") {
+          const root = document.documentElement.style;
+          for (const [k, v] of Object.entries(vars)) {
+            if (typeof v === "string") root.setProperty(k, v);
+          }
+        }
+      }
+
+      function ingestPayload(payload) {
+        if (!payload || typeof payload !== "object") return;
+        if (payload.models && Array.isArray(payload.models)) {
+          state.modelsData = payload;
+          if (!state.selectedModel && payload.models.length > 0) {
+            state.selectedModel = payload.models[0].name;
+          }
+          if (!state.trajData) state.activeTab = "models";
+        }
+        if (payload.kind === "gnms" || payload.kind === "lqoc" ||
+            Array.isArray(payload.x_trajectory) || Array.isArray(payload.dx)) {
+          state.trajData = normalizeTrajectory(payload);
+          state.mutedX.clear();
+          state.mutedU.clear();
+          state.hoverStep = null;
+          state.activeTab = "trajectory";
+        }
+        render();
+      }
+
+      function normalizeTrajectory(raw) {
+        const isLqoc = raw.kind === "lqoc" || (Array.isArray(raw.dx) && !Array.isArray(raw.x_trajectory));
+        const xTraj = isLqoc ? (raw.dx || []) : (raw.x_trajectory || []);
+        const uTraj = isLqoc ? (raw.du || []) : (raw.u_trajectory || []);
+        const dt = typeof raw.dt === "number" && raw.dt > 0 ? raw.dt : 1.0;
+        return {
+          kind: isLqoc ? "lqoc" : "gnms",
+          title: isLqoc ? "LQOCSolver Trajectory" : `GNMS (${raw.mode || "offline"}) Trajectory`,
+          backend: raw.backend || "ct",
+          converged: Boolean(raw.converged),
+          iterations: raw.iterations != null ? raw.iterations : null,
+          cost: raw.final_cost != null ? raw.final_cost : raw.cost,
+          initialCost: raw.initial_cost != null ? raw.initial_cost : null,
+          defectL1: raw.final_defect_l1 != null ? raw.final_defect_l1 : null,
+          maxViol: raw.max_constraint_violation != null ? raw.max_constraint_violation : null,
+          solveMs: raw.solve_time_ms != null ? raw.solve_time_ms : null,
+          dt,
+          horizon: raw.horizon != null ? raw.horizon : Math.max(0, xTraj.length - 1),
+          xTraj,
+          uTraj,
+          xLb: raw.x_lb || null,
+          xUb: raw.x_ub || null,
+          uLb: raw.u_lb || null,
+          uUb: raw.u_ub || null,
+          solveArgs: raw.solve_args || null,
+        };
+      }
+
+      window.addEventListener("message", (event) => {
+        const msg = event.data;
+        if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
+
+        if (msg.id != null && pendingRpc.has(msg.id)) {
+          const { resolve, reject } = pendingRpc.get(msg.id);
+          pendingRpc.delete(msg.id);
+          if (msg.error) reject(new Error(msg.error.message || "RPC error"));
+          else resolve(msg.result);
+          return;
+        }
+
+        if (msg.method === "ui/notifications/host-context-changed") {
+          applyHostContext(msg.params);
+        } else if (msg.method === "ui/notifications/tool-input") {
+          const args = msg.params && msg.params.arguments;
+          if (args && Object.keys(args).length > 0 && !state.trajData) {
+            state.statusMsg = "Solving...";
+            render();
+          }
+        } else if (msg.method === "ui/notifications/tool-result") {
+          const res = msg.params || {};
+          let parsed = res.structuredContent;
+          if (!parsed && Array.isArray(res.content)) {
+            const textBlock = res.content.find((c) => c && c.type === "text" && c.text);
+            if (textBlock) {
+              try { parsed = JSON.parse(textBlock.text); } catch (_) {}
+            }
+          }
+          state.statusMsg = "";
+          if (parsed) ingestPayload(parsed);
+        }
+      });
+
+      async function connectHost() {
+        if (!(window.parent && window.parent !== window)) return;
+        try {
+          const res = await sendRequest("ui/initialize", {
+            protocolVersion: "2026-01-26",
+            appInfo: { name: "Control Toolbox Viewer", version: "0.2.0" },
+            appCapabilities: {},
+          });
+          state.connected = true;
+          state.hostCaps = (res && res.hostCapabilities) || {};
+          if (res && res.hostContext) applyHostContext(res.hostContext);
+          sendNotification("ui/notifications/initialized", {});
+        } catch (_) {
+          // Graceful standalone fallback when opened directly outside host
+        }
+      }
+
+      // --- Rendering helpers ---
+      function el(tag, attrs, children) {
+        const node = document.createElement(tag);
+        if (attrs) {
+          for (const [k, v] of Object.entries(attrs)) {
+            if (v == null) continue;
+            if (k === "class") node.className = v;
+            else if (k === "style") node.setAttribute("style", v);
+            else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+            else node.setAttribute(k, String(v));
+          }
+        }
+        if (children != null) {
+          const arr = Array.isArray(children) ? children : [children];
+          for (const ch of arr) {
+            if (ch == null) continue;
+            node.appendChild(typeof ch === "string" ? document.createTextNode(ch) : ch);
+          }
+        }
+        return node;
+      }
+
+      function svgEl(tag, attrs) {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        if (attrs) {
+          for (const [k, v] of Object.entries(attrs)) {
+            if (v != null) node.setAttribute(k, String(v));
+          }
+        }
+        return node;
+      }
+
+      function fmtNum(v) {
+        if (v == null || Number.isNaN(v)) return "—";
+        const a = Math.abs(v);
+        if (a !== 0 && (a < 1e-3 || a >= 1e4)) return v.toExponential(2);
+        return Number(v.toFixed(4)).toString();
+      }
+
+      function buildSeriesChart(opts) {
+        const { title, seriesData, labels, dt, lb, ub, stepHold, mutedSet, onToggleMute } = opts;
+        const dim = seriesData.length > 0 ? seriesData[0].length : 0;
+        const nPts = seriesData.length;
+
+        const panel = el("div", { class: "panel" });
+        const head = el("div", { class: "panel-head" });
+        head.appendChild(el("div", { class: "panel-title" }, title));
+
+        const legend = el("div", { class: "legend" });
+        for (let d = 0; d < dim; d++) {
+          const muted = mutedSet.has(d);
+          const item = el(
+            "span",
+            {
+              class: "legend-item" + (muted ? " muted" : ""),
+              onclick: () => { onToggleMute(d); render(); },
+            },
+            [
+              el("span", { class: "swatch", style: `background:${COLORS[d % COLORS.length]}` }),
+              el("span", { class: "mono" }, labels[d] || `ch[${d}]`),
+            ]
+          );
+          legend.appendChild(item);
+        }
+        if (lb || ub) {
+          legend.appendChild(
+            el("span", { class: "legend-item", style: "cursor:default" }, [
+              el("span", { class: "swatch", style: "background:transparent;border:1.5px dashed var(--err-fg)" }),
+              el("span", null, "bounds"),
+            ])
+          );
+        }
+        head.appendChild(legend);
+        panel.appendChild(head);
+
+        if (nPts === 0 || dim === 0) {
+          panel.appendChild(el("div", { class: "empty" }, "No series data available."));
+          return panel;
+        }
+
+        // Compute y-range across active channels + bounds
+        let ymin = Infinity, ymax = -Infinity;
+        for (let d = 0; d < dim; d++) {
+          if (mutedSet.has(d)) continue;
+          for (let k = 0; k < nPts; k++) {
+            const val = seriesData[k][d];
+            if (Number.isFinite(val)) {
+              if (val < ymin) ymin = val;
+              if (val > ymax) ymax = val;
+            }
+          }
+          if (lb && Number.isFinite(lb[d]) && Math.abs(lb[d]) < 1e9) {
+            ymin = Math.min(ymin, lb[d]);
+            ymax = Math.max(ymax, lb[d]);
+          }
+          if (ub && Number.isFinite(ub[d]) && Math.abs(ub[d]) < 1e9) {
+            ymin = Math.min(ymin, ub[d]);
+            ymax = Math.max(ymax, ub[d]);
+          }
+        }
+        if (!Number.isFinite(ymin) || !Number.isFinite(ymax)) {
+          ymin = -1; ymax = 1;
+        }
+        if (Math.abs(ymax - ymin) < 1e-9) {
+          ymin -= 0.5; ymax += 0.5;
+        } else {
+          const pad = 0.08 * (ymax - ymin);
+          ymin -= pad; ymax += pad;
+        }
+
+        const W = 560, H = 220;
+        const M = { l: 52, r: 14, t: 12, b: 28 };
+        const pw = W - M.l - M.r;
+        const ph = H - M.t - M.b;
+        const maxSteps = stepHold ? nPts : Math.max(1, nPts - 1);
+        const sx = (k) => M.l + (k / Math.max(1, maxSteps)) * pw;
+        const sy = (v) => M.t + (1 - (v - ymin) / (ymax - ymin)) * ph;
+
+        const svg = svgEl("svg", { class: "chart", viewBox: `0 0 ${W} ${H}` });
+
+        // Horizontal grid & ticks
+        for (let i = 0; i <= 4; i++) {
+          const frac = i / 4;
+          const yVal = ymax - frac * (ymax - ymin);
+          const py = M.t + frac * ph;
+          svg.appendChild(svgEl("line", {
+            x1: M.l, y1: py, x2: W - M.r, y2: py,
+            stroke: "var(--border-2)", "stroke-width": 1,
+          }));
+          const txt = svgEl("text", {
+            x: M.l - 6, y: py + 4,
+            "text-anchor": "end", fill: "var(--fg-3)",
+            "font-size": "11", "font-family": "var(--mono)",
+          });
+          txt.textContent = fmtNum(yVal);
+          svg.appendChild(txt);
+        }
+
+        // Zero axis if visible
+        if (ymin < 0 && ymax > 0) {
+          svg.appendChild(svgEl("line", {
+            x1: M.l, y1: sy(0), x2: W - M.r, y2: sy(0),
+            stroke: "var(--border)", "stroke-width": 1.2,
+          }));
+        }
+
+        // Bound rails
+        for (let d = 0; d < dim; d++) {
+          if (mutedSet.has(d)) continue;
+          for (const bArr of [lb, ub]) {
+            if (bArr && Number.isFinite(bArr[d]) && Math.abs(bArr[d]) < 1e9) {
+              svg.appendChild(svgEl("line", {
+                x1: M.l, y1: sy(bArr[d]), x2: W - M.r, y2: sy(bArr[d]),
+                stroke: COLORS[d % COLORS.length],
+                "stroke-width": 1.2,
+                "stroke-dasharray": "4 3",
+                opacity: "0.75",
+              }));
+            }
+          }
+        }
+
+        // Data paths
+        for (let d = 0; d < dim; d++) {
+          if (mutedSet.has(d)) continue;
+          let pathD = "";
+          for (let k = 0; k < nPts; k++) {
+            const x0 = sx(k), y0 = sy(seriesData[k][d]);
+            if (stepHold) {
+              const x1 = sx(k + 1);
+              pathD += (k === 0 ? `M ${x0.toFixed(2)} ${y0.toFixed(2)}` : ` L ${x0.toFixed(2)} ${y0.toFixed(2)}`)
+                    + ` L ${x1.toFixed(2)} ${y0.toFixed(2)}`;
+            } else {
+              pathD += (k === 0 ? "M " : " L ") + `${x0.toFixed(2)} ${y0.toFixed(2)}`;
+            }
+          }
+          svg.appendChild(svgEl("path", {
+            d: pathD,
+            fill: "none",
+            stroke: COLORS[d % COLORS.length],
+            "stroke-width": 2.1,
+            "stroke-linejoin": "round",
+            "stroke-linecap": "round",
+          }));
+        }
+
+        // X-axis ticks
+        const tTotal = maxSteps * dt;
+        for (let i = 0; i <= 4; i++) {
+          const frac = i / 4;
+          const px = M.l + frac * pw;
+          const tVal = frac * tTotal;
+          const txt = svgEl("text", {
+            x: px, y: H - 8,
+            "text-anchor": i === 0 ? "start" : (i === 4 ? "end" : "middle"),
+            fill: "var(--fg-3)", "font-size": "11", "font-family": "var(--mono)",
+          });
+          txt.textContent = `${Number(tVal.toFixed(2))}s`;
+          svg.appendChild(txt);
+        }
+
+        // Hover crosshair
+        const cross = svgEl("line", {
+          x1: M.l, y1: M.t, x2: M.l, y2: H - M.b,
+          stroke: "var(--accent-fg)", "stroke-width": 1, "stroke-dasharray": "3 2",
+          visibility: "hidden",
+        });
+        svg.appendChild(cross);
+
+        const readout = el("div", { class: "readout" }, "Hover chart to inspect step values.");
+
+        function updateHover(k) {
+          if (k == null || k < 0 || k >= nPts) {
+            cross.setAttribute("visibility", "hidden");
+            readout.textContent = "Hover chart to inspect step values.";
+            return;
+          }
+          const xPos = sx(k);
+          cross.setAttribute("x1", String(xPos));
+          cross.setAttribute("x2", String(xPos));
+          cross.setAttribute("visibility", "visible");
+          readout.textContent = "";
+          readout.appendChild(el("span", { style: "font-weight:600;color:var(--fg-1)" },
+            `k=${k} (t=${(k * dt).toFixed(3)}s)`));
+          for (let d = 0; d < dim; d++) {
+            readout.appendChild(el("span", { style: `color:${COLORS[d % COLORS.length]}` },
+              `${labels[d]}=${fmtNum(seriesData[k][d])}`));
+          }
+        }
+
+        const hit = svgEl("rect", {
+          x: M.l, y: M.t, width: pw, height: ph,
+          fill: "transparent", style: "cursor:crosshair",
+        });
+        hit.addEventListener("mousemove", (ev) => {
+          const rect = svg.getBoundingClientRect();
+          const relX = ((ev.clientX - rect.left) / rect.width) * W - M.l;
+          const ratio = Math.max(0, Math.min(1, relX / pw));
+          const k = Math.min(nPts - 1, Math.round(ratio * maxSteps));
+          updateHover(k);
+        });
+        hit.addEventListener("mouseleave", () => updateHover(null));
+        svg.appendChild(hit);
+
+        const wrap = el("div", { class: "svg-wrap" });
+        wrap.appendChild(svg);
+        panel.appendChild(wrap);
+        panel.appendChild(readout);
+        return panel;
+      }
+
+      async function handleResolve(argsPatch) {
+        if (!state.trajData || !state.trajData.solveArgs || state.busy) return;
+        const toolName = state.trajData.kind === "lqoc" ? "ct_solve_lqoc" : "ct_solve_gnms";
+        const nextArgs = Object.assign({}, state.trajData.solveArgs, argsPatch);
+        state.busy = true;
+        state.statusMsg = "Running " + toolName + "...";
+        render();
+        try {
+          const res = await sendRequest("tools/call", { name: toolName, arguments: nextArgs });
+          let parsed = res && res.structuredContent;
+          if (!parsed && res && Array.isArray(res.content)) {
+            const tb = res.content.find((c) => c && c.type === "text");
+            if (tb) parsed = JSON.parse(tb.text);
+          }
+          state.statusMsg = "";
+          state.busy = false;
+          if (parsed) ingestPayload(parsed);
+        } catch (err) {
+          state.busy = false;
+          state.statusMsg = "Re-solve failed: " + err.message;
+          render();
+        }
+      }
+
+      function renderTrajectoryView() {
+        const container = document.getElementById("view-trajectory");
+        container.textContent = "";
+
+        const d = state.trajData;
+        if (!d) {
+          container.appendChild(el("div", { class: "panel empty" }, [
+            el("div", { style: "font-weight:600;margin-bottom:6px;" }, "No trajectory loaded yet"),
+            el("div", null, "Run ct_solve_gnms or ct_solve_lqoc, or switch to Robot Models to inspect bundled assets."),
+          ]));
+          return;
+        }
+
+        // KPI strip
+        const kpis = el("div", { class: "kpi-grid" }, [
+          el("div", { class: "kpi" }, [
+            el("div", { class: "kpi-label" }, "Status"),
+            el("div", { class: "kpi-val" }, el("span", {
+              class: "badge " + (d.converged ? "badge-ok" : "badge-err"),
+            }, d.converged ? "CONVERGED" : "UNCONVERGED")),
+          ]),
+          el("div", { class: "kpi" }, [
+            el("div", { class: "kpi-label" }, "Final Cost"),
+            el("div", { class: "kpi-val" }, fmtNum(d.cost)),
+          ]),
+          el("div", { class: "kpi" }, [
+            el("div", { class: "kpi-label" }, "Horizon / dt"),
+            el("div", { class: "kpi-val" }, `${d.horizon} × ${fmtNum(d.dt)}s`),
+          ]),
+        ]);
+        if (d.iterations != null) {
+          kpis.appendChild(el("div", { class: "kpi" }, [
+            el("div", { class: "kpi-label" }, "Iterations"),
+            el("div", { class: "kpi-val" }, String(d.iterations)),
+          ]));
+        }
+        if (d.defectL1 != null) {
+          kpis.appendChild(el("div", { class: "kpi" }, [
+            el("div", { class: "kpi-label" }, "Defect L1"),
+            el("div", { class: "kpi-val" }, fmtNum(d.defectL1)),
+          ]));
+        }
+        if (d.solveMs != null) {
+          kpis.appendChild(el("div", { class: "kpi" }, [
+            el("div", { class: "kpi-label" }, "Solve Time"),
+            el("div", { class: "kpi-val" }, `${d.solveMs} ms`),
+          ]));
+        }
+        container.appendChild(kpis);
+
+        const nx = d.xTraj[0] ? d.xTraj[0].length : 0;
+        const nu = d.uTraj[0] ? d.uTraj[0].length : 0;
+        const xLabels = Array.from({ length: nx }, (_, i) => (d.kind === "lqoc" ? `dx[${i}]` : `x[${i}]`));
+        const uLabels = Array.from({ length: nu }, (_, i) => (d.kind === "lqoc" ? `du[${i}]` : `u[${i}]`));
+
+        const charts = el("div", { class: "charts-grid two-col" }, [
+          buildSeriesChart({
+            title: d.kind === "lqoc" ? "State Trajectory dx(k)" : "State Trajectory x(t)",
+            seriesData: d.xTraj,
+            labels: xLabels,
+            dt: d.dt,
+            lb: d.xLb,
+            ub: d.xUb,
+            stepHold: false,
+            mutedSet: state.mutedX,
+            onToggleMute: (i) => state.mutedX.has(i) ? state.mutedX.delete(i) : state.mutedX.add(i),
+          }),
+          buildSeriesChart({
+            title: d.kind === "lqoc" ? "Control Input du(k)" : "Control Input u(t)",
+            seriesData: d.uTraj,
+            labels: uLabels,
+            dt: d.dt,
+            lb: d.uLb,
+            ub: d.uUb,
+            stepHold: true,
+            mutedSet: state.mutedU,
+            onToggleMute: (i) => state.mutedU.has(i) ? state.mutedU.delete(i) : state.mutedU.add(i),
+          }),
+        ]);
+        container.appendChild(charts);
+
+        // Interactive Re-solve panel when host supports serverTools and solveArgs present
+        if (d.solveArgs && (state.hostCaps.serverTools || !state.connected)) {
+          const tweaker = el("div", { class: "panel" });
+          tweaker.appendChild(el("div", { class: "panel-head" }, [
+            el("div", { class: "panel-title" }, "Interactive Parameter Tweaker"),
+            el("div", { class: "muted-text" }, state.statusMsg || (state.connected ? "Calls MCP server directly" : "Preview mode")),
+          ]));
+          const hInput = el("input", { type: "number", min: "2", max: "500", value: String(d.solveArgs.horizon || d.horizon) });
+          const dtInput = d.solveArgs.dt != null
+            ? el("input", { type: "number", step: "0.005", min: "0.001", value: String(d.solveArgs.dt) })
+            : null;
+          const uMaxInput = d.uUb && d.uUb.length > 0
+            ? el("input", { type: "number", step: "0.5", min: "0.1", value: String(d.uUb[0]) })
+            : null;
+
+          const row = el("div", { class: "controls-row" }, [
+            el("div", { class: "field" }, [el("label", null, "Horizon N"), hInput]),
+            dtInput ? el("div", { class: "field" }, [el("label", null, "dt (s)"), dtInput]) : null,
+            uMaxInput ? el("div", { class: "field" }, [el("label", null, "|u| bound"), uMaxInput]) : null,
+            el("button", {
+              class: "btn btn-primary",
+              disabled: state.busy || !state.connected ? "disabled" : null,
+              title: state.connected ? "Re-run solver on MCP server" : "Available inside live Antigravity MCP host",
+              onclick: () => {
+                const patch = { horizon: Number(hInput.value) };
+                if (dtInput) patch.dt = Number(dtInput.value);
+                if (uMaxInput) {
+                  const umax = Math.abs(Number(uMaxInput.value));
+                  patch.u_lb = Array.from({ length: nu }, () => -umax);
+                  patch.u_ub = Array.from({ length: nu }, () => umax);
+                }
+                handleResolve(patch);
+              },
+            }, state.busy ? "Solving..." : "Re-solve"),
+          ]);
+          tweaker.appendChild(row);
+          container.appendChild(tweaker);
+        }
+      }
+
+      async function loadModelsIfNeeded() {
+        if (state.modelsData || !state.connected || !state.hostCaps.serverTools) return;
+        try {
+          const res = await sendRequest("tools/call", { name: "ct_list_models", arguments: {} });
+          let parsed = res && res.structuredContent;
+          if (!parsed && res && Array.isArray(res.content)) {
+            const tb = res.content.find((c) => c && c.type === "text");
+            if (tb) parsed = JSON.parse(tb.text);
+          }
+          if (parsed) ingestPayload(parsed);
+        } catch (_) {}
+      }
+
+      function renderModelsView() {
+        const container = document.getElementById("view-models");
+        container.textContent = "";
+
+        const mData = state.modelsData;
+        if (!mData || !Array.isArray(mData.models)) {
+          container.appendChild(el("div", { class: "panel empty" }, [
+            el("div", { style: "font-weight:600;margin-bottom:6px;" }, "No model catalog loaded"),
+            state.connected && state.hostCaps.serverTools
+              ? el("button", { class: "btn btn-primary", onclick: loadModelsIfNeeded }, "Load ct_models")
+              : el("div", null, "Run ct_list_models to inspect bundled URDF and MJCF robots."),
+          ]));
+          return;
+        }
+
+        const filterInput = el("input", {
+          type: "text",
+          placeholder: "Filter models...",
+          value: state.modelFilter,
+          style: "width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-1);color:var(--fg-1);font-size:12px;",
+          oninput: (e) => { state.modelFilter = e.target.value; renderModelsView(); },
+        });
+
+        const filtered = mData.models.filter((m) =>
+          m.name.toLowerCase().includes(state.modelFilter.trim().toLowerCase())
+        );
+
+        const listCol = el("div", { class: "panel" });
+        listCol.appendChild(el("div", { style: "margin-bottom:8px;" }, filterInput));
+        const cards = el("div", { class: "model-list" });
+        for (const m of filtered) {
+          const dof = m.urdf && m.urdf.actuated_joint_count != null ? m.urdf.actuated_joint_count : "?";
+          const isSel = m.name === state.selectedModel;
+          cards.appendChild(el("button", {
+            class: "model-card" + (isSel ? " selected" : ""),
+            onclick: () => { state.selectedModel = m.name; renderModelsView(); },
+          }, [
+            el("span", { class: "mono", style: "font-weight:600" }, m.name),
+            el("span", { class: "badge badge-ok" }, `${dof} DOF`),
+          ]));
+        }
+        listCol.appendChild(cards);
+
+        const sel = mData.models.find((m) => m.name === state.selectedModel) || filtered[0] || null;
+        const detailCol = el("div", { class: "panel" });
+        if (!sel) {
+          detailCol.appendChild(el("div", { class: "empty" }, "No matching models."));
+        } else {
+          const u = sel.urdf || {};
+          const mj = sel.mjcf || {};
+          detailCol.appendChild(el("div", { class: "panel-head" }, [
+            el("div", { class: "panel-title mono" }, sel.name),
+            el("div", { style: "display:flex;gap:6px" }, [
+              el("span", { class: "badge " + (u.present ? "badge-ok" : "badge-warn") }, u.present ? "URDF" : "No URDF"),
+              el("span", { class: "badge " + (mj.present ? "badge-ok" : "badge-warn") }, mj.present ? "MJCF" : "No MJCF"),
+            ]),
+          ]));
+
+          const stats = el("div", { class: "kpi-grid", style: "margin-bottom:10px" }, [
+            el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Links"), el("div", { class: "kpi-val" }, String(u.link_count != null ? u.link_count : "—"))]),
+            el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Total Joints"), el("div", { class: "kpi-val" }, String(u.joint_count != null ? u.joint_count : "—"))]),
+            el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Actuated DOF"), el("div", { class: "kpi-val" }, String(u.actuated_joint_count != null ? u.actuated_joint_count : "—"))]),
+          ]);
+          detailCol.appendChild(stats);
+
+          if (Array.isArray(u.actuated_joints) && u.actuated_joints.length > 0) {
+            detailCol.appendChild(el("div", { class: "kpi-label" }, "Actuated Joints"));
+            detailCol.appendChild(el("div", { class: "chips", style: "margin-bottom:10px" },
+              u.actuated_joints.map((j) => el("span", { class: "chip" }, j))
+            ));
+          }
+
+          if (u.path) {
+            detailCol.appendChild(el("div", { class: "kpi-label", style: "margin-top:6px" }, "URDF Path"));
+            detailCol.appendChild(el("div", { class: "path-box" }, u.path));
+          }
+          if (mj.path) {
+            detailCol.appendChild(el("div", { class: "kpi-label", style: "margin-top:6px" }, "MJCF Path"));
+            detailCol.appendChild(el("div", { class: "path-box" }, mj.path));
+          }
+
+          const actions = el("div", { class: "actions-row" });
+          if (state.hostCaps.message) {
+            actions.appendChild(el("button", {
+              class: "btn btn-primary",
+              onclick: () => sendRequest("ui/message", {
+                role: "user",
+                content: [{ type: "text", text: `Set up a Control Toolbox v4 MPC example using the '${sel.name}' model.` }],
+              }).catch(() => {}),
+            }, "Ask Agent to Use Model"));
+          }
+          if (state.hostCaps.updateModelContext) {
+            actions.appendChild(el("button", {
+              class: "btn",
+              onclick: () => sendRequest("ui/update-model-context", {
+                content: [{
+                  type: "text",
+                  text: `Selected ct_models robot '${sel.name}' (actuated DOF=${u.actuated_joint_count}, urdf=${u.path}, mjcf=${mj.path}).`,
+                  _meta: { "com.google.antigravity/ui": { label: `Model: ${sel.name}` } },
+                }],
+              }).catch(() => {}),
+            }, "Attach Model to Chat"));
+          }
+          if (actions.children.length > 0) detailCol.appendChild(actions);
+        }
+
+        container.appendChild(el("div", { class: "model-layout" }, [listCol, detailCol]));
+      }
+
+      function render() {
+        const titleEl = document.getElementById("header-title");
+        const subEl = document.getElementById("header-sub");
+        if (state.activeTab === "trajectory" && state.trajData) {
+          titleEl.textContent = state.trajData.title;
+          subEl.textContent = `Backend: ${state.trajData.backend} · Horizon: ${state.trajData.horizon} · dt=${state.trajData.dt}s`;
+        } else if (state.modelsData) {
+          titleEl.textContent = "Control Toolbox Robot Models";
+          subEl.textContent = `${state.modelsData.models.length} bundled URDF/MJCF assets`;
+        } else {
+          titleEl.textContent = "Control Toolbox v4 Viewer";
+          subEl.textContent = state.statusMsg || "Waiting for solver or model payload...";
+        }
+
+        for (const btn of document.querySelectorAll(".tab-btn")) {
+          btn.classList.toggle("active", btn.getAttribute("data-tab") === state.activeTab);
+        }
+        document.getElementById("view-trajectory").style.display = state.activeTab === "trajectory" ? "flex" : "none";
+        document.getElementById("view-trajectory").style.flexDirection = "column";
+        document.getElementById("view-trajectory").style.gap = "10px";
+        document.getElementById("view-models").style.display = state.activeTab === "models" ? "block" : "none";
+
+        renderTrajectoryView();
+        renderModelsView();
+      }
+
+      for (const btn of document.querySelectorAll(".tab-btn")) {
+        btn.addEventListener("click", () => {
+          state.activeTab = btn.getAttribute("data-tab");
+          if (state.activeTab === "models") loadModelsIfNeeded();
+          render();
+        });
+      }
+
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const h = Math.ceil(entry.contentRect.height + 24);
+            const w = Math.ceil(entry.contentRect.width + 24);
+            sendNotification("ui/notifications/size-changed", { width: w, height: h });
+          }
+        });
+        ro.observe(document.getElementById("app-root"));
+      }
+
+      // Optional standalone preview seed hook
+      if (window.__CT_PREVIEW_SEED__) {
+        const seed = window.__CT_PREVIEW_SEED__;
+        if (seed.models) ingestPayload(seed.models);
+        if (seed.trajectory) ingestPayload(seed.trajectory);
+        if (seed.tab) state.activeTab = seed.tab;
+        render();
+      } else {
+        render();
+      }
+
+      connectHost();
+    })();
+  </script>
+</body>
+</html>
