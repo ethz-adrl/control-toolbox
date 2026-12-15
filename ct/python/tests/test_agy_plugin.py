@@ -13,6 +13,7 @@ import pytest
 REPO_ROOT = Path(__file__).resolve().parents[3]
 PLUGIN_DIR = REPO_ROOT / ".agents" / "plugins" / "control-toolbox"
 SERVER_PY = PLUGIN_DIR / "mcp" / "server.py"
+LAUNCH_PY = PLUGIN_DIR / "mcp" / "launch.py"
 
 ALLOWED_MANIFEST_KEYS = {
     "name",
@@ -28,18 +29,24 @@ ALLOWED_MANIFEST_KEYS = {
 }
 
 
-def _rpc_session(requests: list[dict], env_overrides: dict[str, str] | None = None) -> list[dict]:
-    """Run an interactive stdio JSON-RPC session against mcp/server.py."""
+def _rpc_session(
+    requests: list[dict],
+    env_overrides: dict[str, str] | None = None,
+    *,
+    entrypoint: Path = SERVER_PY,
+    python_exe: str = sys.executable,
+) -> list[dict]:
+    """Run an interactive stdio JSON-RPC session against mcp/server.py or mcp/launch.py."""
     env = os.environ.copy()
     if env_overrides:
         env.update(env_overrides)
     proc = subprocess.run(
-        [sys.executable, str(SERVER_PY)],
+        [python_exe, str(entrypoint)],
         cwd=str(PLUGIN_DIR),
         input="\n".join(json.dumps(r) for r in requests) + "\n",
         text=True,
         capture_output=True,
-        timeout=20,
+        timeout=30,
         env=env,
         check=True,
     )
@@ -48,7 +55,7 @@ def _rpc_session(requests: list[dict], env_overrides: dict[str, str] | None = No
 
 
 def test_plugin_manifest_and_portability() -> None:
-    """Validate plugin.json, mcp_config.json, SKILL.md, and zero hardcoded paths."""
+    """Validate plugin.json, mcp_config.json, SKILL.md parity, rules, and zero hardcoded paths."""
     manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text())
     assert manifest["name"] == "control-toolbox"
     assert set(manifest).issubset(ALLOWED_MANIFEST_KEYS)
@@ -62,10 +69,18 @@ def test_plugin_manifest_and_portability() -> None:
     mcp_cfg = json.loads(mcp_raw)
     srv = mcp_cfg["mcpServers"]["control-toolbox-mcp"]
     assert srv["command"] == "python3"
+    assert srv["args"] == ["mcp/launch.py"]
     assert (PLUGIN_DIR / srv["args"][0]).is_file()
+    assert LAUNCH_PY.is_file() and SERVER_PY.is_file()
 
-    skill_text = (PLUGIN_DIR / "skills" / "control-toolbox" / "SKILL.md").read_text()
-    assert skill_text.startswith("---\nname: control-toolbox\ndescription:")
+    plugin_skill = (PLUGIN_DIR / "skills" / "control-toolbox" / "SKILL.md").read_text()
+    repo_skill = (REPO_ROOT / "skills" / "control-toolbox" / "SKILL.md").read_text()
+    assert plugin_skill.startswith("---\nname: control-toolbox\ndescription:")
+    assert plugin_skill == repo_skill
+
+    rules_text = (PLUGIN_DIR / "rules" / "AGENTS.md").read_text()
+    assert "CostModel::Quadratic" in rules_text
+    assert "/Users/" not in rules_text and "/home/" not in rules_text
 
 
 def test_mcp_handshake_and_offline_tools() -> None:
@@ -91,6 +106,8 @@ def test_mcp_handshake_and_offline_tools() -> None:
         "ct_list_models",
         "ct_solve_lqr",
         "ct_solve_lqoc",
+        "ct_validate_ode",
+        "ct_solve_gnms",
         "ct_codegen_template",
     ]
 
@@ -166,3 +183,132 @@ def test_mcp_python_fallback_without_ct_solve() -> None:
         assert len(lqoc_out["dx"]) == 5 and len(lqoc_out["du"]) == 4
     finally:
         mod._find_ct_solve = orig_finder
+
+
+def test_launcher_autodetects_repo_venv_and_override(tmp_path: Path) -> None:
+    """Verify mcp/launch.py re-execs into a discovered repo .venv or CT_PYTHON."""
+    fake_venv = tmp_path / ".venv" / "bin"
+    fake_venv.mkdir(parents=True)
+    fake_site = tmp_path / ".venv" / "site"
+    fake_site.mkdir(parents=True)
+    (fake_site / "ct.py").write_text("HAS_IPOPT = False\nHAS_MUJOCO = False\nHAS_PINOCCHIO = False\n")
+
+    wrapper = fake_venv / "python3"
+    wrapper.write_text(
+        f"#!/bin/sh\nPYTHONPATH={fake_site} exec {sys.executable} \"$@\"\n"
+    )
+    wrapper.chmod(0o755)
+
+    # Launch using system python3 (or an interpreter without ct via empty PYTHONPATH),
+    # pointing CT_REPO_ROOT to tmp_path so launch.py picks tmp_path/.venv/bin/python3.
+    env = {
+        "CT_REPO_ROOT": str(tmp_path),
+        "CT_PYTHON": "",
+        "VIRTUAL_ENV": "",
+        "_CT_MCP_LAUNCHED": "",
+    }
+    responses = _rpc_session(
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ct_inspect_env", "arguments": {}}},
+        ],
+        env_overrides=env,
+        entrypoint=LAUNCH_PY,
+        python_exe="/usr/bin/python3" if Path("/usr/bin/python3").exists() else sys.executable,
+    )
+    by_id = {r["id"]: r for r in responses}
+    env_info = json.loads(by_id[2]["result"]["content"][0]["text"])
+    assert env_info["python_module_available"] is True
+    assert Path(env_info["python_module_path"]).resolve() == (fake_site / "ct.py").resolve()
+
+
+def test_mcp_validate_ode_and_solve_gnms() -> None:
+    """Exercise ct_validate_ode, ct_solve_gnms, and generated pendulum template."""
+    pytest.importorskip("ct")
+    responses = _rpc_session(
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_validate_ode",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = x[1]; dx[1] = -9.81 * sin(x[0]) - 0.1 * x[1] + u[0];",
+                        "dt": 0.02,
+                        "substeps": 2,
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_validate_ode",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = x[1]; dx[1] = -9.81 * std::sin(x[0]) + u[0];",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_gnms",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = x[1]; dx[1] = -9.81 * sin(x[0]) - 0.1 * x[1] + u[0];",
+                        "substeps": 2,
+                        "horizon": 30,
+                        "dt": 0.04,
+                        "x0": [1.0, 0.0],
+                        "Q": [[15.0, 0.0], [0.0, 1.5]],
+                        "R": [[0.05]],
+                        "Qf": [[30.0, 0.0], [0.0, 3.0]],
+                        "u_lb": [-8.0],
+                        "u_ub": [8.0],
+                        "mode": "offline",
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_codegen_template",
+                    "arguments": {"system": "pendulum", "language": "python"},
+                },
+            },
+        ],
+        entrypoint=LAUNCH_PY,
+    )
+    by_id = {r["id"]: r for r in responses}
+
+    valid_res = json.loads(by_id[2]["result"]["content"][0]["text"])
+    assert valid_res["valid"] is True
+    assert valid_res["has_analytic_jacobian"] is True
+    assert valid_res["max_jacobian_error"] < 1e-6
+
+    bad_res = json.loads(by_id[3]["result"]["content"][0]["text"])
+    assert bad_res["valid"] is False
+    assert bad_res["stage"] == "compile_auto_jacobian"
+    assert any("std::sin" in h for h in bad_res["hints"])
+
+    gnms_res = json.loads(by_id[4]["result"]["content"][0]["text"])
+    assert gnms_res["converged"] is True
+    assert gnms_res["final_defect_l1"] < 1e-4
+    assert len(gnms_res["x_trajectory"]) == 31
+    assert len(gnms_res["u_trajectory"]) == 30
+    assert sum(v * v for v in gnms_res["x_trajectory"][-1]) < 1e-2
+
+    tmpl = json.loads(by_id[5]["result"]["content"][0]["text"])
+    exec(compile(tmpl["code"], "<ct_codegen_template>", "exec"), {})

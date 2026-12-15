@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -304,6 +306,220 @@ def _tool_solve_lqoc(args: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+def _compile_ode_kwargs(args: dict[str, Any]) -> tuple[int, int, str, str, int, float, dict[str, Any]]:
+    """Extract and validate common compile_ode parameters from MCP arguments."""
+    nx = int(args["nx"])
+    nu = int(args["nu"])
+    if not (1 <= nx <= 64 and 1 <= nu <= 64):
+        raise ValueError("nx and nu must be integers in [1, 64]")
+    body = str(args["body"])
+    if not body.strip():
+        raise ValueError("body must be a non-empty C/C++ ODE snippet")
+    integrator = str(args.get("integrator", "rk4")).lower()
+    if integrator not in ("rk4", "semi_implicit", "implicit", "ode45"):
+        raise ValueError("integrator must be one of: rk4, semi_implicit, implicit, ode45")
+    substeps = int(args.get("substeps", 1))
+    if substeps < 1 or substeps > 1000:
+        raise ValueError("substeps must be in [1, 1000]")
+    dt = float(args.get("dt", 0.02))
+    if dt <= 0.0:
+        raise ValueError("dt must be > 0")
+    extra: dict[str, Any] = {
+        "integrator": integrator,
+        "preamble": str(args.get("preamble", "")),
+        "velocity_is_qdot": bool(args.get("velocity_is_qdot", False)),
+    }
+    if "nq" in args and args["nq"] is not None:
+        extra["nq"] = int(args["nq"])
+    return nx, nu, body, integrator, substeps, dt, extra
+
+
+def _require_ct_python(tool_name: str) -> None:
+    if _ct is None or _np is None:
+        raise RuntimeError(
+            f"Python ct module (+ numpy) is required for {tool_name}. "
+            "Set CT_PYTHON or activate your environment with control-toolbox installed."
+        )
+
+
+def _tool_validate_ode(args: dict[str, Any]) -> dict[str, Any]:
+    """Compile a C/C++ ODE with auto_jacobian=True and verify it against centered FD."""
+    _require_ct_python("ct_validate_ode")
+    assert _ct is not None and _np is not None
+
+    nx, nu, body, integrator, substeps, dt, ode_kw = _compile_ode_kwargs(args)
+    t = float(args.get("t", 0.0))
+    fd_tol = float(args.get("fd_tol", 1e-4))
+    if fd_tol <= 0.0:
+        raise ValueError("fd_tol must be > 0")
+
+    x_raw = args.get("x")
+    u_raw = args.get("u")
+    x_vec = (
+        _np.asarray(x_raw, dtype=float)
+        if x_raw is not None
+        else _np.array([0.15 * math.sin(i + 1) for i in range(nx)], dtype=float)
+    )
+    u_vec = (
+        _np.asarray(u_raw, dtype=float)
+        if u_raw is not None
+        else _np.array([0.05 * (j + 1) for j in range(nu)], dtype=float)
+    )
+    if x_vec.shape != (nx,):
+        raise ValueError(f"x must have length {nx}, got shape {x_vec.shape}")
+    if u_vec.shape != (nu,):
+        raise ValueError(f"u must have length {nu}, got shape {u_vec.shape}")
+
+    try:
+        ode_ad = _ct.compile_ode(nx=nx, nu=nu, body=body, auto_jacobian=True, **ode_kw)
+    except Exception as exc:
+        return {
+            "valid": False,
+            "stage": "compile_auto_jacobian",
+            "integrator": integrator,
+            "nx": nx,
+            "nu": nu,
+            "error": str(exc),
+            "hints": [
+                "Use unqualified math calls (sin, cos, sqrt, exp, tanh, atan2), not std::sin.",
+                "Declare temporaries with `auto` instead of `double` so dual numbers propagate.",
+                "Ensure dx[0..nx-1] are all assigned and indexing stays within bounds.",
+            ],
+        }
+
+    ode_fd = _ct.compile_ode(nx=nx, nu=nu, body=body, auto_jacobian=False, **ode_kw)
+    dyn_ad = ode_ad.as_discrete_dynamics(dt=dt, substeps=substeps)
+    dyn_fd = ode_fd.as_discrete_dynamics(
+        dt=dt, substeps=substeps, fd_eps=1e-6, fd_scheme=_ct.FiniteDiffScheme.Central
+    )
+
+    x_next = _np.asarray(dyn_ad.evaluate(t, x_vec, u_vec), dtype=float)
+    A_ad, B_ad = dyn_ad.linearize(t, x_vec, u_vec)
+    A_fd, B_fd = dyn_fd.linearize(t, x_vec, u_vec)
+
+    A_ad_arr = _np.asarray(A_ad, dtype=float)
+    B_ad_arr = _np.asarray(B_ad, dtype=float)
+    A_fd_arr = _np.asarray(A_fd, dtype=float)
+    B_fd_arr = _np.asarray(B_fd, dtype=float)
+
+    finite = bool(
+        _np.all(_np.isfinite(x_next))
+        and _np.all(_np.isfinite(A_ad_arr))
+        and _np.all(_np.isfinite(B_ad_arr))
+    )
+    if not finite:
+        return {
+            "valid": False,
+            "stage": "non_finite",
+            "integrator": integrator,
+            "nx": nx,
+            "nu": nu,
+            "error": "Non-finite state or Jacobian produced at evaluation point.",
+            "hints": ["Check for division by zero or invalid domain inputs (sqrt/log/acos)."],
+        }
+
+    err_A = float(_np.max(_np.abs(A_ad_arr - A_fd_arr)))
+    err_B = float(_np.max(_np.abs(B_ad_arr - B_fd_arr)))
+    max_err = max(err_A, err_B)
+    jac_ok = max_err <= fd_tol
+
+    out: dict[str, Any] = {
+        "valid": jac_ok,
+        "stage": "ok" if jac_ok else "jacobian_mismatch",
+        "integrator": integrator,
+        "nx": nx,
+        "nu": nu,
+        "dt": dt,
+        "substeps": substeps,
+        "has_analytic_jacobian": bool(dyn_ad.has_analytic_jacobian),
+        "x_next": x_next.tolist(),
+        "max_jacobian_error": max_err,
+        "max_A_error": err_A,
+        "max_B_error": err_B,
+        "fd_tol": fd_tol,
+    }
+    if not jac_ok:
+        out["hints"] = [
+            "Analytic dual-number Jacobian disagreed with centered FD beyond fd_tol.",
+            "Check for hard branches or non-differentiable functions in body.",
+        ]
+    return out
+
+
+def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
+    """Solve a nonlinear optimal control problem using compile_ode + ct.GNMS."""
+    _require_ct_python("ct_solve_gnms")
+    assert _ct is not None and _np is not None
+
+    nx, nu, body, integrator, substeps, dt, ode_kw = _compile_ode_kwargs(args)
+    horizon = int(args["horizon"])
+    if not (1 <= horizon <= 2000):
+        raise ValueError("horizon must be an integer in [1, 2000]")
+
+    x0 = _np.asarray(args["x0"], dtype=float)
+    Q = _np.asarray(args["Q"], dtype=float)
+    R = _np.asarray(args["R"], dtype=float)
+    Qf = _np.asarray(args.get("Qf", Q), dtype=float)
+    x_ref = _np.asarray(args.get("x_ref", _np.zeros(nx)), dtype=float)
+    u_ref = _np.asarray(args.get("u_ref", _np.zeros(nu)), dtype=float)
+
+    if x0.shape != (nx,):
+        raise ValueError(f"x0 must have shape ({nx},)")
+    if Q.shape != (nx, nx) or Qf.shape != (nx, nx):
+        raise ValueError(f"Q and Qf must have shape ({nx}, {nx})")
+    if R.shape != (nu, nu):
+        raise ValueError(f"R must have shape ({nu}, {nu})")
+    if x_ref.shape != (nx,) or u_ref.shape != (nu,):
+        raise ValueError("x_ref / u_ref shapes must match (nx,) / (nu,)")
+
+    mode = str(args.get("mode", "offline")).lower()
+    if mode == "offline":
+        opts = _ct.GNMSOptions.offline()
+    elif mode == "mpc":
+        opts = _ct.GNMSOptions.mpc()
+    elif mode == "mpc_rti":
+        opts = _ct.GNMSOptions.mpc_rti()
+    else:
+        raise ValueError("mode must be one of: offline, mpc, mpc_rti")
+
+    if "max_iterations" in args and args["max_iterations"] is not None:
+        opts.max_iterations = int(args["max_iterations"])
+    opts.num_threads = int(args.get("num_threads", 1))
+
+    ode = _ct.compile_ode(nx=nx, nu=nu, body=body, auto_jacobian=True, **ode_kw)
+    dyn = ode.as_discrete_dynamics(dt=dt, substeps=substeps)
+    cost = _ct.CostModel.quadratic(Q, R, Qf, x_ref, u_ref)
+    gnms = _ct.GNMS(dyn, cost, horizon, dt, opts)
+
+    if "u_lb" in args or "u_ub" in args:
+        ul = _np.asarray(args.get("u_lb", _np.full(nu, -1e12)), dtype=float)
+        uu = _np.asarray(args.get("u_ub", _np.full(nu, 1e12)), dtype=float)
+        gnms.set_input_bounds(ul, uu)
+    if "x_lb" in args or "x_ub" in args:
+        xl = _np.asarray(args.get("x_lb", _np.full(nx, -1e12)), dtype=float)
+        xu = _np.asarray(args.get("x_ub", _np.full(nx, 1e12)), dtype=float)
+        gnms.set_state_bounds(xl, xu)
+
+    t0 = time.perf_counter()
+    res, _pol = gnms.solve(x0)
+    solve_ms = (time.perf_counter() - t0) * 1000.0
+
+    return {
+        "backend": "ct.python",
+        "mode": mode,
+        "converged": bool(res.converged),
+        "iterations": int(res.iterations),
+        "initial_cost": float(res.initial_cost),
+        "final_cost": float(res.final_cost),
+        "initial_defect_l1": float(res.initial_defect_l1),
+        "final_defect_l1": float(res.final_defect_l1),
+        "max_constraint_violation": float(res.max_constraint_violation),
+        "solve_time_ms": round(solve_ms, 3),
+        "x_trajectory": [_np.asarray(v).tolist() for v in gnms.x_trajectory],
+        "u_trajectory": [_np.asarray(v).tolist() for v in gnms.u_trajectory],
+    }
+
+
 TEMPLATES: dict[str, dict[str, str]] = {
     "pendulum": {
         "python": """import numpy as np
@@ -324,7 +540,7 @@ cost.add_terminal_term(ct.CostTerm.quadratic(Q, R, Qf=Qf))
 
 gnms = ct.GNMS(dyn, cost, horizon=40, dt=dt, options=ct.GNMSOptions.offline())
 res, policy = gnms.solve(np.array([1.1, 0.0]))
-print("converged:", res.converged, "cost:", res.total_cost)
+print("converged:", res.converged, "cost:", res.final_cost)
 """,
         "cpp": """#include "ct/ct.hpp"
 
@@ -464,6 +680,72 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "ct_validate_ode",
+        "description": "Compile a C/C++ ODE snippet via ct.compile_ode(auto_jacobian=True) and verify dual-number Jacobians against centered finite differences.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["nx", "nu", "body"],
+            "properties": {
+                "nx": {"type": "integer", "minimum": 1, "maximum": 64},
+                "nu": {"type": "integer", "minimum": 1, "maximum": 64},
+                "body": {"type": "string"},
+                "integrator": {
+                    "type": "string",
+                    "enum": ["rk4", "semi_implicit", "implicit", "ode45"],
+                    "default": "rk4",
+                },
+                "dt": {"type": "number", "default": 0.02},
+                "substeps": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1},
+                "t": {"type": "number", "default": 0.0},
+                "x": {"type": "array", "items": {"type": "number"}},
+                "u": {"type": "array", "items": {"type": "number"}},
+                "preamble": {"type": "string", "default": ""},
+                "nq": {"type": "integer", "minimum": 1},
+                "velocity_is_qdot": {"type": "boolean", "default": False},
+                "fd_tol": {"type": "number", "default": 1e-4},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ct_solve_gnms",
+        "description": "Solve a nonlinear finite-horizon optimal control problem with ct.compile_ode + ct.GNMS (Funnel+SOC) and optional state/input box bounds.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["nx", "nu", "body", "horizon", "dt", "x0", "Q", "R"],
+            "properties": {
+                "nx": {"type": "integer", "minimum": 1, "maximum": 64},
+                "nu": {"type": "integer", "minimum": 1, "maximum": 64},
+                "body": {"type": "string"},
+                "integrator": {
+                    "type": "string",
+                    "enum": ["rk4", "semi_implicit", "implicit", "ode45"],
+                    "default": "rk4",
+                },
+                "substeps": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1},
+                "preamble": {"type": "string", "default": ""},
+                "nq": {"type": "integer", "minimum": 1},
+                "velocity_is_qdot": {"type": "boolean", "default": False},
+                "horizon": {"type": "integer", "minimum": 1, "maximum": 2000},
+                "dt": {"type": "number"},
+                "x0": {"type": "array", "items": {"type": "number"}},
+                "Q": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "R": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "Qf": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "x_ref": {"type": "array", "items": {"type": "number"}},
+                "u_ref": {"type": "array", "items": {"type": "number"}},
+                "u_lb": {"type": "array", "items": {"type": "number"}},
+                "u_ub": {"type": "array", "items": {"type": "number"}},
+                "x_lb": {"type": "array", "items": {"type": "number"}},
+                "x_ub": {"type": "array", "items": {"type": "number"}},
+                "mode": {"type": "string", "enum": ["offline", "mpc", "mpc_rti"], "default": "offline"},
+                "max_iterations": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "num_threads": {"type": "integer", "minimum": 1, "maximum": 16, "default": 1},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "ct_codegen_template",
         "description": "Return a verified zero-GIL Python compile_ode or C++20 MakeAutoDiffOde starter template.",
         "inputSchema": {
@@ -482,6 +764,8 @@ HANDLERS = {
     "ct_list_models": _tool_list_models,
     "ct_solve_lqr": _tool_solve_lqr,
     "ct_solve_lqoc": _tool_solve_lqoc,
+    "ct_validate_ode": _tool_validate_ode,
+    "ct_solve_gnms": _tool_solve_gnms,
     "ct_codegen_template": _tool_codegen_template,
 }
 

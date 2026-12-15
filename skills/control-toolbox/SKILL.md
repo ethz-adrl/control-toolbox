@@ -5,7 +5,18 @@ description: Design and solve LQR/DARE, constrained LQOC, iLQR, GNMS (Funnel+SOC
 
 # Control Toolbox (CT v4) Skill
 
-Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`), **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`), and the **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp` / `ct.models`) in C++ or **`import ct`** in Python. Do not use retired v3 templated APIs.
+Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`), **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`), and the **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp` / `ct.models`) in C++ or **`import ct`** in Python. Ignore legacy v3 code under `archive/` if present.
+
+## 0. Live Plugin MCP Tools
+
+When the `control-toolbox-mcp` server is running, use its tools for immediate grounding instead of guessing:
+- `ct_inspect_env`: Verify compiled backend flags (`HAS_MUJOCO`, `HAS_IPOPT`, `HAS_PINOCCHIO`), `ct-solve` path, and model assets directory.
+- `ct_list_models`: Inspect available URDF/MJCF robot models (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`), joint counts, and file paths.
+- `ct_solve_lqr`: Solve continuous `lqr` or discrete `dlqr` gains `(K, P)` directly via `ct-solve` / `ct`.
+- `ct_solve_lqoc`: Solve finite-horizon constrained `lqoc` problems (`horizon`, `A`, `B`, `Q`, `R`, bounds) via `ct-solve` / `ct.LQOCSolver`.
+- `ct_validate_ode`: Compile a `ct.compile_ode(..., auto_jacobian=True)` snippet and verify its dual-number Jacobians against centered finite differences.
+- `ct_solve_gnms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + `ct.GNMS` (`offline`, `mpc`, or `mpc_rti`) with optional state/input bounds.
+- `ct_codegen_template`: Generate starter zero-GIL `ct.compile_ode` Python or C++20 `ct::MakeAutoDiffOde` boilerplate.
 
 ## 1. Choose the Right Tool
 
@@ -107,4 +118,4 @@ mpc.Feedback(x_now, u_cmd);  // O(nx * nu) policy evaluation + input clamp
 2. **Never use Python ODE closures in hot MPC/GNMS loops**: Always use `ct.compile_ode(..., auto_jacobian=True)` or `ct.compile_discrete_dynamics(...)`. Inside `auto_jacobian=True` bodies, use **unqualified** math calls (`sin`, `cos`, `sqrt`, NOT `std::sin`) and `auto` for temporaries.
 3. **Zero-allocation real-time loops**: Set `num_threads = 1`, `LQOCSolver::Options::freeze_allocations = true` (optional check), and construct/configure solvers before entering control loops.
 4. **Offline vs MPC `GNMS` presets**: Keep `GNMSOptions.offline()` (`max_iterations = 80, kFunnel, max_soc_steps = 1`) for offline planning; use `GNMSOptions.mpc()` (`max_iterations = 5, line_search_max_evals = 4`) or `GNMSOptions.mpc_rti()` (`max_iterations = 1, kNone`) online for deterministic latency.
-5. **Quick shell linear solves**: Pipe JSON (`{"mode":"dlqr","A":...,"B":...,"Q":...,"R":...}`) into `ct-solve`.
+5. **Quick shell linear solves**: Pipe JSON (`{"mode":"dlqr","A":...,"B":...,"Q":...,"R":...}`) into `ct-solve`, or call `ct_solve_lqr` / `ct_solve_lqoc` directly via MCP.

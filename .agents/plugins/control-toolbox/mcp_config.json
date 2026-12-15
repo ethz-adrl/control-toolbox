@@ -2,7 +2,7 @@
   "mcpServers": {
     "control-toolbox-mcp": {
       "command": "python3",
-      "args": ["mcp/server.py"]
+      "args": ["mcp/launch.py"]
     }
   }
 }
