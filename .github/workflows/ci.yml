@@ -190,6 +190,7 @@ jobs:
           cmake_minimum_required(VERSION 3.20)
           project(ct_consumer CXX)
           set(CMAKE_CXX_STANDARD 20)
+          set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
           find_package(ct REQUIRED CONFIG)
           find_package(ct_models REQUIRED CONFIG)
           add_executable(app main.cpp)

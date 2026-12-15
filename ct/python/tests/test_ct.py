@@ -641,3 +641,27 @@ def test_geometry_and_quantization():
     assert not ell.is_inside(np.array([1.6, 0.0, 0.0]))
     g = ell.gradient(np.array([1.2, 0.1, 0.0]))
     assert np.allclose(g, [1.6, 3.2, 0.0])
+
+
+def test_bundled_ct_solve_cli():
+    import json
+    import subprocess
+    from ct._cli import bundled_binary
+
+    binary = bundled_binary()
+    assert binary.is_file(), f"missing bundled ct-solve binary at {binary}"
+    proc = subprocess.run(
+        [str(binary), "--mode", "dlqr"],
+        input=json.dumps({
+            "A": [[1.0, 0.1], [0.0, 1.0]],
+            "B": [[0.005], [0.1]],
+            "Q": [[1.0, 0.0], [0.0, 1.0]],
+            "R": [[0.1]],
+        }),
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    out = json.loads(proc.stdout)
+    assert out["converged"] is True
+    assert len(out["K"]) == 1 and len(out["K"][0]) == 2

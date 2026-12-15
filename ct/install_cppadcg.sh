@@ -12,12 +12,16 @@ else
   SUDO=""
 fi
 
-if [[ "${INSTALL_LLVM}" == "1" ]] && command -v apt-get >/dev/null 2>&1; then
-  DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get update
-  DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y llvm
+if [[ "${INSTALL_LLVM}" == "1" ]]; then
+  if command -v apt-get >/dev/null 2>&1; then
+    DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get update
+    DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y llvm
+  elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+    brew install llvm
+  fi
 fi
 
-jobs="$(nproc 2>/dev/null || echo 2)"
+jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
 workdir="$(mktemp -d /tmp/ct_cppadcg_build.XXXXXX)"
 trap 'rm -rf "${workdir}"' EXIT
 
@@ -38,7 +42,9 @@ cmake -S "${workdir}/cppad" -B "${workdir}/cppad/build" \
   -Dcppad_cxx_flags="-std=c++20"
 cmake --build "${workdir}/cppad/build" --target cppad_lib -j"${jobs}"
 ${SUDO} cmake --install "${workdir}/cppad/build"
-${SUDO} ldconfig
+if command -v ldconfig >/dev/null 2>&1; then
+  ${SUDO} ldconfig
+fi
 
 echo "Installing CppADCodeGen ${CPPADCG_VERSION} to ${INSTALL_PREFIX}..."
 git clone --depth 1 --branch "${CPPADCG_VERSION}" https://github.com/joaoleal/CppADCodeGen.git "${workdir}/cppadcg"

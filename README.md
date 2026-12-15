@@ -108,10 +108,14 @@ See [`ct_models/README.md`](ct_models/README.md) for full asset details, operati
 
 ## Quick Start
 
-### Dependencies (Ubuntu 22.04 LTS & 24.04 LTS, `x86_64` / `aarch64`)
-- Minimal `ct::ct` (`Eigen3` + `cmake` ≥ 3.20 + C++20): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
-- Full C++/Python dependencies (adds Clang, IPOPT, GTest, Python ≥ 3.10): `./ct/install_deps.sh --full` (append `--cppadcg` only if building CppADCodeGen).
-- Optional **Pinocchio v3** (`ct::pinocchio`) & **MuJoCo 3.5** (`ct::mujoco`): `./ct/install_pinocchio.sh` and `./ct/install_mujoco.sh`.
+### Dependencies (Ubuntu 22.04/24.04 LTS & macOS Apple Silicon 15+)
+- **Ubuntu (`x86_64` / `aarch64`)**:
+  - Minimal `ct::ct` (`Eigen3` + `cmake` ≥ 3.20 + C++20): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
+  - Full C++/Python dependencies (adds Clang, IPOPT, GTest, Python ≥ 3.10): `./ct/install_deps.sh --full` (append `--cppadcg` only if building CppADCodeGen).
+- **macOS (`arm64`, Xcode Command Line Tools + Homebrew)**:
+  - Install Xcode CLT (`xcode-select --install`), then `./ct/install_deps.sh --minimal` (or `--full` for Homebrew `eigen@3`, `ipopt`, `pkgconf`, `googletest`, `python`, `numpy`), plus `./ct/install_hpipm.sh`.
+  - If installing your own downstream C++ executables against shared backends on macOS, set `set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)` in your `CMakeLists.txt`.
+- **Optional Pinocchio v3 (`ct::pinocchio`) & MuJoCo 3.5 (`ct::mujoco`)**: `./ct/install_pinocchio.sh` and `./ct/install_mujoco.sh` (installs DMG `mujoco.framework` on macOS).
 
 ### CMake `FetchContent` / `find_package` (`ct::ct`)
 ```cmake
@@ -129,7 +133,7 @@ Or if installed locally: `find_package(ct REQUIRED)` and link `ct::ct` (plus opt
 
 ### Build & Run Tests
 ```bash
-# Fast ct::ct + ct::pinocchio + ct::models preset (GCC, strict warnings + HPIPM)
+# Fast ct::ct + ct::pinocchio + ct::models preset (GCC/AppleClang, strict warnings + HPIPM)
 cmake --preset ct && cmake --build --preset ct && ctest --preset ct --output-on-failure
 
 # Release build with full optional backends
@@ -142,9 +146,12 @@ cmake --build build/ct --target check-format check-tidy
 ```
 
 ### Python Installation & Quick Example
+The Python package bundles `ct._ct`, `ct.models` URDF/MJCF assets, and the `ct-solve` CLI (`ct-solve --mode lqr`):
 ```bash
 pip install "scikit-build-core>=0.10" "nanobind>=2.4" "numpy>=1.24" pytest
 pip install --no-build-isolation --no-deps .   # or -e . for editable development
+# With uv / isolated dependencies in custom prefixes:
+# uv pip install --no-build-isolation --no-deps -C "cmake.define.CMAKE_PREFIX_PATH=/opt/blasfeo;/opt/hpipm;/opt/pinocchio;/opt/mujoco" .
 pytest -v ct/python/tests
 ```
 
