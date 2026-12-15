@@ -4,6 +4,15 @@ if(POLICY CMP0167)
   cmake_policy(SET CMP0167 NEW)
 endif()
 
+if(APPLE)
+  list(APPEND CMAKE_PREFIX_PATH
+    "/opt/homebrew/opt/eigen@3"
+    "/usr/local/opt/eigen@3"
+    "/opt/homebrew"
+    "/usr/local"
+  )
+endif()
+
 include(CMakeFindDependencyMacro)
 find_dependency(Eigen3)
 

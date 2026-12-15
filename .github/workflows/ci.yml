@@ -6,6 +6,7 @@ on:
       - master
       - main
       - v4*
+      - macos-support
   pull_request:
   workflow_dispatch:
 
@@ -18,14 +19,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        os: [ubuntu-22.04, ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Prepare /opt directories
         run: |
           sudo mkdir -p /opt/blasfeo /opt/hpipm /opt/pinocchio /opt/mujoco
-          sudo chown -R "$USER:$USER" /opt/blasfeo /opt/hpipm /opt/pinocchio /opt/mujoco
+          sudo chown -R "$USER:$(id -gn)" /opt/blasfeo /opt/hpipm /opt/pinocchio /opt/mujoco
       - name: Restore cached robotics dependencies
         id: deps-cache
         uses: actions/cache@v4
@@ -39,8 +40,12 @@ jobs:
       - name: Build HPIPM/Pinocchio and fetch MuJoCo on cache miss
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential cmake git curl libeigen3-dev
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y build-essential cmake git curl libeigen3-dev
+          else
+            brew install cmake curl git eigen@3
+          fi
           ./ct/install_hpipm.sh
           ./ct/install_pinocchio.sh
           ./ct/install_mujoco.sh
@@ -117,6 +122,27 @@ jobs:
             jobs: 2
             verify_install: false
             with_ipopt: true
+          - name: macos15-clang-full
+            os: macos-15
+            preset: ct
+            extra_args: ""
+            jobs: 4
+            verify_install: true
+            with_ipopt: true
+          - name: macos15-asan-ubsan
+            os: macos-15
+            preset: asan
+            extra_args: ""
+            jobs: 4
+            verify_install: false
+            with_ipopt: false
+          - name: macos15-shared-minimal
+            os: macos-15
+            preset: ct
+            extra_args: "-DBUILD_SHARED_LIBS=ON -DCT_ENABLE_HPIPM=OFF -DCT_ENABLE_PINOCCHIO=OFF -DCT_ENABLE_MUJOCO=OFF"
+            jobs: 4
+            verify_install: false
+            with_ipopt: false
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -129,7 +155,8 @@ jobs:
             /opt/pinocchio
             /opt/mujoco
           key: ct-opt-deps-${{ matrix.os }}-${{ runner.arch }}-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh', 'ct/install_mujoco.sh') }}
-      - name: Install toolchain & runtime deps
+      - name: Install toolchain & runtime deps (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -141,6 +168,13 @@ jobs:
           fi
           printf "/opt/pinocchio/lib\n/opt/mujoco/lib\n" | sudo tee /etc/ld.so.conf.d/ct.conf >/dev/null
           sudo ldconfig
+      - name: Install toolchain & runtime deps (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake eigen@3 googletest urdfdom tinyxml2 console_bridge boost
+          if [ "${{ matrix.with_ipopt }}" = "true" ]; then
+            brew install ipopt pkgconf
+          fi
       - name: Configure and build (${{ matrix.name }})
         run: |
           cmake --preset ${{ matrix.preset }} ${{ matrix.extra_args }}
@@ -217,7 +251,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-24.04]
+        os: [ubuntu-22.04, ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -230,7 +264,13 @@ jobs:
             /opt/pinocchio
             /opt/mujoco
           key: ct-opt-deps-${{ matrix.os }}-${{ runner.arch }}-hpipm014-pin390-mj350-${{ hashFiles('ct/install_hpipm.sh', 'ct/install_pinocchio.sh', 'ct/install_mujoco.sh') }}
-      - name: Install Python build & Pinocchio runtime deps
+      - name: Set up Python 3.12 (macOS)
+        if: runner.os == 'macOS'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Python build & runtime deps (Linux)
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -239,15 +279,19 @@ jobs:
             libboost-filesystem-dev libboost-serialization-dev
           printf "/opt/pinocchio/lib\n/opt/mujoco/lib\n" | sudo tee /etc/ld.so.conf.d/ct.conf >/dev/null
           sudo ldconfig
+      - name: Install Python build & runtime deps (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install cmake eigen@3 urdfdom tinyxml2 console_bridge boost ipopt pkgconf
       - name: Build Python wheel, run pytest, & run Python examples
         env:
           CMAKE_BUILD_PARALLEL_LEVEL: "2"
-          CMAKE_PREFIX_PATH: "/opt/blasfeo:/opt/hpipm:/opt/pinocchio:/opt/mujoco"
+          CMAKE_PREFIX_PATH: "/opt/blasfeo:/opt/hpipm:/opt/pinocchio:/opt/mujoco:/opt/homebrew/opt/eigen@3:/opt/homebrew"
         run: |
           python3 -m venv /tmp/venv
           /tmp/venv/bin/python -m pip install --upgrade pip "scikit-build-core>=0.10" "nanobind>=2.4" "numpy>=1.24" pytest
           /tmp/venv/bin/python -m pip install --no-build-isolation --no-deps .
-          /tmp/venv/bin/python -c "import ct, ct.models; p = ct.models.urdf_path('anymal_c'); assert 'site-packages/ct/assets' in p; assert ct.HAS_PINOCCHIO"
+          /tmp/venv/bin/python -c "import ct, ct.models; p = ct.models.urdf_path('anymal_c'); assert 'site-packages/ct/assets' in p; assert ct.HAS_PINOCCHIO and ct.HAS_MUJOCO"
           /tmp/venv/bin/python -m pytest -v ct/python/tests
           /tmp/venv/bin/python ct/python/examples/01_zero_to_mpc_pendulum.py
           /tmp/venv/bin/python ct/python/examples/03_panda_taskspace_mpc.py
