@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="4" y="4" width="56" height="56" rx="14" fill="#0F172A"/>
+  <rect x="6" y="6" width="52" height="52" rx="12" fill="none" stroke="#334155" stroke-width="1.5"/>
+  <!-- Axes -->
+  <line x1="14" y1="48" x2="50" y2="48" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>
+  <line x1="16" y1="14" x2="16" y2="50" stroke="#64748B" stroke-width="2" stroke-linecap="round"/>
+  <!-- Optimal trajectory converging to target -->
+  <path d="M 18 22 C 26 14, 34 42, 46 32" fill="none" stroke="#38BDF8" stroke-width="3.2" stroke-linecap="round"/>
+  <!-- Feedback loop arc -->
+  <path d="M 46 32 C 50 28, 48 18, 37 18" fill="none" stroke="#F59E0B" stroke-width="2.2" stroke-dasharray="3 2.5" stroke-linecap="round"/>
+  <!-- Waypoint / Target nodes -->
+  <circle cx="18" cy="22" r="3.2" fill="#38BDF8"/>
+  <circle cx="46" cy="32" r="3.6" fill="#22C55E" stroke="#0F172A" stroke-width="1.2"/>
+</svg>

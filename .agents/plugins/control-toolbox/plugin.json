@@ -1,0 +1,14 @@
+{
+  "name": "control-toolbox",
+  "displayName": "Control Toolbox",
+  "version": "0.1.0",
+  "description": "Optimal control (LQR, constrained LQOC, iLQR, GNMS with Funnel+SOC, IPOPT DMS, MPC), Kalman/disturbance estimation, and robot asset models for Control Toolbox v4.",
+  "author": "Control Toolbox Maintainers",
+  "repository": "https://github.com/ethz-adrl/control-toolbox",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "Design a discrete LQR controller and inspect the double pendulum model",
+    "Build a zero-GIL Python GNMS + Funnel MPC loop for a pendulum",
+    "Set up a constrained finite-horizon LQOC problem with ct_solve_lqoc"
+  ]
+}

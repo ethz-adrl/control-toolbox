@@ -1,0 +1,579 @@
+#!/usr/bin/env python3
+"""Portable zero-external-dependency MCP stdio server for Control Toolbox v4."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from typing import Any
+
+try:
+    import numpy as _np  # type: ignore
+except ImportError:
+    _np = None
+
+try:
+    import ct as _ct  # type: ignore
+except ImportError:
+    _ct = None
+
+
+DEFAULT_MODEL_NAMES = (
+    "pendulum",
+    "double_pendulum",
+    "quadrotor",
+    "quadrotor_with_load",
+    "panda",
+    "anymal_c",
+    "humanoid_dual_arm",
+)
+
+
+def _repo_root() -> Path | None:
+    """Infer repository root when running from <repo>/.agents/plugins/control-toolbox."""
+    here = Path(__file__).resolve()
+    # .../<repo>/.agents/plugins/control-toolbox/mcp/server.py
+    if len(here.parents) >= 5 and here.parents[3].name == ".agents":
+        return here.parents[4]
+    env_repo = os.environ.get("CT_REPO_ROOT")
+    if env_repo and Path(env_repo).is_dir():
+        return Path(env_repo)
+    return None
+
+
+def _find_ct_solve() -> str | None:
+    """Locate the compiled ct-solve executable across env, PATH, and build dirs."""
+    candidates: list[str | None] = [
+        os.environ.get("CT_SOLVE_BIN"),
+        shutil.which("ct-solve"),
+    ]
+    repo = _repo_root()
+    if repo is not None:
+        for rel in (
+            "build/ct/ct/ct-solve",
+            "build/dev/ct/ct/ct-solve",
+            "build/ct/ct-solve",
+            "build/ct-solve",
+        ):
+            candidates.append(str(repo / rel))
+    for candidate in candidates:
+        if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _find_assets_dir() -> Path | None:
+    """Locate ct_models robot assets directory."""
+    env_dir = os.environ.get("CT_ASSETS_DIR")
+    if env_dir and Path(env_dir).is_dir():
+        return Path(env_dir)
+    if _ct is not None and hasattr(_ct, "models"):
+        try:
+            asset_dir = Path(_ct.models.asset_dir())
+            if asset_dir.is_dir():
+                return asset_dir
+        except Exception:
+            pass
+    repo = _repo_root()
+    if repo is not None:
+        candidate = repo / "ct_models" / "assets"
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _run_ct_solve(mode: str, payload: dict[str, Any]) -> dict[str, Any]:
+    """Execute ct-solve via stdin JSON and parse its JSON response."""
+    binary = _find_ct_solve()
+    if not binary:
+        raise FileNotFoundError(
+            "ct-solve binary not found. Set CT_SOLVE_BIN or add ct-solve to PATH."
+        )
+    proc = subprocess.run(
+        [binary, "--mode", mode],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode not in (0, 2):
+        err = proc.stderr.strip() or proc.stdout.strip() or f"exit code {proc.returncode}"
+        raise RuntimeError(f"ct-solve failed: {err}")
+    return json.loads(proc.stdout)
+
+
+def _parse_urdf_summary(urdf_path: Path) -> dict[str, Any]:
+    """Extract basic link and joint counts from a URDF file."""
+    if not urdf_path.is_file():
+        return {"present": False}
+    tree = ET.parse(urdf_path)
+    root = tree.getroot()
+    links = [el.get("name", "") for el in root.findall("link")]
+    joints = root.findall("joint")
+    actuated = [
+        j.get("name", "")
+        for j in joints
+        if j.get("type", "") in ("revolute", "continuous", "prismatic")
+    ]
+    return {
+        "present": True,
+        "path": str(urdf_path),
+        "link_count": len(links),
+        "joint_count": len(joints),
+        "actuated_joint_count": len(actuated),
+        "actuated_joints": actuated,
+    }
+
+
+def _tool_inspect_env(_args: dict[str, Any]) -> dict[str, Any]:
+    """Inspect available Control Toolbox runtimes, flags, and asset directories."""
+    ct_solve_bin = _find_ct_solve()
+    assets_dir = _find_assets_dir()
+    repo = _repo_root()
+    info: dict[str, Any] = {
+        "python_executable": sys.executable,
+        "python_module_available": _ct is not None,
+        "ct_solve_bin": ct_solve_bin,
+        "assets_dir": str(assets_dir) if assets_dir else None,
+        "repo_root": str(repo) if repo else None,
+    }
+    if _ct is not None:
+        info["python_module_path"] = getattr(_ct, "__file__", None)
+        info["flags"] = {
+            "HAS_IPOPT": bool(getattr(_ct, "HAS_IPOPT", False)),
+            "HAS_MUJOCO": bool(getattr(_ct, "HAS_MUJOCO", False)),
+            "HAS_PINOCCHIO": bool(getattr(_ct, "HAS_PINOCCHIO", False)),
+        }
+    return info
+
+
+def _tool_list_models(args: dict[str, Any]) -> dict[str, Any]:
+    """List ct_models URDF/MJCF assets and optionally filter by name."""
+    name_filter = args.get("name")
+    assets_dir = _find_assets_dir()
+    if _ct is not None and hasattr(_ct, "models"):
+        names = list(_ct.models.list_models())
+    elif assets_dir:
+        names = [p.name for p in sorted(assets_dir.iterdir()) if p.is_dir()]
+    else:
+        names = list(DEFAULT_MODEL_NAMES)
+
+    if name_filter:
+        names = [n for n in names if n == name_filter]
+        if not names:
+            raise ValueError(f"Unknown model '{name_filter}'.")
+
+    models_out: list[dict[str, Any]] = []
+    for model_name in names:
+        urdf_path: Path | None = None
+        mjcf_path: Path | None = None
+        if assets_dir:
+            urdf_path = assets_dir / model_name / f"{model_name}.urdf"
+            mjcf_path = assets_dir / model_name / f"{model_name}.xml"
+        elif _ct is not None and hasattr(_ct, "models"):
+            urdf_path = Path(_ct.models.urdf_path(model_name))
+            mjcf_path = Path(_ct.models.mjcf_path(model_name))
+
+        entry: dict[str, Any] = {
+            "name": model_name,
+            "urdf": _parse_urdf_summary(urdf_path) if urdf_path else {"present": False},
+            "mjcf": {
+                "present": bool(mjcf_path and mjcf_path.is_file()),
+                "path": str(mjcf_path) if mjcf_path and mjcf_path.is_file() else None,
+            },
+        }
+        models_out.append(entry)
+    return {"assets_dir": str(assets_dir) if assets_dir else None, "models": models_out}
+
+
+def _tool_solve_lqr(args: dict[str, Any]) -> dict[str, Any]:
+    """Solve continuous LQR or discrete DLQR via ct-solve or Python ct fallback."""
+    mode = str(args.get("mode", "dlqr")).lower()
+    if mode not in ("lqr", "dlqr"):
+        raise ValueError("mode must be 'lqr' or 'dlqr'")
+
+    payload = {k: args[k] for k in ("A", "B", "Q", "R", "N") if k in args}
+    if _find_ct_solve() is not None:
+        result = _run_ct_solve(mode, payload)
+        result["backend"] = "ct-solve"
+        return result
+
+    if _ct is None or _np is None:
+        raise RuntimeError(
+            "Neither ct-solve nor Python ct module (+ numpy) is available."
+        )
+    fn = _ct.dlqr if mode == "dlqr" else _ct.lqr
+    mats = [_np.asarray(payload[k], dtype=float) for k in ("A", "B", "Q", "R")]
+    if "N" in payload:
+        mats.append(_np.asarray(payload["N"], dtype=float))
+    res = fn(*mats)
+    return {
+        "backend": "ct.python",
+        "converged": bool(res.converged),
+        "K": res.K.tolist(),
+        "P": res.P.tolist(),
+    }
+
+
+def _solve_lqoc_python(payload: dict[str, Any]) -> dict[str, Any]:
+    """Solve time-invariant finite-horizon LQOC using Python ct.LQOCSolver."""
+    assert _ct is not None and _np is not None
+    horizon = int(payload["horizon"])
+    if horizon < 1 or horizon > 10000:
+        raise ValueError("horizon must be an integer in [1, 10000]")
+    A0 = _np.asarray(payload["A"], dtype=float)
+    B0 = _np.asarray(payload["B"], dtype=float)
+    Q0 = _np.asarray(payload["Q"], dtype=float)
+    R0 = _np.asarray(payload["R"], dtype=float)
+    nx, nu = B0.shape
+    Qf = _np.asarray(payload.get("Qf", Q0), dtype=float)
+    qk = _np.asarray(payload.get("q", _np.zeros(nx)), dtype=float)
+    qN = _np.asarray(payload.get("qN", qk), dtype=float)
+    rk = _np.asarray(payload.get("r", _np.zeros(nu)), dtype=float)
+    bk = _np.asarray(payload.get("b", _np.zeros(nx)), dtype=float)
+    Pk = _np.asarray(payload.get("P", _np.zeros((nu, nx))), dtype=float)
+
+    prob = _ct.LQOCProblem()
+    prob.resize(nx, nu, horizon)
+    prob.A = [A0] * horizon
+    prob.B = [B0] * horizon
+    prob.b = [bk] * horizon
+    prob.Q = [Q0] * horizon + [Qf]
+    prob.R = [R0] * horizon
+    prob.P = [Pk] * horizon
+    prob.q = [qk] * horizon + [qN]
+    prob.r = [rk] * horizon
+
+    if "u_lb" in payload or "u_ub" in payload:
+        prob.has_u_bounds = True
+        ul = _np.asarray(payload.get("u_lb", _np.full(nu, -1e12)), dtype=float)
+        uu = _np.asarray(payload.get("u_ub", _np.full(nu, 1e12)), dtype=float)
+        prob.du_lb = [ul] * horizon
+        prob.du_ub = [uu] * horizon
+    if "x_lb" in payload or "x_ub" in payload:
+        prob.has_x_bounds = True
+        xl = _np.asarray(payload.get("x_lb", _np.full(nx, -1e12)), dtype=float)
+        xu = _np.asarray(payload.get("x_ub", _np.full(nx, 1e12)), dtype=float)
+        prob.dx_lb = [_np.zeros(nx)] + [xl] * horizon
+        prob.dx_ub = [_np.zeros(nx)] + [xu] * horizon
+
+    solver = _ct.LQOCSolver()
+    ok, sol = solver.solve(prob)
+    return {
+        "backend": "ct.python",
+        "converged": bool(ok),
+        "cost": float(sol.cost),
+        "dx": [_np.asarray(v).tolist() for v in sol.dx],
+        "du": [_np.asarray(v).tolist() for v in sol.du],
+    }
+
+
+def _tool_solve_lqoc(args: dict[str, Any]) -> dict[str, Any]:
+    """Solve finite-horizon bounded LQOC via ct-solve or Python ct fallback."""
+    allowed = (
+        "horizon",
+        "A",
+        "B",
+        "Q",
+        "R",
+        "Qf",
+        "q",
+        "qN",
+        "r",
+        "b",
+        "P",
+        "u_lb",
+        "u_ub",
+        "x_lb",
+        "x_ub",
+    )
+    payload = {k: args[k] for k in allowed if k in args}
+    if _find_ct_solve() is not None:
+        result = _run_ct_solve("lqoc", payload)
+        result["backend"] = "ct-solve"
+        return result
+    if _ct is not None and _np is not None:
+        return _solve_lqoc_python(payload)
+    raise RuntimeError(
+        "Neither ct-solve nor Python ct module (+ numpy) is available."
+    )
+
+
+TEMPLATES: dict[str, dict[str, str]] = {
+    "pendulum": {
+        "python": """import numpy as np
+import ct
+
+dt = 0.04
+rk4 = ct.compile_ode(
+    nx=2, nu=1,
+    body="dx[0] = x[1]; dx[1] = -9.81 * sin(x[0]) - 0.1 * x[1] + u[0];",
+    auto_jacobian=True,
+    integrator="rk4",
+)
+dyn = rk4.as_discrete_dynamics(dt=dt, substeps=2)
+cost = ct.CostModel.composite(2, 1)
+Q, R, Qf = np.diag([15.0, 1.5]), np.array([[0.05]]), np.diag([30.0, 3.0])
+cost.add_stage_term(ct.CostTerm.quadratic(Q, R, Qf=Qf))
+cost.add_terminal_term(ct.CostTerm.quadratic(Q, R, Qf=Qf))
+
+gnms = ct.GNMS(dyn, cost, horizon=40, dt=dt, options=ct.GNMSOptions.offline())
+res, policy = gnms.solve(np.array([1.1, 0.0]))
+print("converged:", res.converged, "cost:", res.total_cost)
+""",
+        "cpp": """#include "ct/ct.hpp"
+
+template <typename Scalar>
+void PendulumOde(const Scalar* x, const Scalar* u, Scalar* dx) {
+  dx[0] = x[1];
+  dx[1] = -Scalar(9.81) * sin(x[0]) - Scalar(0.1) * x[1] + u[0];
+}
+// Wrap with: auto ode = ct::MakeAutoDiffOde<2, 1>(PendulumOde<ct::Dual<double>>);
+""",
+    },
+    "cartpole": {
+        "python": """import ct
+
+rk4 = ct.compile_ode(
+    nx=4, nu=1,
+    body=\"\"\"
+    auto s = sin(x[1]);
+    auto c = cos(x[1]);
+    auto denom = 1.0 + 0.5 * (1.0 - c * c);
+    auto ddtheta = (9.81 * s - c * (u[0] + 0.5 * 0.5 * x[3] * x[3] * s)) / (0.5 * denom);
+    auto ddx = (u[0] + 0.5 * 0.5 * (x[3] * x[3] * s - ddtheta * c)) / 1.5;
+    dx[0] = x[2];
+    dx[1] = x[3];
+    dx[2] = ddx;
+    dx[3] = ddtheta;
+    \"\"\",
+    auto_jacobian=True,
+    integrator="rk4",
+)
+dyn = rk4.as_discrete_dynamics(dt=0.02, substeps=2)
+""",
+        "cpp": """#include "ct/ct.hpp"
+
+// State x = [pos, theta, pos_dot, theta_dot], input u = [force]
+template <typename Scalar>
+void CartPoleOde(const Scalar* x, const Scalar* u, Scalar* dx) {
+  auto s = sin(x[1]);
+  auto c = cos(x[1]);
+  auto denom = Scalar(1.0) + Scalar(0.5) * (Scalar(1.0) - c * c);
+  auto ddtheta = (Scalar(9.81) * s - c * (u[0] + Scalar(0.25) * x[3] * x[3] * s)) / (Scalar(0.5) * denom);
+  auto ddx = (u[0] + Scalar(0.25) * (x[3] * x[3] * s - ddtheta * c)) / Scalar(1.5);
+  dx[0] = x[2];
+  dx[1] = x[3];
+  dx[2] = ddx;
+  dx[3] = ddtheta;
+}
+""",
+    },
+}
+
+
+def _tool_codegen_template(args: dict[str, Any]) -> dict[str, Any]:
+    """Return verified Python compile_ode or C++20 MakeAutoDiffOde boilerplate."""
+    system = str(args.get("system", "pendulum")).lower()
+    language = str(args.get("language", "python")).lower()
+    if system not in TEMPLATES:
+        raise ValueError(f"Unsupported system '{system}'. Choose from: {list(TEMPLATES)}")
+    if language not in ("python", "cpp"):
+        raise ValueError("language must be 'python' or 'cpp'")
+    return {
+        "system": system,
+        "language": language,
+        "code": TEMPLATES[system][language],
+        "notes": [
+            "Inside auto_jacobian=True, always use unqualified sin/cos/sqrt and `auto` temporaries.",
+            "Remember CostModel::Quadratic puts Qf 3rd while CostTerm::Quadratic puts Qf 6th.",
+        ],
+    }
+
+
+TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "ct_inspect_env",
+        "description": "Inspect available Control Toolbox runtime components, feature flags (HAS_MUJOCO, HAS_IPOPT, HAS_PINOCCHIO), ct-solve binary, and ct_models asset directory.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ct_list_models",
+        "description": "List bundled Control Toolbox robot/dynamical asset models (URDF and MJCF paths plus link/joint/DOF counts).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {
+                    "type": "string",
+                    "description": "Optional exact model name filter (e.g. 'double_pendulum', 'panda', 'anymal_c').",
+                }
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ct_solve_lqr",
+        "description": "Solve continuous LQR or discrete DLQR algebraic Riccati equations via Control Toolbox.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["mode", "A", "B", "Q", "R"],
+            "properties": {
+                "mode": {"type": "string", "enum": ["lqr", "dlqr"]},
+                "A": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "B": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "Q": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "R": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "N": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ct_solve_lqoc",
+        "description": "Solve a finite-horizon linear-quadratic optimal control problem with optional input/state box bounds via ct-solve or Python ct.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["horizon", "A", "B", "Q", "R"],
+            "properties": {
+                "horizon": {"type": "integer", "minimum": 1, "maximum": 10000},
+                "A": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "B": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "Q": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "R": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "Qf": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "q": {"type": "array", "items": {"type": "number"}},
+                "qN": {"type": "array", "items": {"type": "number"}},
+                "r": {"type": "array", "items": {"type": "number"}},
+                "b": {"type": "array", "items": {"type": "number"}},
+                "P": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "u_lb": {"type": "array", "items": {"type": "number"}},
+                "u_ub": {"type": "array", "items": {"type": "number"}},
+                "x_lb": {"type": "array", "items": {"type": "number"}},
+                "x_ub": {"type": "array", "items": {"type": "number"}},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "ct_codegen_template",
+        "description": "Return a verified zero-GIL Python compile_ode or C++20 MakeAutoDiffOde starter template.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "system": {"type": "string", "enum": ["pendulum", "cartpole"], "default": "pendulum"},
+                "language": {"type": "string", "enum": ["python", "cpp"], "default": "python"},
+            },
+            "additionalProperties": False,
+        },
+    },
+]
+
+HANDLERS = {
+    "ct_inspect_env": _tool_inspect_env,
+    "ct_list_models": _tool_list_models,
+    "ct_solve_lqr": _tool_solve_lqr,
+    "ct_solve_lqoc": _tool_solve_lqoc,
+    "ct_codegen_template": _tool_codegen_template,
+}
+
+
+def _send_response(msg: dict[str, Any]) -> None:
+    """Write one newline-delimited JSON-RPC frame to stdout."""
+    sys.stdout.write(json.dumps(msg, separators=(",", ":")) + "\n")
+    sys.stdout.flush()
+
+
+def _handle_request(req: dict[str, Any]) -> dict[str, Any] | None:
+    """Dispatch a single JSON-RPC request; return None for notifications."""
+    method = req.get("method")
+    req_id = req.get("id")
+    params = req.get("params") or {}
+
+    if req_id is None:
+        return None
+
+    if method == "initialize":
+        proto = params.get("protocolVersion") or "2024-11-05"
+        return {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": proto,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "control-toolbox-mcp", "version": "0.1.0"},
+            },
+        }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": req_id, "result": {"tools": TOOLS}}
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name not in HANDLERS:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": f"Unknown tool: {name}"},
+            }
+        try:
+            data = HANDLERS[name](args)
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(data, indent=2)}],
+                    "isError": False,
+                },
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": f"Error: {exc}"}],
+                    "isError": True,
+                },
+            }
+
+    return {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def main() -> int:
+    """Run MCP stdio JSON-RPC loop until EOF."""
+    for raw_line in sys.stdin:
+        line = raw_line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError as exc:
+            _send_response(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": f"Parse error: {exc}"},
+                }
+            )
+            continue
+        resp = _handle_request(req)
+        if resp is not None:
+            _send_response(resp)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
