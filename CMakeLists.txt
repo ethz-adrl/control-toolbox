@@ -32,7 +32,12 @@ option(CT_ENABLE_PINOCCHIO "Enable optional Pinocchio rigid-body bridge when fou
 if(APPLE)
   set(CMAKE_MACOSX_RPATH ON)
   set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
-  list(APPEND CMAKE_PREFIX_PATH "/opt/homebrew" "/usr/local")
+  list(APPEND CMAKE_PREFIX_PATH
+    "/opt/homebrew/opt/eigen@3"
+    "/usr/local/opt/eigen@3"
+    "/opt/homebrew"
+    "/usr/local"
+  )
 endif()
 list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio" "/opt/mujoco")
 

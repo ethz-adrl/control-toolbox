@@ -27,33 +27,44 @@ for arg in "$@"; do
   esac
 done
 
-if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
-  SUDO="sudo"
-else
-  SUDO=""
-fi
+if command -v apt-get >/dev/null 2>&1; then
+  if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
+    SUDO="sudo"
+  else
+    SUDO=""
+  fi
 
-DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get update
-DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y --no-install-recommends \
-  build-essential \
-  cmake \
-  curl \
-  git \
-  libeigen3-dev
-
-if [[ "${MODE}" == "full" ]]; then
+  DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get update
   DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y --no-install-recommends \
-    clang \
-    coinor-libipopt-dev \
-    libgtest-dev \
-    liblapack-dev \
-    libomp-dev \
-    pkg-config \
-    python3 \
-    python3-dev \
-    python3-numpy \
-    python3-pip \
-    python3-venv
+    build-essential \
+    cmake \
+    curl \
+    git \
+    libeigen3-dev
+
+  if [[ "${MODE}" == "full" ]]; then
+    DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y --no-install-recommends \
+      clang \
+      coinor-libipopt-dev \
+      libgtest-dev \
+      liblapack-dev \
+      libomp-dev \
+      pkg-config \
+      python3 \
+      python3-dev \
+      python3-numpy \
+      python3-pip \
+      python3-venv
+  fi
+elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+  brew install cmake curl eigen@3 git
+
+  if [[ "${MODE}" == "full" ]]; then
+    brew install googletest ipopt numpy pkgconf python
+  fi
+else
+  echo "Unsupported environment: neither apt-get nor Homebrew found." >&2
+  exit 1
 fi
 
 if [[ "${WITH_CPPADCG}" == "1" ]]; then
