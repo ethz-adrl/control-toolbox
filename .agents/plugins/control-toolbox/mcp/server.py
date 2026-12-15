@@ -61,11 +61,15 @@ def _repo_root() -> Path | None:
 
 
 def _find_ct_solve() -> str | None:
-    """Locate the compiled ct-solve executable across env, PATH, and build dirs."""
+    """Locate the compiled ct-solve executable across env, PATH, wheel, and build dirs."""
     candidates: list[str | None] = [
         os.environ.get("CT_SOLVE_BIN"),
         shutil.which("ct-solve"),
     ]
+    if _ct is not None and getattr(_ct, "__file__", None):
+        ct_dir = Path(_ct.__file__).resolve().parent
+        exe = "ct-solve.exe" if sys.platform == "win32" else "ct-solve"
+        candidates.append(str(ct_dir / "bin" / exe))
     repo = _repo_root()
     if repo is not None:
         for rel in (
@@ -532,6 +536,80 @@ def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _tool_solve_dms(args: dict[str, Any]) -> dict[str, Any]:
+    """Solve a nonlinear finite-horizon OCP with compile_ode + IPOPT DmsSolver."""
+    _require_ct_python("ct_solve_dms")
+    assert _ct is not None and _np is not None
+    if not getattr(_ct, "HAS_IPOPT", False):
+        raise RuntimeError("Python ct module was built without IPOPT (HAS_IPOPT=False).")
+
+    nx, nu, body, integrator, substeps, dt, ode_kw = _compile_ode_kwargs(args)
+    horizon = int(args["horizon"])
+    if not (1 <= horizon <= 2000):
+        raise ValueError("horizon must be an integer in [1, 2000]")
+
+    x0 = _np.asarray(args["x0"], dtype=float)
+    Q = _np.asarray(args["Q"], dtype=float)
+    R = _np.asarray(args["R"], dtype=float)
+    Qf = _np.asarray(args.get("Qf", Q), dtype=float)
+    x_ref = _np.asarray(args.get("x_ref", _np.zeros(nx)), dtype=float)
+    u_ref = _np.asarray(args.get("u_ref", _np.zeros(nu)), dtype=float)
+
+    if x0.shape != (nx,):
+        raise ValueError(f"x0 must have shape ({nx},)")
+    if Q.shape != (nx, nx) or Qf.shape != (nx, nx):
+        raise ValueError(f"Q and Qf must have shape ({nx}, {nx})")
+    if R.shape != (nu, nu):
+        raise ValueError(f"R must have shape ({nu}, {nu})")
+    if x_ref.shape != (nx,) or u_ref.shape != (nu,):
+        raise ValueError("x_ref / u_ref shapes must match (nx,) / (nu,)")
+
+    opts = _ct.DmsOptions()
+    opts.print_level = 0
+    if "max_iterations" in args and args["max_iterations"] is not None:
+        opts.max_iterations = int(args["max_iterations"])
+    hmode = str(args.get("hessian_mode", "exact")).lower()
+    if hmode == "exact":
+        opts.hessian_mode = _ct.DmsHessianMode.ExactGaussNewton
+    elif hmode == "lbfgs":
+        opts.hessian_mode = _ct.DmsHessianMode.LBFGS
+    else:
+        raise ValueError("hessian_mode must be 'exact' or 'lbfgs'")
+
+    ode = _ct.compile_ode(nx=nx, nu=nu, body=body, auto_jacobian=True, **ode_kw)
+    dyn = ode.as_discrete_dynamics(dt=dt, substeps=substeps)
+    cost = _ct.CostModel.quadratic(Q, R, Qf, x_ref, u_ref)
+    dms = _ct.DmsSolver(dyn, cost, horizon, dt, opts)
+
+    if "u_lb" in args or "u_ub" in args:
+        ul = _np.asarray(args.get("u_lb", _np.full(nu, -1e12)), dtype=float)
+        uu = _np.asarray(args.get("u_ub", _np.full(nu, 1e12)), dtype=float)
+        dms.set_input_bounds(ul, uu)
+    if "x_lb" in args or "x_ub" in args:
+        xl = _np.asarray(args.get("x_lb", _np.full(nx, -1e12)), dtype=float)
+        xu = _np.asarray(args.get("x_ub", _np.full(nx, 1e12)), dtype=float)
+        dms.set_state_bounds(xl, xu)
+
+    t0 = time.perf_counter()
+    res, _pol = dms.solve(x0)
+    solve_ms = (time.perf_counter() - t0) * 1000.0
+
+    return {
+        "backend": "ct.ipopt",
+        "hessian_mode": hmode,
+        "converged": bool(res.converged),
+        "status": int(res.status),
+        "iterations": int(res.iterations),
+        "initial_cost": float(res.initial_cost),
+        "final_cost": float(res.final_cost),
+        "max_defect_norm": float(res.max_defect_norm),
+        "max_constraint_violation": float(res.max_constraint_violation),
+        "solve_time_ms": round(solve_ms, 3),
+        "x_trajectory": [_np.asarray(v).tolist() for v in dms.x_trajectory],
+        "u_trajectory": [_np.asarray(v).tolist() for v in dms.u_trajectory],
+    }
+
+
 TEMPLATES: dict[str, dict[str, str]] = {
     "pendulum": {
         "python": """import numpy as np
@@ -772,6 +850,46 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "ct_solve_dms",
+        "description": "Solve a nonlinear finite-horizon optimal control problem with ct.compile_ode + IPOPT DmsSolver and optional state/input box bounds.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["nx", "nu", "body", "horizon", "dt", "x0", "Q", "R"],
+            "properties": {
+                "nx": {"type": "integer", "minimum": 1, "maximum": 64},
+                "nu": {"type": "integer", "minimum": 1, "maximum": 64},
+                "body": {"type": "string"},
+                "integrator": {
+                    "type": "string",
+                    "enum": ["rk4", "semi_implicit", "implicit", "ode45"],
+                    "default": "rk4",
+                },
+                "substeps": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1},
+                "preamble": {"type": "string", "default": ""},
+                "nq": {"type": "integer", "minimum": 1},
+                "velocity_is_qdot": {"type": "boolean", "default": False},
+                "horizon": {"type": "integer", "minimum": 1, "maximum": 2000},
+                "dt": {"type": "number"},
+                "x0": {"type": "array", "items": {"type": "number"}},
+                "Q": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "R": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "Qf": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "x_ref": {"type": "array", "items": {"type": "number"}},
+                "u_ref": {"type": "array", "items": {"type": "number"}},
+                "u_lb": {"type": "array", "items": {"type": "number"}},
+                "u_ub": {"type": "array", "items": {"type": "number"}},
+                "x_lb": {"type": "array", "items": {"type": "number"}},
+                "x_ub": {"type": "array", "items": {"type": "number"}},
+                "hessian_mode": {"type": "string", "enum": ["exact", "lbfgs"], "default": "exact"},
+                "max_iterations": {"type": "integer", "minimum": 1, "maximum": 2000},
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {
+            "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
+        },
+    },
+    {
         "name": "ct_codegen_template",
         "description": "Return a verified zero-GIL Python compile_ode or C++20 MakeAutoDiffOde starter template.",
         "inputSchema": {
@@ -792,6 +910,7 @@ HANDLERS = {
     "ct_solve_lqoc": _tool_solve_lqoc,
     "ct_validate_ode": _tool_validate_ode,
     "ct_solve_gnms": _tool_solve_gnms,
+    "ct_solve_dms": _tool_solve_dms,
     "ct_codegen_template": _tool_codegen_template,
 }
 
@@ -806,8 +925,8 @@ def _structured_content(name: str, data: dict[str, Any], args: dict[str, Any]) -
     """Build structuredContent payloads for MCP App tools."""
     if name == "ct_list_models":
         return {"kind": "models", **data}
-    if name in ("ct_solve_lqoc", "ct_solve_gnms"):
-        kind = "lqoc" if name == "ct_solve_lqoc" else "gnms"
+    if name in ("ct_solve_lqoc", "ct_solve_gnms", "ct_solve_dms"):
+        kind = "lqoc" if name == "ct_solve_lqoc" else ("dms" if name == "ct_solve_dms" else "gnms")
         out: dict[str, Any] = {
             "kind": kind,
             **data,

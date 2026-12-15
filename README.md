@@ -4,7 +4,7 @@ Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and e
 
 > **Supported Platforms:** **Ubuntu 22.04 / 24.04 LTS** (`x86_64`, `aarch64`) and **macOS 15+ / OS X** (`arm64` Apple Silicon & Intel Homebrew) — full native support for AppleClang, BLASFEO/HPIPM, IPOPT, Pinocchio v3, MuJoCo (`mujoco.framework`), CTest/ASan, `ct-solve`, and Python `ct.compile_ode`. See [Quick Start](#dependencies-ubuntu-22042404-lts--macos-15).
 >
-> **For AI coding agents:** See [AGENTS.md](AGENTS.md), [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md), and [llms.txt](llms.txt).
+> **For AI coding agents:** See [AGENTS.md](AGENTS.md), [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md), [llms.txt](llms.txt), and the bundled Antigravity plugin (`.agents/plugins/control-toolbox/`, including MCP server, skills, rules, and interactive `ui://` Trajectory & Model Viewer).
 
 ## Examples
 

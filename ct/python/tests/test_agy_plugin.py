@@ -82,6 +82,11 @@ def test_plugin_manifest_and_portability() -> None:
     assert "CostModel::Quadratic" in rules_text
     assert "/Users/" not in rules_text and "/home/" not in rules_text
 
+    for skill_name in ("control-toolbox", "ct-estimation", "ct-robotics-models", "ct-rt-audit"):
+        s_text = (PLUGIN_DIR / "skills" / skill_name / "SKILL.md").read_text(encoding="utf-8")
+        assert s_text.startswith(f"---\nname: {skill_name}\ndescription:")
+        assert "/Users/" not in s_text and "/home/" not in s_text
+
     viewer_html = (PLUGIN_DIR / "ui" / "viewer.html").read_text(encoding="utf-8")
     assert "ui/initialize" in viewer_html and "ui/notifications/tool-result" in viewer_html
     assert 'src="http' not in viewer_html and 'href="http' not in viewer_html
@@ -115,10 +120,11 @@ def test_mcp_handshake_and_offline_tools() -> None:
         "ct_solve_lqoc",
         "ct_validate_ode",
         "ct_solve_gnms",
+        "ct_solve_dms",
         "ct_codegen_template",
     ]
     tools_by_name = {t["name"]: t for t in by_id[3]["result"]["tools"]}
-    for ui_tool in ("ct_list_models", "ct_solve_lqoc", "ct_solve_gnms"):
+    for ui_tool in ("ct_list_models", "ct_solve_lqoc", "ct_solve_gnms", "ct_solve_dms"):
         assert tools_by_name[ui_tool]["_meta"]["ui"]["resourceUri"] == "ui://control-toolbox/viewer.html"
     assert tools_by_name["ct_list_models"]["_meta"]["com.google.antigravity/ui"]["entrypoints"][0]["type"] == "aux_pane"
 
@@ -335,3 +341,45 @@ def test_mcp_validate_ode_and_solve_gnms() -> None:
 
     tmpl = json.loads(by_id[5]["result"]["content"][0]["text"])
     exec(compile(tmpl["code"], "<ct_codegen_template>", "exec"), {})
+
+
+def test_mcp_solve_dms_if_ipopt_available() -> None:
+    """Verify ct_solve_dms and structuredContent kind='dms' when IPOPT is compiled in."""
+    ct = pytest.importorskip("ct")
+    if not ct.HAS_IPOPT:
+        pytest.skip("IPOPT support not compiled in")
+    responses = _rpc_session(
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_dms",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = x[1]; dx[1] = -9.81 * sin(x[0]) - 0.1 * x[1] + u[0];",
+                        "substeps": 2,
+                        "horizon": 25,
+                        "dt": 0.04,
+                        "x0": [0.8, 0.0],
+                        "Q": [[15.0, 0.0], [0.0, 1.5]],
+                        "R": [[0.05]],
+                        "Qf": [[30.0, 0.0], [0.0, 3.0]],
+                        "u_lb": [-8.0],
+                        "u_ub": [8.0],
+                        "hessian_mode": "exact",
+                    },
+                },
+            },
+        ],
+        entrypoint=LAUNCH_PY,
+    )
+    by_id = {r["id"]: r for r in responses}
+    dms_res = json.loads(by_id[2]["result"]["content"][0]["text"])
+    assert dms_res["converged"] is True
+    assert dms_res["max_defect_norm"] < 1e-6
+    assert dms_res["max_constraint_violation"] < 1e-6
+    assert by_id[2]["result"]["structuredContent"]["kind"] == "dms"

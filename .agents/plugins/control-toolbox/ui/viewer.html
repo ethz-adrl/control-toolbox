@@ -528,7 +528,7 @@
           }
           if (!state.trajData) state.activeTab = "models";
         }
-        if (payload.kind === "gnms" || payload.kind === "lqoc" ||
+        if (payload.kind === "gnms" || payload.kind === "lqoc" || payload.kind === "dms" ||
             Array.isArray(payload.x_trajectory) || Array.isArray(payload.dx)) {
           state.trajData = normalizeTrajectory(payload);
           state.mutedX.clear();
@@ -541,18 +541,20 @@
 
       function normalizeTrajectory(raw) {
         const isLqoc = raw.kind === "lqoc" || (Array.isArray(raw.dx) && !Array.isArray(raw.x_trajectory));
+        const isDms = raw.kind === "dms";
+        const kind = isLqoc ? "lqoc" : (isDms ? "dms" : "gnms");
         const xTraj = isLqoc ? (raw.dx || []) : (raw.x_trajectory || []);
         const uTraj = isLqoc ? (raw.du || []) : (raw.u_trajectory || []);
         const dt = typeof raw.dt === "number" && raw.dt > 0 ? raw.dt : 1.0;
         return {
-          kind: isLqoc ? "lqoc" : "gnms",
-          title: isLqoc ? "LQOCSolver Trajectory" : `GNMS (${raw.mode || "offline"}) Trajectory`,
+          kind,
+          title: isLqoc ? "LQOCSolver Trajectory" : (isDms ? `DMS (${raw.hessian_mode || "exact"} IPOPT) Trajectory` : `GNMS (${raw.mode || "offline"}) Trajectory`),
           backend: raw.backend || "ct",
           converged: Boolean(raw.converged),
           iterations: raw.iterations != null ? raw.iterations : null,
           cost: raw.final_cost != null ? raw.final_cost : raw.cost,
           initialCost: raw.initial_cost != null ? raw.initial_cost : null,
-          defectL1: raw.final_defect_l1 != null ? raw.final_defect_l1 : null,
+          defectL1: raw.final_defect_l1 != null ? raw.final_defect_l1 : (raw.max_defect_norm != null ? raw.max_defect_norm : null),
           maxViol: raw.max_constraint_violation != null ? raw.max_constraint_violation : null,
           solveMs: raw.solve_time_ms != null ? raw.solve_time_ms : null,
           dt,
@@ -871,7 +873,7 @@
 
       async function handleResolve(argsPatch) {
         if (!state.trajData || !state.trajData.solveArgs || state.busy) return;
-        const toolName = state.trajData.kind === "lqoc" ? "ct_solve_lqoc" : "ct_solve_gnms";
+        const toolName = state.trajData.kind === "lqoc" ? "ct_solve_lqoc" : (state.trajData.kind === "dms" ? "ct_solve_dms" : "ct_solve_gnms");
         const nextArgs = Object.assign({}, state.trajData.solveArgs, argsPatch);
         state.busy = true;
         state.statusMsg = "Running " + toolName + "...";

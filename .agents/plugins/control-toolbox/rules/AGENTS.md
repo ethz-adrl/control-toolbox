@@ -7,4 +7,4 @@ Always follow these rules when working with Control Toolbox (`ct`):
 - **Check `Quadratic` argument order**:
   - `CostModel::Quadratic(Q, R, Qf, x_ref, u_ref, P)` places `Qf` 3rd.
   - `CostTerm::Quadratic(Q, R, x_ref, u_ref, P, Qf)` places `Qf` 6th (use `Qf=...` keyword arguments in Python).
-- **Prefer live plugin tools when available**: Use the Control Toolbox MCP tools to inspect environment capabilities (`ct_inspect_env`), list `ct_models` URDF/MJCF specs (`ct_list_models`), solve exact LQR/DLQR/LQOC problems (`ct_solve_lqr`, `ct_solve_lqoc`), verify JIT ODE Jacobians (`ct_validate_ode`), or solve `ct.GNMS` problems (`ct_solve_gnms`).
+- **Prefer live plugin tools when available**: Use the Control Toolbox MCP tools to inspect environment capabilities (`ct_inspect_env`), list `ct_models` URDF/MJCF specs (`ct_list_models`), solve exact LQR/DLQR/LQOC problems (`ct_solve_lqr`, `ct_solve_lqoc`), verify JIT ODE Jacobians (`ct_validate_ode`), or solve nonlinear OCPs (`ct_solve_gnms`, `ct_solve_dms`).

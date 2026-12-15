@@ -6,8 +6,12 @@ An Antigravity plugin bundling **Control Toolbox v4 (`ct`)** domain skills and a
 
 - `plugin.json` — Plugin manifest, metadata, and starter prompts.
 - `rules/AGENTS.md` — Always-on CT v4 API guardrails and MCP tool preferences.
-- `skills/control-toolbox/SKILL.md` — Progressive-disclosure solver selection, zero-GIL `compile_ode`/AutoDiff, cost/activation, and RTI MPC playbook.
-- `ui/viewer.html` — Self-contained MCP App (`ui://control-toolbox/viewer.html`, MIME `text/html;profile=mcp-app`) rendering inline trajectory/bounds plots for `ct_solve_gnms`/`ct_solve_lqoc` and a side-pane (`aux_pane`) robot model inspector for `ct_list_models`.
+- `skills/` — Progressive-disclosure skills:
+  - `control-toolbox/SKILL.md`: Core solver selection, zero-GIL `compile_ode`/AutoDiff, cost/activation, and RTI MPC playbook.
+  - `ct-estimation/SKILL.md`: EKF/UKF/SSKF, `DisturbanceObserver`, `PlaneEstimator`, and `QuantizationNoise`.
+  - `ct-robotics-models/SKILL.md`: Pinocchio `xyzw` floating-base & terrain contact derivatives, MuJoCo `mjd_transitionFD`, and `ct_models`.
+  - `ct-rt-audit/SKILL.md`: Zero-malloc RT loop, `Quadratic` `Qf` ordering, and `compile_ode` audit checklist.
+- `ui/viewer.html` — Self-contained MCP App (`ui://control-toolbox/viewer.html`, MIME `text/html;profile=mcp-app`) rendering inline trajectory/bounds plots for `ct_solve_gnms`/`ct_solve_dms`/`ct_solve_lqoc` and a side-pane (`aux_pane`) robot model inspector for `ct_list_models`.
 - `mcp_config.json`, `mcp/launch.py`, & `mcp/server.py` — Portable MCP stdio server with virtualenv auto-detection exposing:
   - `ct_inspect_env`: Checks available `ct` Python extensions (`HAS_MUJOCO`, `HAS_IPOPT`, `HAS_PINOCCHIO`), `ct-solve`, and model assets.
   - `ct_list_models`: Lists bundled URDF/MJCF robot assets (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`) with parsed DOF/joint counts.
@@ -15,6 +19,7 @@ An Antigravity plugin bundling **Control Toolbox v4 (`ct`)** domain skills and a
   - `ct_solve_lqoc`: Solves bounded finite-horizon `lqoc` problems via `ct-solve` (or `ct.LQOCSolver` fallback).
   - `ct_validate_ode`: Compiles `ct.compile_ode(..., auto_jacobian=True)` and validates dual-number Jacobians against centered finite differences.
   - `ct_solve_gnms`: Solves finite-horizon nonlinear OCPs via `ct.compile_ode` + `ct.GNMS` with optional state/input bounds.
+  - `ct_solve_dms`: Solves finite-horizon nonlinear OCPs via `ct.compile_ode` + IPOPT `ct.DmsSolver` when `HAS_IPOPT` is true.
   - `ct_codegen_template`: Emits starter zero-GIL `ct.compile_ode` or C++20 `ct::MakeAutoDiffOde` templates.
 
 ## Antigravity Deployment Options
