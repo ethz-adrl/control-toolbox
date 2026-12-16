@@ -527,12 +527,10 @@ class InteractiveRobotSession:
 
         if self.solver_kind == "gnms":
             opts = ct.GNMSOptions.mpc()
-            opts.max_iterations = 4
             opts.num_threads = 1
             mpc = ct.GnmsMPC(self.dyn, cost, self.horizon, self.dt, opts)
         else:
             opts = ct.MPC.default_options()
-            opts.max_iterations = 4
             mpc = ct.MPC(self.dyn, cost, self.horizon, self.dt, opts)
 
         mpc.set_input_bounds(-self.effort_limits, self.effort_limits)

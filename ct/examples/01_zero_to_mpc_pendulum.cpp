@@ -1,6 +1,6 @@
 /// @file 01_zero_to_mpc_pendulum.cpp
 /// @brief Zero-to-MPC 01: Torque-constrained double pendulum swing-up via
-///        receding-horizon GnmsMPC with BoxRiccati input bounds.
+///        receding-horizon GnmsMPC (RTI + HPIPM input bounds).
 ///
 /// Model:     ct::models::double_pendulum (standalone analytical 4-state ODE)
 /// State x:   [q1, q2, dq1, dq2] in R^4  (q = [0, 0] down, [pi, 0] upright)
@@ -40,8 +40,7 @@ struct Config {
   int rk4_substeps = 2;
   double tau1_max = 2.8;  // < 35% of 8.34 Nm horizontal gravity torque
   double tau2_max = 1.1;  // < 60% of 1.96 Nm horizontal distal torque
-  int mpc_max_iters = 4;
-  int num_threads = 2;
+  int num_threads = 1;
 };
 
 bool ParseArgs(int argc, char** argv, std::string& csv_path, bool& help_only) {
@@ -89,10 +88,8 @@ int main(int argc, char** argv) {
 
   const ct::CostModel cost = ct::CostModel::Quadratic(Q, R, Qf, x_goal, u_ref);
 
-  // 3. Box-Constrained Receding-Horizon GnmsMPC (BoxRiccati QP Backend)
+  // 3. Constrained Receding-Horizon GnmsMPC (RTI + HPIPM via kAuto)
   ct::GNMS::Options opts = ct::GnmsMPC::DefaultOptions();
-  opts.qp_backend = ct::LQOCSolver::Backend::kBoxRiccati;
-  opts.max_iterations = cfg.mpc_max_iters;
   opts.num_threads = cfg.num_threads;
 
   ct::GnmsMPC mpc(dyn, cost, cfg.horizon, cfg.dt, opts);

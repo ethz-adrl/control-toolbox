@@ -35,8 +35,7 @@ struct Config {
   double w_lissajous = 2.0;  // figure-8 frequency (rad/s)
   double q_pos = 600.0;
   double q_rot = 20.0;
-  int mpc_max_iters = 4;
-  int num_threads = 2;
+  int num_threads = 1;
 };
 
 void WriteCsvHeader(std::ofstream& csv) {
@@ -126,12 +125,10 @@ int main(int argc, char** argv) {
   cost.AddStageTerm(reg);
   cost.AddTerminalTerm(reg);
 
-  // 3. Receding-Horizon GnmsMPC with Torque Bounds
+  // 3. Receding-Horizon GnmsMPC (RTI + Torque Bounds)
   ct::GNMS::Options opts = ct::GnmsMPC::DefaultOptions();
-  opts.max_iterations = cfg.mpc_max_iters;
   opts.num_threads = cfg.num_threads;
   opts.lm_init = 1e-2;
-  opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
 
   ct::GnmsMPC mpc(dyn, cost, cfg.horizon, cfg.dt, opts);
   mpc.solver().SetInputBounds(-pin.EffortLimits(), pin.EffortLimits());
