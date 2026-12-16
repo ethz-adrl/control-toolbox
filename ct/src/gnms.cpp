@@ -2,12 +2,108 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 
 namespace ct {
+
+// Pre-allocated persistent worker pool so multi-threaded EvaluateTrajectories
+// and BuildLinearizedProblem incur zero runtime thread spawns or heap allocs.
+struct GNMS::WorkerPool {
+  using TaskFn = void (*)(void*, int, int, int);
+
+  explicit WorkerPool(int num_threads) : n_threads(num_threads) {
+    threads.reserve(static_cast<std::size_t>(std::max(0, n_threads - 1)));
+    for (int tid = 1; tid < n_threads; ++tid) {
+      threads.emplace_back([this, tid]() { WorkerLoop(tid); });
+    }
+  }
+
+  ~WorkerPool() {
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      stop = true;
+    }
+    cv_start.notify_all();
+    for (auto& t : threads) {
+      if (t.joinable()) {
+        t.join();
+      }
+    }
+  }
+
+  void Run(int active_threads, int total_stages, TaskFn fn, void* ctx_ptr) {
+    const int use_threads = std::min(active_threads, n_threads);
+    if (use_threads <= 1) {
+      fn(ctx_ptr, 0, 0, total_stages);
+      return;
+    }
+    {
+      std::lock_guard<std::mutex> lock(mu);
+      cur_active = use_threads;
+      horizon = total_stages;
+      task = fn;
+      ctx = ctx_ptr;
+      remaining = use_threads - 1;
+      ++generation;
+    }
+    cv_start.notify_all();
+
+    fn(ctx_ptr, 0, 0, total_stages / use_threads);
+
+    std::unique_lock<std::mutex> lock(mu);
+    cv_done.wait(lock, [this]() { return remaining == 0; });
+  }
+
+  void WorkerLoop(int tid) {
+    std::uint64_t seen_gen = 0;
+    std::unique_lock<std::mutex> lock(mu);
+    while (true) {
+      cv_start.wait(lock, [this, &seen_gen]() {
+        return stop || generation != seen_gen;
+      });
+      if (stop) {
+        return;
+      }
+      seen_gen = generation;
+      const int active = cur_active;
+      const int h = horizon;
+      const TaskFn fn = task;
+      void* const ctx_ptr = ctx;
+      lock.unlock();
+
+      if (tid < active) {
+        const int k_begin = (tid * h) / active;
+        const int k_end = ((tid + 1) * h) / active;
+        fn(ctx_ptr, tid, k_begin, k_end);
+        lock.lock();
+        if (--remaining == 0) {
+          cv_done.notify_one();
+        }
+      } else {
+        lock.lock();
+      }
+    }
+  }
+
+  std::mutex mu;
+  std::condition_variable cv_start;
+  std::condition_variable cv_done;
+  std::vector<std::thread> threads;
+  int n_threads = 1;
+  int cur_active = 1;
+  int horizon = 0;
+  TaskFn task = nullptr;
+  void* ctx = nullptr;
+  std::uint64_t generation = 0;
+  int remaining = 0;
+  bool stop = false;
+};
 
 GNMS::GNMS(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt)
     : GNMS(std::move(dynamics), std::move(cost), horizon, dt, Options{}) {}
@@ -101,6 +197,16 @@ void GNMS::AllocateWorkspace() {
   defects_try_.assign(static_cast<std::size_t>(horizon_), Vector::Zero(nx_));
   stage_costs_.assign(static_cast<std::size_t>(horizon_), 0.0);
 
+  const double inf = std::numeric_limits<double>::infinity();
+  if (u_lb_.size() != nu_ || u_ub_.size() != nu_) {
+    u_lb_ = Vector::Constant(nu_, -inf);
+    u_ub_ = Vector::Constant(nu_, inf);
+  }
+  if (x_lb_.size() != nx_ || x_ub_.size() != nx_) {
+    x_lb_ = Vector::Constant(nx_, -inf);
+    x_ub_ = Vector::Constant(nx_, inf);
+  }
+
   worker_dynamics_.clear();
   worker_costs_.clear();
   if (opts_.num_threads > 1) {
@@ -112,22 +218,36 @@ void GNMS::AllocateWorkspace() {
       wc.Resize(nx_, nu_, horizon_);
       worker_costs_.push_back(std::move(wc));
     }
+    if (!worker_pool_ || worker_pool_->n_threads != opts_.num_threads) {
+      worker_pool_ = std::make_shared<WorkerPool>(opts_.num_threads);
+    }
+  } else {
+    worker_pool_.reset();
   }
+}
+
+void GNMS::RunParallel(int n_threads, void (*fn)(void*, int, int, int),
+                       void* ctx) const {
+  if (n_threads <= 1 || !worker_pool_) {
+    fn(ctx, 0, 0, horizon_);
+    return;
+  }
+  worker_pool_->Run(n_threads, horizon_, fn, ctx);
 }
 
 void GNMS::SetInputBounds(const ConstVectorRef& u_lb,
                           const ConstVectorRef& u_ub) {
   detail::CheckBounds(u_lb, u_ub, nu_, "u");
-  u_lb_ = u_lb;
-  u_ub_ = u_ub;
+  u_lb_.noalias() = u_lb;
+  u_ub_.noalias() = u_ub;
   has_u_bounds_ = true;
 }
 
 void GNMS::SetStateBounds(const ConstVectorRef& x_lb,
                           const ConstVectorRef& x_ub) {
   detail::CheckBounds(x_lb, x_ub, nx_, "x");
-  x_lb_ = x_lb;
-  x_ub_ = x_ub;
+  x_lb_.noalias() = x_lb;
+  x_ub_.noalias() = x_ub;
   has_x_bounds_ = true;
 }
 
@@ -211,7 +331,22 @@ void GNMS::SetControlInitialGuess(const ConstVectorRef& x0,
   for (int k = 0; k < horizon_; ++k) {
     const auto idx = static_cast<std::size_t>(k);
     detail::CheckSize(u_init[idx], nu_, "u_init[k]");
-    u_nom_[idx] = u_init[idx];
+    u_nom_[idx].noalias() = u_init[idx];
+    ClampInput(u_nom_[idx]);
+    dynamics_.Evaluate(t0 + static_cast<double>(k) * dt_, x_nom_[idx],
+                       u_nom_[idx], x_nom_[idx + 1]);
+  }
+  lq_solver_.ResetWarmStart();
+}
+
+void GNMS::SetConstantInitialGuess(const ConstVectorRef& x0,
+                                   const ConstVectorRef& u0, double t0) {
+  detail::CheckSize(x0, nx_, "x0");
+  detail::CheckSize(u0, nu_, "u0");
+  x_nom_[0].noalias() = x0;
+  for (int k = 0; k < horizon_; ++k) {
+    const auto idx = static_cast<std::size_t>(k);
+    u_nom_[idx].noalias() = u0;
     ClampInput(u_nom_[idx]);
     dynamics_.Evaluate(t0 + static_cast<double>(k) * dt_, x_nom_[idx],
                        u_nom_[idx], x_nom_[idx + 1]);
@@ -288,37 +423,39 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
                             ? std::min(opts_.num_threads, horizon_)
                             : 1;
 
-  auto run_range = [&](int tid, int k_begin, int k_end) {
+  struct EvalCtx {
+    const GNMS* self;
+    double t0;
+    int n_threads;
+    const std::vector<Vector>* x_traj;
+    const std::vector<Vector>* u_traj;
+    std::vector<Vector>* x_shoot_out;
+    std::vector<Vector>* defects_out;
+  } ctx{this, t0, n_threads, &x_traj, &u_traj, &x_shoot_out, &defects_out};
+
+  auto run_range = [](void* raw, int tid, int k_begin, int k_end) {
+    auto* c = static_cast<EvalCtx*>(raw);
     const DiscreteDynamics& dyn =
-        (n_threads > 1) ? worker_dynamics_[static_cast<std::size_t>(tid)]
-                        : dynamics_;
+        (c->n_threads > 1)
+            ? c->self->worker_dynamics_[static_cast<std::size_t>(tid)]
+            : c->self->dynamics_;
     const CostModel& cm =
-        (n_threads > 1) ? worker_costs_[static_cast<std::size_t>(tid)] : cost_;
+        (c->n_threads > 1)
+            ? c->self->worker_costs_[static_cast<std::size_t>(tid)]
+            : c->self->cost_;
     for (int k = k_begin; k < k_end; ++k) {
       const auto idx = static_cast<std::size_t>(k);
-      const double t_k = t0 + static_cast<double>(k) * dt_;
-      stage_costs_[idx] = cm.EvaluateStage(k, t_k, x_traj[idx], u_traj[idx]);
-      dyn.Evaluate(t_k, x_traj[idx], u_traj[idx], x_shoot_out[idx]);
+      const double t_k = c->t0 + static_cast<double>(k) * c->self->dt_;
+      c->self->stage_costs_[idx] =
+          cm.EvaluateStage(k, t_k, (*c->x_traj)[idx], (*c->u_traj)[idx]);
+      dyn.Evaluate(t_k, (*c->x_traj)[idx], (*c->u_traj)[idx],
+                   (*c->x_shoot_out)[idx]);
       // Multiple-shooting continuity gap: d_k = Phi(x_k, u_k) - x_{k+1}.
-      defects_out[idx].noalias() = x_shoot_out[idx] - x_traj[idx + 1];
+      (*c->defects_out)[idx].noalias() =
+          (*c->x_shoot_out)[idx] - (*c->x_traj)[idx + 1];
     }
   };
-
-  if (n_threads <= 1) {
-    run_range(0, 0, horizon_);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(n_threads) - 1);
-    for (int tid = 1; tid < n_threads; ++tid) {
-      const int k_begin = (tid * horizon_) / n_threads;
-      const int k_end = ((tid + 1) * horizon_) / n_threads;
-      workers.emplace_back(run_range, tid, k_begin, k_end);
-    }
-    run_range(0, 0, horizon_ / n_threads);
-    for (auto& w : workers) {
-      w.join();
-    }
-  }
+  RunParallel(n_threads, run_range, &ctx);
 
   double total_cost = 0.0;
   double total_def = 0.0;
@@ -344,6 +481,36 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
   *defect_l1_out = total_def;
 }
 
+// Populates per-stage dx bounds (intersecting physical state bounds with
+// [-trust_r, +trust_r] when trust radius is finite).
+void GNMS::FillDxBounds(int k, bool use_trust_x, double trust_r) {
+  const auto idx = static_cast<std::size_t>(k);
+  if (!use_trust_x) {
+    lq_prob_.dx_lb[idx].noalias() = x_lb_ - x_nom_[idx];
+    lq_prob_.dx_ub[idx].noalias() = x_ub_ - x_nom_[idx];
+    return;
+  }
+  if (!has_x_bounds_) {
+    lq_prob_.dx_lb[idx].setConstant(-trust_r);
+    lq_prob_.dx_ub[idx].setConstant(trust_r);
+    return;
+  }
+  for (int i = 0; i < nx_; ++i) {
+    const double lo = x_lb_(i) - x_nom_[idx](i);
+    const double hi = x_ub_(i) - x_nom_[idx](i);
+    if (lo > trust_r) {
+      lq_prob_.dx_lb[idx](i) = 0.0;
+      lq_prob_.dx_ub[idx](i) = trust_r;
+    } else if (hi < -trust_r) {
+      lq_prob_.dx_lb[idx](i) = -trust_r;
+      lq_prob_.dx_ub[idx](i) = 0.0;
+    } else {
+      lq_prob_.dx_lb[idx](i) = std::max(lo, -trust_r);
+      lq_prob_.dx_ub[idx](i) = std::min(hi, trust_r);
+    }
+  }
+}
+
 // Assembles the stagewise SQP / LQOC subproblem around (x_nom_, u_nom_):
 //   min sum_k [0.5 dx_k^T Q_k dx_k + q_k^T dx_k + 0.5 du_k^T R_k du_k
 //              + r_k^T du_k + du_k^T P_k dx_k] + terminal(dx_N)
@@ -364,88 +531,55 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
   lq_prob_.has_x_bounds = has_x_bounds_ || use_trust_x;
   lq_prob_.has_general_constraints = false;
 
-  auto fill_dx_bounds = [&](int k) {
-    const auto idx = static_cast<std::size_t>(k);
-    if (!use_trust_x) {
-      lq_prob_.dx_lb[idx].noalias() = x_lb_ - x_nom_[idx];
-      lq_prob_.dx_ub[idx].noalias() = x_ub_ - x_nom_[idx];
-      return;
-    }
-    // Intersect physical state bounds with [-trust_r, +trust_r]. If x_nom is
-    // currently outside x_bounds beyond trust_r, anchor at 0 so the QP stays
-    // feasible while pulling x back toward the feasible box.
-    if (!has_x_bounds_) {
-      lq_prob_.dx_lb[idx].setConstant(-trust_r);
-      lq_prob_.dx_ub[idx].setConstant(trust_r);
-      return;
-    }
-    for (int i = 0; i < nx_; ++i) {
-      const double lo = x_lb_(i) - x_nom_[idx](i);
-      const double hi = x_ub_(i) - x_nom_[idx](i);
-      if (lo > trust_r) {
-        lq_prob_.dx_lb[idx](i) = 0.0;
-        lq_prob_.dx_ub[idx](i) = trust_r;
-      } else if (hi < -trust_r) {
-        lq_prob_.dx_lb[idx](i) = -trust_r;
-        lq_prob_.dx_ub[idx](i) = 0.0;
-      } else {
-        lq_prob_.dx_lb[idx](i) = std::max(lo, -trust_r);
-        lq_prob_.dx_ub[idx](i) = std::min(hi, trust_r);
-      }
-    }
-  };
-
   const int n_threads = (opts_.num_threads > 1 && horizon_ >= 4)
                             ? std::min(opts_.num_threads, horizon_)
                             : 1;
 
-  auto run_range = [&](int tid, int k_begin, int k_end) {
+  struct LinCtx {
+    GNMS* self;
+    double t0;
+    int n_threads;
+    bool use_trust_x;
+    double trust_r;
+  } ctx{this, t0, n_threads, use_trust_x, trust_r};
+
+  auto run_range = [](void* raw, int tid, int k_begin, int k_end) {
+    auto* c = static_cast<LinCtx*>(raw);
+    GNMS* s = c->self;
     const DiscreteDynamics& dyn =
-        (n_threads > 1) ? worker_dynamics_[static_cast<std::size_t>(tid)]
-                        : dynamics_;
+        (c->n_threads > 1)
+            ? s->worker_dynamics_[static_cast<std::size_t>(tid)]
+            : s->dynamics_;
     const CostModel& cm =
-        (n_threads > 1) ? worker_costs_[static_cast<std::size_t>(tid)] : cost_;
+        (c->n_threads > 1) ? s->worker_costs_[static_cast<std::size_t>(tid)]
+                           : s->cost_;
     for (int k = k_begin; k < k_end; ++k) {
       const auto idx = static_cast<std::size_t>(k);
-      const double t_k = t0 + static_cast<double>(k) * dt_;
-      dyn.LinearizeAt(t_k, x_nom_[idx], u_nom_[idx], x_shoot_[idx],
-                      lq_prob_.A[idx], lq_prob_.B[idx]);
-      lq_prob_.b[idx] = defects_[idx];
-      cm.QuadraticizeStage(k, t_k, x_nom_[idx], u_nom_[idx], lq_prob_.Q[idx],
-                           lq_prob_.R[idx], lq_prob_.P[idx], lq_prob_.q[idx],
-                           lq_prob_.r[idx]);
-      if (has_u_bounds_) {
-        lq_prob_.du_lb[idx].noalias() = u_lb_ - u_nom_[idx];
-        lq_prob_.du_ub[idx].noalias() = u_ub_ - u_nom_[idx];
+      const double t_k = c->t0 + static_cast<double>(k) * s->dt_;
+      dyn.LinearizeAt(t_k, s->x_nom_[idx], s->u_nom_[idx], s->x_shoot_[idx],
+                      s->lq_prob_.A[idx], s->lq_prob_.B[idx]);
+      s->lq_prob_.b[idx] = s->defects_[idx];
+      cm.QuadraticizeStage(k, t_k, s->x_nom_[idx], s->u_nom_[idx],
+                           s->lq_prob_.Q[idx], s->lq_prob_.R[idx],
+                           s->lq_prob_.P[idx], s->lq_prob_.q[idx],
+                           s->lq_prob_.r[idx]);
+      if (s->has_u_bounds_) {
+        s->lq_prob_.du_lb[idx].noalias() = s->u_lb_ - s->u_nom_[idx];
+        s->lq_prob_.du_ub[idx].noalias() = s->u_ub_ - s->u_nom_[idx];
       }
-      if (lq_prob_.has_x_bounds && k > 0) {
-        fill_dx_bounds(k);
+      if (s->lq_prob_.has_x_bounds && k > 0) {
+        s->FillDxBounds(k, c->use_trust_x, c->trust_r);
       }
     }
   };
-
-  if (n_threads <= 1) {
-    run_range(0, 0, horizon_);
-  } else {
-    std::vector<std::thread> workers;
-    workers.reserve(static_cast<std::size_t>(n_threads) - 1);
-    for (int tid = 1; tid < n_threads; ++tid) {
-      const int k_begin = (tid * horizon_) / n_threads;
-      const int k_end = ((tid + 1) * horizon_) / n_threads;
-      workers.emplace_back(run_range, tid, k_begin, k_end);
-    }
-    run_range(0, 0, horizon_ / n_threads);
-    for (auto& w : workers) {
-      w.join();
-    }
-  }
+  RunParallel(n_threads, run_range, &ctx);
 
   const auto term_idx = static_cast<std::size_t>(horizon_);
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
   cost_.QuadraticizeTerminal(t_N, x_nom_[term_idx], lq_prob_.Q[term_idx],
                              lq_prob_.q[term_idx]);
   if (lq_prob_.has_x_bounds) {
-    fill_dx_bounds(horizon_);
+    FillDxBounds(horizon_, use_trust_x, trust_r);
   }
 
   if (add_al && !constraints_.empty()) {

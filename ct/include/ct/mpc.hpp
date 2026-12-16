@@ -24,7 +24,8 @@ class MPC {
   ILQR& solver() { return solver_; }
   [[nodiscard]] const ILQR& solver() const { return solver_; }
 
-  void Reset(const ConstVectorRef& u_init = Vector());
+  void Reset();
+  void Reset(const ConstVectorRef& u_init);
 
   ILQR::Result Step(double t_now, const ConstVectorRef& x_now, VectorRef u0);
 
@@ -33,13 +34,14 @@ class MPC {
  private:
   ILQR solver_;
   StateFeedbackPolicy policy_;
+  Vector zero_u_;
   bool has_last_time_ = false;
   double last_time_ = 0.0;
 };
 
 /// Real-time receding-horizon Model Predictive Controller wrapping GNMS with
 /// warm-start shifting, split Prepare/Feedback RTI execution, and zero runtime
-/// heap allocation (when solver().options().num_threads == 1).
+/// heap allocation (single- or multi-threaded).
 class GnmsMPC {
  public:
   [[nodiscard]] static GNMS::Options DefaultOptions() {
@@ -62,7 +64,8 @@ class GnmsMPC {
   GNMS& solver() { return solver_; }
   [[nodiscard]] const GNMS& solver() const { return solver_; }
 
-  void Reset(const ConstVectorRef& u_init = Vector());
+  void Reset();
+  void Reset(const ConstVectorRef& u_init);
   void Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
              double t0 = 0.0);
   void Reset(const std::vector<Vector>& x_init,

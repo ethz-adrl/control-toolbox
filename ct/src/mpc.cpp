@@ -56,8 +56,15 @@ void MPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
                     double dt, const ILQR::Options& opts) {
   solver_.Configure(std::move(dynamics), std::move(cost), horizon, dt, opts);
   policy_.Resize(solver_.nx(), solver_.nu(), horizon);
+  zero_u_ = Vector::Zero(solver_.nu());
   has_last_time_ = false;
   last_time_ = 0.0;
+}
+
+void MPC::Reset() {
+  has_last_time_ = false;
+  last_time_ = 0.0;
+  solver_.SetConstantInitialGuess(zero_u_);
 }
 
 void MPC::Reset(const ConstVectorRef& u_init) {
@@ -66,7 +73,7 @@ void MPC::Reset(const ConstVectorRef& u_init) {
   if (u_init.size() > 0) {
     solver_.SetConstantInitialGuess(u_init);
   } else {
-    solver_.SetConstantInitialGuess(Vector::Zero(solver_.nu()));
+    solver_.SetConstantInitialGuess(zero_u_);
   }
 }
 
@@ -114,14 +121,23 @@ void GnmsMPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   last_time_ = 0.0;
 }
 
+void GnmsMPC::Reset() {
+  has_last_time_ = false;
+  last_time_ = 0.0;
+  const Vector& x_cur = solver_.x_trajectory()[0];
+  solver_.SetConstantInitialGuess(x_cur, zero_u_, 0.0);
+}
+
 void GnmsMPC::Reset(const ConstVectorRef& u_init) {
   has_last_time_ = false;
   last_time_ = 0.0;
-  const Vector& u0 = (u_init.size() > 0) ? Vector(u_init) : zero_u_;
-  detail::CheckSize(u0, solver_.nu(), "u_init");
-  std::vector<Vector> u_seq(static_cast<std::size_t>(solver_.horizon()), u0);
   const Vector& x_cur = solver_.x_trajectory()[0];
-  solver_.SetControlInitialGuess(x_cur, u_seq, 0.0);
+  if (u_init.size() > 0) {
+    detail::CheckSize(u_init, solver_.nu(), "u_init");
+    solver_.SetConstantInitialGuess(x_cur, u_init, 0.0);
+  } else {
+    solver_.SetConstantInitialGuess(x_cur, zero_u_, 0.0);
+  }
 }
 
 void GnmsMPC::Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
