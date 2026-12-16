@@ -463,11 +463,20 @@ class InteractiveRobotSession:
 
     def _rebuild_mpc(self, warm_start: bool = True) -> None:
         ct, np = self.ct, self.np
+        x_warm = None
         u_warm = None
         if warm_start and self._mpc is not None:
             try:
-                u_warm = [np.asarray(u, dtype=float).copy() for u in self._mpc.solver.u_trajectory]
+                x_warm = [
+                    np.clip(np.asarray(x, dtype=float), self.x_lb, self.x_ub).copy()
+                    for x in self._mpc.solver.x_trajectory
+                ]
+                u_warm = [
+                    np.clip(np.asarray(u, dtype=float), -self.effort_limits, self.effort_limits).copy()
+                    for u in self._mpc.solver.u_trajectory
+                ]
             except Exception:
+                x_warm = None
                 u_warm = None
 
         w = self.weights.clamped()
@@ -529,11 +538,22 @@ class InteractiveRobotSession:
         mpc.set_input_bounds(-self.effort_limits, self.effort_limits)
         mpc.set_state_bounds(self.x_lb, self.x_ub)
 
-        if u_warm is not None and len(u_warm) == self.horizon:
-            if self.solver_kind == "gnms" and hasattr(mpc, "reset_shooting_guess"):
-                x_guess = [self.state.copy() for _ in range(self.horizon + 1)]
-                mpc.reset_shooting_guess(x_guess, u_warm)
-            elif self.solver_kind != "gnms" and hasattr(mpc.solver, "set_initial_guess"):
+        if self.solver_kind == "gnms":
+            # Always seed GnmsMPC shooting states around current state (avoid GnmsMPC.reset() rollout from x=0).
+            x_guess = (
+                x_warm
+                if x_warm is not None and len(x_warm) == self.horizon + 1
+                else [np.clip(self.state.copy(), self.x_lb, self.x_ub) for _ in range(self.horizon + 1)]
+            )
+            u_base = np.clip(self._grav_ref.copy(), -self.effort_limits, self.effort_limits)
+            u_guess = (
+                u_warm
+                if u_warm is not None and len(u_warm) == self.horizon
+                else [u_base.copy() for _ in range(self.horizon)]
+            )
+            mpc.reset_shooting_guess(x_guess, u_guess)
+        elif u_warm is not None and len(u_warm) == self.horizon:
+            if hasattr(mpc.solver, "set_initial_guess"):
                 mpc.solver.set_initial_guess(u_warm)
             elif hasattr(mpc, "reset_trajectory"):
                 mpc.reset_trajectory(u_warm)

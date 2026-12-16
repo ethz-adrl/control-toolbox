@@ -559,10 +559,23 @@ def test_mcp_app_session_step_and_export_via_server() -> None:
                 "name": "ct_app_sim_step",
                 "arguments": {
                     "session_id": sid,
-                    "steps": 3,
-                    "target": [0.42, -0.18, 0.58],
+                    "steps": 6,
+                    "target": [0.46, 0.22, 0.56],
                     "preset": "aggressive",
                     "solver": "gnms",
+                },
+            },
+        }) + "\n")
+        proc.stdin.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "ct_app_sim_step",
+                "arguments": {
+                    "session_id": sid,
+                    "steps": 1,
+                    "reset": True,
                 },
             },
         }) + "\n")
@@ -594,6 +607,7 @@ def test_mcp_app_session_step_and_export_via_server() -> None:
         }) + "\n")
         proc.stdin.flush()
         step_resp = json.loads(proc.stdout.readline())
+        reset_resp = json.loads(proc.stdout.readline())
         export_py = json.loads(proc.stdout.readline())
         export_cpp = json.loads(proc.stdout.readline())
     finally:
@@ -604,8 +618,14 @@ def test_mcp_app_session_step_and_export_via_server() -> None:
     assert step_data["kind"] == "sim_frame"
     assert step_data["t"] > 0.0
     assert step_data["solver"] == "gnms"
+    assert step_data["max_constraint_violation"] < 1e-4
+    assert step_data["ee_err_m"] < 0.08  # GnmsMPC actually tracks target cleanly!
     assert len(step_data["link_positions"]) >= 2
     assert len(step_data["predicted_ee"]) >= 2
+
+    reset_data = json.loads(reset_resp["result"]["content"][0]["text"])
+    assert reset_data["t"] == pytest.approx(reset_data["dt"], abs=1e-6)
+    assert reset_data["ee_err_m"] < 1e-2
 
     py_code = json.loads(export_py["result"]["content"][0]["text"])["code"]
     assert "PinocchioDynamics" in py_code

@@ -342,6 +342,7 @@
           preset: "balanced",
           running: false,
           inFlight: false,
+          sessionGen: 0,
           targetMode: "drag", // "follow" | "drag" | "fig8" | "hold"
           scopeMode: "torque", // "torque" | "effort_pct" | "err" | "solve_ms"
           target: [0.38, 0.0, 0.61],
@@ -1363,19 +1364,34 @@
       async function initLabSession(overrides) {
         if (!state.connected) return;
         const L = state.lab;
-        if (overrides) Object.assign(L, overrides);
+        const resetDefaults = Boolean(overrides && overrides.resetDefaults);
+        if (overrides) {
+          const clean = Object.assign({}, overrides);
+          delete clean.resetDefaults;
+          Object.assign(L, clean);
+        }
         stopLabLoop();
+        L.sessionGen = (L.sessionGen || 0) + 1;
+        const myGen = L.sessionGen;
+        L.inFlight = false;
+        L.pendingPatch = null;
+        L.fig8Time = 0;
+        if (resetDefaults) {
+          L.preset = "balanced";
+        }
         state.statusMsg = `Initializing ${L.robot} MPC Lab...`;
         renderLabMeta();
         try {
-          const snap = await callTool("ct_app_sim_init", {
+          const initArgs = {
             robot: L.robot,
             solver: L.solver,
             horizon: L.horizon,
             dt: L.dt,
             use_gravity_comp: L.useGravityComp,
-            weights: L.weights,
-          });
+          };
+          if (!resetDefaults && L.weights) initArgs.weights = L.weights;
+          const snap = await callTool("ct_app_sim_init", initArgs);
+          if (myGen !== L.sessionGen) return;
           L.sessionId = snap.session_id;
           L.snap = snap;
           L.target = snap.target.slice();
@@ -1389,9 +1405,69 @@
           render();
           startLabLoop();
         } catch (err) {
+          if (myGen !== L.sessionGen) return;
           state.statusMsg = "Lab init error: " + err.message;
           render();
         }
+      }
+
+      async function resetLabSession() {
+        const L = state.lab;
+        if (!state.connected) return;
+        if (!L.sessionId) return initLabSession({ resetDefaults: true });
+        stopLabLoop();
+        L.sessionGen = (L.sessionGen || 0) + 1;
+        const myGen = L.sessionGen;
+        L.inFlight = false;
+        L.pendingPatch = null;
+        L.fig8Time = 0;
+        L.preset = "balanced";
+        L.targetMode = "drag";
+        state.statusMsg = `Resetting ${L.robot} MPC Lab...`;
+        renderLabMeta();
+        try {
+          const snap = await callTool("ct_app_sim_step", {
+            session_id: L.sessionId,
+            steps: 1,
+            reset: true,
+            preset: "balanced",
+          });
+          if (myGen !== L.sessionGen) return;
+          L.snap = snap;
+          L.target = (snap.p_home || snap.target).slice();
+          if (snap.weights) L.weights = Object.assign({}, snap.weights);
+          L.history = [snap];
+          L.eeTrail = [snap.ee_pos.slice()];
+          state.statusMsg = "";
+          L.running = true;
+          render();
+          startLabLoop();
+        } catch (_) {
+          if (myGen === L.sessionGen) initLabSession({ resetDefaults: true });
+        }
+      }
+
+      async function patchLabNow(patch) {
+        const L = state.lab;
+        if (L.running) {
+          L.pendingPatch = Object.assign(L.pendingPatch || {}, patch);
+          return;
+        }
+        if (!L.sessionId) return;
+        const myGen = L.sessionGen;
+        try {
+          const snap = await callTool("ct_app_sim_step", Object.assign({
+            session_id: L.sessionId, steps: 1, target: L.target,
+          }, patch));
+          if (myGen !== L.sessionGen) return;
+          L.snap = snap;
+          if (snap.weights) L.weights = Object.assign({}, snap.weights);
+          L.history.push(snap);
+          if (L.history.length > 220) L.history.shift();
+          L.eeTrail.push(snap.ee_pos.slice());
+          if (L.eeTrail.length > 70) L.eeTrail.shift();
+          render();
+        } catch (_) {}
       }
 
       function startLabLoop() {
@@ -1400,6 +1476,8 @@
         state.lab.loopTimer = setInterval(async () => {
           const L = state.lab;
           if (!L.running || state.activeTab !== "lab" || !L.sessionId || L.inFlight) return;
+          const myGen = L.sessionGen;
+          const mySid = L.sessionId;
           L.inFlight = true;
           try {
             let tgt = null;
@@ -1418,10 +1496,11 @@
             const patch = L.pendingPatch || {};
             L.pendingPatch = null;
             const snap = await callTool("ct_app_sim_step", Object.assign({
-              session_id: L.sessionId,
+              session_id: mySid,
               steps: 1,
               target: tgt,
             }, patch));
+            if (myGen !== L.sessionGen || mySid !== L.sessionId) return;
             L.snap = snap;
             if (patch.preset && snap.weights) {
               L.weights = Object.assign({}, snap.weights);
@@ -1434,9 +1513,9 @@
             if (L.eeTrail.length > 70) L.eeTrail.shift();
             drawLabFrame();
           } catch (_) {
-            L.running = false;
+            if (myGen === L.sessionGen) L.running = false;
           } finally {
-            L.inFlight = false;
+            if (myGen === L.sessionGen) L.inFlight = false;
           }
         }, 45);
       }
@@ -1538,12 +1617,12 @@
 
         const bar = el("div", { class: "panel" });
         const robSel = el("select", {
-          onchange: (e) => { L.robot = e.target.value; initLabSession(); },
+          onchange: (e) => initLabSession({ robot: e.target.value, resetDefaults: true }),
         }, ["panda", "humanoid_dual_arm", "double_pendulum", "pendulum", "point_mass"].map((r) =>
           el("option", Object.assign({ value: r }, L.robot === r ? { selected: "selected" } : {}), r)
         ));
         const solSel = el("select", {
-          onchange: (e) => { L.solver = e.target.value; L.pendingPatch = Object.assign(L.pendingPatch || {}, { solver: L.solver }); },
+          onchange: (e) => { L.solver = e.target.value; patchLabNow({ solver: L.solver }); },
         }, ["ilqr", "gnms"].map((s) =>
           el("option", Object.assign({ value: s }, L.solver === s ? { selected: "selected" } : {}), s === "ilqr" ? "iLQR-NMPC" : "GnmsMPC")
         ));
@@ -1567,14 +1646,14 @@
           }, !L.sessionId ? "Start MPC Lab" : (L.running ? "Pause" : "Resume")),
           el("button", {
             class: "btn", disabled: !state.connected ? "disabled" : null,
-            onclick: () => initLabSession(),
+            onclick: () => resetLabSession(),
           }, "Reset"),
           el("label", { style: "display:inline-flex;align-items:center;gap:4px;font-size:12px;margin-bottom:4px" }, [
             el("input", {
               type: "checkbox", checked: L.useGravityComp,
               onchange: (e) => {
                 L.useGravityComp = e.target.checked;
-                L.pendingPatch = Object.assign(L.pendingPatch || {}, { use_gravity_comp: L.useGravityComp });
+                patchLabNow({ use_gravity_comp: L.useGravityComp });
               },
             }),
             "Gravity Comp FF",
@@ -1878,7 +1957,7 @@
           detailCol.appendChild(el("div", { class: "actions-row" }, [
             supportsLab && state.connected ? el("button", {
               class: "btn btn-primary",
-              onclick: () => { state.activeTab = "lab"; initLabSession({ robot: sel.name }); },
+              onclick: () => { state.activeTab = "lab"; initLabSession({ robot: sel.name, resetDefaults: true }); },
             }, "Open in 3D MPC Lab") : null,
             state.hostCaps.message ? el("button", {
               class: "btn",
