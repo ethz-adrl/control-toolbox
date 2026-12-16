@@ -63,8 +63,7 @@ if(CLANG_TIDY_BIN AND NOT TARGET clang-tidy)
     string(REPLACE ";" "\n" _CT_TIDY_NEWLINES "${_CT_TIDY_FILES}")
     file(WRITE "${CMAKE_BINARY_DIR}/ct_tidy_files.txt" "${_CT_TIDY_NEWLINES}\n")
     add_custom_target(clang-tidy
-      COMMAND ${XARGS_BIN} -a "${CMAKE_BINARY_DIR}/ct_tidy_files.txt" -n 1 -P ${_CT_NPROC}
-        ${CLANG_TIDY_BIN} -p "${CMAKE_BINARY_DIR}" --config-file=${_CT_DEV_ROOT}/.clang-tidy --quiet
+      COMMAND /bin/sh -c "\"${XARGS_BIN}\" -n 1 -P ${_CT_NPROC} \"${CLANG_TIDY_BIN}\" -p \"${CMAKE_BINARY_DIR}\" --config-file=\"${_CT_DEV_ROOT}/.clang-tidy\" --quiet < \"${CMAKE_BINARY_DIR}/ct_tidy_files.txt\""
       COMMENT "Running clang-tidy (${_CT_NPROC} parallel jobs) on ct::ct targets"
       VERBATIM
     )

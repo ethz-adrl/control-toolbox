@@ -29,13 +29,9 @@ if(TARGET ct AND TARGET ct_models)
     if(TARGET mujoco::mujoco)
       target_link_libraries(ct_ex_06_mujoco_panda_push PRIVATE mujoco::mujoco)
     elseif(CT_MUJOCO_LIBRARY)
-      if(CT_MUJOCO_INCLUDE_DIR)
+      if(CT_MUJOCO_INCLUDE_DIR AND NOT CT_MUJOCO_INCLUDE_DIR MATCHES "\\.framework$")
         target_include_directories(ct_ex_06_mujoco_panda_push SYSTEM PRIVATE
                                    "${CT_MUJOCO_INCLUDE_DIR}")
-      endif()
-      if(APPLE AND CT_MUJOCO_FRAMEWORK_DIR)
-        target_compile_options(ct_ex_06_mujoco_panda_push PRIVATE
-                               "-F${CT_MUJOCO_FRAMEWORK_DIR}")
       endif()
       target_link_libraries(ct_ex_06_mujoco_panda_push PRIVATE
                             "${CT_MUJOCO_LIBRARY}")

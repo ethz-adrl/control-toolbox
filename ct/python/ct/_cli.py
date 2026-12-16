@@ -11,7 +11,20 @@ from pathlib import Path
 def bundled_binary() -> Path:
     """Return path to the bundled ct-solve binary inside the ct package."""
     exe = "ct-solve.exe" if sys.platform == "win32" else "ct-solve"
-    return Path(__file__).resolve().parent / "bin" / exe
+    local = Path(__file__).resolve().parent / "bin" / exe
+    if local.is_file():
+        return local
+    try:
+        from . import _ct  # Installed alongside native assets in editable mode.
+
+        ext_file = getattr(_ct, "__file__", None)
+        if ext_file:
+            candidate = Path(ext_file).resolve().parent / "bin" / exe
+            if candidate.is_file():
+                return candidate
+    except ImportError:
+        pass
+    return local
 
 
 def main() -> int:

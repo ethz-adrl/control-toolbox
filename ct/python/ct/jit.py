@@ -202,16 +202,32 @@ def _find_compiler(compiler: str | None) -> str:
             if resolved:
                 return resolved
     raise RuntimeError(
-        "No C++ compiler found on PATH (tried $CXX, $CC, g++, clang++, c++)."
+        "No C++ compiler found on PATH (tried $CXX, clang++, g++, c++, $CC)."
     )
+
+
+def _darwin_sysroot_flags(cc: str) -> tuple[str, ...]:
+    """Return -isysroot flags for non-AppleClang compilers when SDKROOT is unset."""
+    if sys.platform != "darwin" or os.environ.get("SDKROOT"):
+        return ()
+    if Path(cc).resolve().as_posix().startswith("/usr/bin/"):
+        return ()
+    proc = subprocess.run(
+        ["xcrun", "--sdk", "macosx", "--show-sdk-path"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    sdk = proc.stdout.strip()
+    return ("-isysroot", sdk) if proc.returncode == 0 and sdk else ()
 
 
 def _compile_shared(source: str, compiler: str | None, extra_cflags: Iterable[str]) -> Path:
     is_darwin = sys.platform == "darwin"
     ext = ".dylib" if is_darwin else ".so"
     shared_flag = "-dynamiclib" if is_darwin else "-shared"
-    flags = ("-O3", shared_flag, "-fPIC", "-std=c++17", *extra_cflags)
     cc = _find_compiler(compiler)
+    flags = ("-O3", shared_flag, "-fPIC", "-std=c++20", *_darwin_sysroot_flags(cc), *extra_cflags)
     payload = "\n".join((cc, " ".join(flags), source)).encode("utf-8")
     key = hashlib.sha256(payload).hexdigest()[:24]
     cache_dir = Path(tempfile.gettempdir()) / f"ct_jit_cache_{os.getuid()}"

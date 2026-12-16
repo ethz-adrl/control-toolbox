@@ -2,6 +2,8 @@
 
 Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and estimation library with Python bindings (`nanobind` + `.pyi` stubs), zero-GIL C/C++ JIT dynamics (`ct.compile_ode`), curated 7-robot asset library (`ct::models`), optional **Pinocchio** (`ct::pinocchio`) and **MuJoCo** (`ct::mujoco`) rigid-body engines, and CLI solver (`ct-solve`).
 
+> **Supported Platforms:** **Ubuntu 22.04 / 24.04 LTS** (`x86_64`, `aarch64`) and **macOS 15+ / OS X** (`arm64` Apple Silicon & Intel Homebrew) — full native support for AppleClang, BLASFEO/HPIPM, IPOPT, Pinocchio v3, MuJoCo (`mujoco.framework`), CTest/ASan, `ct-solve`, and Python `ct.compile_ode`. See [Quick Start](#dependencies-ubuntu-22042404-lts--macos-15).
+>
 > **For AI coding agents:** See [AGENTS.md](AGENTS.md), [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md), and [llms.txt](llms.txt).
 
 ## Examples
@@ -108,13 +110,14 @@ See [`ct_models/README.md`](ct_models/README.md) for full asset details, operati
 
 ## Quick Start
 
-### Dependencies (Ubuntu 22.04/24.04 LTS & macOS Apple Silicon 15+)
+### Dependencies (Ubuntu 22.04/24.04 LTS & macOS 15+)
 - **Ubuntu (`x86_64` / `aarch64`)**:
   - Minimal `ct::ct` (`Eigen3` + `cmake` ≥ 3.20 + C++20): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
   - Full C++/Python dependencies (adds Clang, IPOPT, GTest, Python ≥ 3.10): `./ct/install_deps.sh --full` (append `--cppadcg` only if building CppADCodeGen).
-- **macOS (`arm64`, Xcode Command Line Tools + Homebrew)**:
+- **macOS (`arm64` Apple Silicon & `x86_64`, Xcode Command Line Tools + Homebrew)**:
   - Install Xcode CLT (`xcode-select --install`), then `./ct/install_deps.sh --minimal` (or `--full` for Homebrew `eigen@3`, `ipopt`, `pkgconf`, `googletest`, `python`, `numpy`), plus `./ct/install_hpipm.sh`.
   - If installing your own downstream C++ executables against shared backends on macOS, set `set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)` in your `CMakeLists.txt`.
+  - Optional lint targets (`check-format`, `check-tidy`) use `clang-format` / `clang-tidy` (on macOS, install via `brew install clang-format llvm`).
 - **Optional Pinocchio v3 (`ct::pinocchio`) & MuJoCo 3.5 (`ct::mujoco`)**: `./ct/install_pinocchio.sh` and `./ct/install_mujoco.sh` (installs DMG `mujoco.framework` on macOS).
 
 ### CMake `FetchContent` / `find_package` (`ct::ct`)

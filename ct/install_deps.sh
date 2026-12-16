@@ -57,6 +57,10 @@ if command -v apt-get >/dev/null 2>&1; then
       python3-venv
   fi
 elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
+  if ! xcode-select -p >/dev/null 2>&1; then
+    echo "Xcode Command Line Tools are required. Run: xcode-select --install" >&2
+    exit 1
+  fi
   brew install cmake curl eigen@3 git
 
   if [[ "${MODE}" == "full" ]]; then
