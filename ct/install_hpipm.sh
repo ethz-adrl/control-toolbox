@@ -6,11 +6,37 @@ HPIPM_VERSION="${HPIPM_VERSION:-0.1.4}"
 BLASFEO_PREFIX="${BLASFEO_PREFIX:-/opt/blasfeo}"
 HPIPM_PREFIX="${HPIPM_PREFIX:-/opt/hpipm}"
 
-if [[ ${EUID:-$(id -u)} -ne 0 ]]; then
-  SUDO="sudo"
-else
-  SUDO=""
-fi
+sudo_for_path() {
+  local target="$1"
+  if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
+    return 1
+  fi
+  if [[ -e "${target}" ]]; then
+    [[ ! -w "${target}" ]]
+    return
+  fi
+  local p
+  p="$(dirname "${target}")"
+  while [[ ! -e "${p}" && "${p}" != "/" ]]; do
+    p="$(dirname "${p}")"
+  done
+  [[ ! -w "${p}" ]]
+}
+
+prepare_clean_prefix() {
+  local prefix="$1"
+  local sudo_cmd="$2"
+  if [[ -d "${prefix}" ]]; then
+    find "${prefix}" -mindepth 1 -maxdepth 1 -exec ${sudo_cmd} rm -rf {} +
+  else
+    ${sudo_cmd} mkdir -p "${prefix}"
+  fi
+}
+
+BLASFEO_SUDO=""
+HPIPM_SUDO=""
+if sudo_for_path "${BLASFEO_PREFIX}"; then BLASFEO_SUDO="sudo"; fi
+if sudo_for_path "${HPIPM_PREFIX}"; then HPIPM_SUDO="sudo"; fi
 
 arch="$(uname -m)"
 if [[ -z "${BLASFEO_TARGET:-}" ]]; then
@@ -28,11 +54,12 @@ if [[ -z "${HPIPM_TARGET:-}" ]]; then
   esac
 fi
 
-jobs="$(nproc 2>/dev/null || echo 2)"
+jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"
 workdir="$(mktemp -d /tmp/ct_hpipm_build.XXXXXX)"
 trap 'rm -rf "${workdir}"' EXIT
 
-${SUDO} rm -rf "${BLASFEO_PREFIX}" "${HPIPM_PREFIX}"
+prepare_clean_prefix "${BLASFEO_PREFIX}" "${BLASFEO_SUDO}"
+prepare_clean_prefix "${HPIPM_PREFIX}" "${HPIPM_SUDO}"
 
 echo "Installing BLASFEO ${BLASFEO_VERSION} (TARGET=${BLASFEO_TARGET}) to ${BLASFEO_PREFIX}..."
 git clone --depth 1 --branch "${BLASFEO_VERSION}" https://github.com/giaf/blasfeo.git "${workdir}/blasfeo"
@@ -42,7 +69,7 @@ cmake -S "${workdir}/blasfeo" -B "${workdir}/blasfeo/build" \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DTARGET="${BLASFEO_TARGET}"
 cmake --build "${workdir}/blasfeo/build" -j"${jobs}"
-${SUDO} cmake --install "${workdir}/blasfeo/build"
+${BLASFEO_SUDO} cmake --install "${workdir}/blasfeo/build"
 
 echo "Installing HPIPM ${HPIPM_VERSION} (TARGET=${HPIPM_TARGET}) to ${HPIPM_PREFIX}..."
 git clone --depth 1 --branch "${HPIPM_VERSION}" https://github.com/giaf/hpipm.git "${workdir}/hpipm"
@@ -54,4 +81,4 @@ cmake -S "${workdir}/hpipm" -B "${workdir}/hpipm/build" \
   -DHPIPM_TESTING=OFF \
   -DBLASFEO_PATH="${BLASFEO_PREFIX}"
 cmake --build "${workdir}/hpipm/build" -j"${jobs}"
-${SUDO} cmake --install "${workdir}/hpipm/build"
+${HPIPM_SUDO} cmake --install "${workdir}/hpipm/build"

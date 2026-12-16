@@ -1,7 +1,7 @@
 # Control Toolbox (CT v4) Agent Guide
 
 ## Preferred Stack: `ct::ct` + `ct::pinocchio` + `ct::models`
-For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::ct`** (`ct/include/ct/ct.hpp`, namespace `ct::`, Python `import ct`) and the modern **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp`, Python `ct.models`) instead of archived `archive/ct_core` / `archive/ct_optcon` templates. Legacy `ct_rbd` has been retired into `ct::pinocchio` and `ct::CostTerm` task-space costs.
+For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::ct`** (`ct/include/ct/ct.hpp`, namespace `ct::`, Python `import ct`) and the modern **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp`, Python `ct.models`) (legacy `ct_core`/`ct_optcon`/`ct_rbd` v3 modules have been retired).
 
 - **Fast build**: Standalone `ct::ct` depends only on `Eigen3::Eigen` (plus optional static `HPIPM`/`BLASFEO` in `libct.a`). Optional `ct::pinocchio` adds Pinocchio v3 (`./ct/install_pinocchio.sh`) behind a Pimpl boundary (`ct/include/ct/pinocchio.hpp`) so downstream translation units pay zero Pinocchio template cost.
 - **Curated Entry Points (`ct/examples/01..06`, `ct/python/examples/`)**: Start from `01_zero_to_mpc_pendulum`, `02_quadrotor_swung_load`, `03_panda_taskspace_mpc`, `04_dual_arm_bimanual_mpc`, `05_anymal_canyon_jump`, or `06_mujoco_panda_push`.

@@ -29,6 +29,16 @@ option(CT_ENABLE_HPIPM "Enable HPIPM/BLASFEO QP solver when found" ON)
 option(CT_ENABLE_IPOPT "Enable IPOPT NLP solver when found" ON)
 option(CT_ENABLE_PINOCCHIO "Enable optional Pinocchio rigid-body bridge when found" ON)
 
+if(APPLE)
+  set(CMAKE_MACOSX_RPATH ON)
+  set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)
+  list(APPEND CMAKE_PREFIX_PATH
+    "/opt/homebrew/opt/eigen@3"
+    "/usr/local/opt/eigen@3"
+    "/opt/homebrew"
+    "/usr/local"
+  )
+endif()
 list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio" "/opt/mujoco")
 
 include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/compilerSettings.cmake)

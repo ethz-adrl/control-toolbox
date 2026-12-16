@@ -10,9 +10,12 @@ readme = "README.md"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.24"]
 
+[project.scripts]
+ct-solve = "ct._cli:main"
+
 [tool.scikit-build]
 cmake.source-dir = "ct"
 cmake.build-type = "Release"
-cmake.args = ["-DCT_BUILD_PYTHON=ON", "-DBUILD_TESTS=OFF", "-DCT_BUILD_CLI=OFF", "-DCT_BUILD_EXAMPLES=OFF"]
+cmake.args = ["-DCT_BUILD_PYTHON=ON", "-DBUILD_TESTS=OFF", "-DCT_BUILD_CLI=ON", "-DCT_BUILD_EXAMPLES=OFF", "-DBUILD_SHARED_LIBS=OFF"]
 wheel.packages = ["ct/python/ct"]
 install.components = ["python"]

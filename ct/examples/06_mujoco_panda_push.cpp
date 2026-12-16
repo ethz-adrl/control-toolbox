@@ -158,7 +158,7 @@ ct::MuJoCoDynamics BuildPandaPushScene(const Config& cfg) {
   ee_geom->type = mjGEOM_SPHERE;
   ee_geom->size[0] = cfg.ee_r;
   ee_geom->mass = 0.0;
-  ee_geom->friction[0] = 0.25;
+  ee_geom->friction[0] = 0.55;
   ee_geom->friction[1] = 0.005;
   ee_geom->friction[2] = 0.0001;
   ee_geom->contype = 1;
@@ -237,7 +237,7 @@ ct::MuJoCoDynamics BuildPandaPushScene(const Config& cfg) {
   cgeom->size[0] = cfg.crate_r;
   cgeom->size[1] = cfg.crate_hh;
   cgeom->mass = 0.0;
-  cgeom->friction[0] = 0.25;
+  cgeom->friction[0] = 0.55;
   cgeom->friction[1] = 0.005;
   cgeom->friction[2] = 0.0001;
   cgeom->contype = 1;
@@ -259,13 +259,13 @@ ct::MuJoCoDynamics BuildPandaPushScene(const Config& cfg) {
 /// obstacle_1 (0.40, 0.01) to (goal_x, goal_y).
 ct::Vector CrateReferenceAt(double t, const Config& cfg) {
   const double total_t = cfg.sim_steps * cfg.dt;
-  const double s = std::clamp((t - 0.15) / (total_t - 0.45), 0.0, 1.0);
+  const double s = std::clamp((t - 0.15) / (total_t - 0.65), 0.0, 1.0);
   const double sm = s * s * (3.0 - 2.0 * s);  // cubic smoothstep
 
-  // Detour +0.125 m around obstacle_1 at midpoint s = 0.5.
+  // Detour +0.110 m around obstacle_1 at midpoint s = 0.5.
   const double bump = std::sin(M_PI * sm);
   const double x_abs =
-      cfg.crate_x0 + (cfg.goal_x - cfg.crate_x0) * sm + 0.125 * bump * bump;
+      cfg.crate_x0 + (cfg.goal_x - cfg.crate_x0) * sm + 0.110 * bump;
   const double y_abs = cfg.crate_y0 + (cfg.goal_y - cfg.crate_y0) * sm;
 
   ct::Vector r(2);
@@ -381,9 +381,9 @@ int main(int argc, char** argv) {
   cost.AddTerminalTerm(crate_track);
 
   const double push_offset = cfg.crate_r + cfg.ee_r - 0.008;
-  const double w_push_xy = 220.0;
+  const double w_push_xy = 340.0;
   const double w_push_z = 600.0;
-  const double w_obs = 900.0;
+  const double w_obs = 1200.0;
 
   auto push_dir_from_state = [&cfg](double t, double cx_rel, double cy_rel,
                                     double* dn_out) {

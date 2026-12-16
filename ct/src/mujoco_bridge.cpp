@@ -176,6 +176,7 @@ void MuJoCoDynamics::SetState(const ConstVectorRef& x,
   detail::CheckSize(u, nu_, "u");
   auto& ws = impl_->Workspace();
   mj_setState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
+  std::fill_n(ws.data->qacc_warmstart, nv_, 0.0);
   std::copy_n(u.data(), nu_, ws.data->ctrl);
 }
 
@@ -193,6 +194,7 @@ void MuJoCoDynamics::Step(double /*t*/, const ConstVectorRef& x,
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
   mj_setState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
+  std::fill_n(ws.data->qacc_warmstart, nv_, 0.0);
   std::copy_n(u.data(), nu_, ws.data->ctrl);
   for (int s = 0; s < substeps; ++s) {
     mj_step(impl_->model.get(), ws.data.get());
@@ -212,6 +214,7 @@ void MuJoCoDynamics::Linearize(double t, const ConstVectorRef& x,
 
   if (substeps == 1 && nq_ == nv_) {
     mj_setState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
+    std::fill_n(ws.data->qacc_warmstart, nv_, 0.0);
     std::copy_n(u.data(), nu_, ws.data->ctrl);
     mjd_transitionFD(impl_->model.get(), ws.data.get(), eps, centered ? 1 : 0,
                      ws.A_rm.data(), ws.B_rm.data(), nullptr, nullptr);

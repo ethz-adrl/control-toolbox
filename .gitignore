@@ -29,7 +29,6 @@ Doxyfile
 templateDir.h
 exampleDir.h
 CodegenOutputDirs.h
-archive/ct_core/generated/*
 solution.mat
 *.tag
 *.tmp

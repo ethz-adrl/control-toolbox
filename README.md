@@ -2,6 +2,8 @@
 
 Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and estimation library with Python bindings (`nanobind` + `.pyi` stubs), zero-GIL C/C++ JIT dynamics (`ct.compile_ode`), curated 7-robot asset library (`ct::models`), optional **Pinocchio** (`ct::pinocchio`) and **MuJoCo** (`ct::mujoco`) rigid-body engines, and CLI solver (`ct-solve`).
 
+> **Supported Platforms:** **Ubuntu 22.04 / 24.04 LTS** (`x86_64`, `aarch64`) and **macOS 15+ / OS X** (`arm64` Apple Silicon & Intel Homebrew) — full native support for AppleClang, BLASFEO/HPIPM, IPOPT, Pinocchio v3, MuJoCo (`mujoco.framework`), CTest/ASan, `ct-solve`, and Python `ct.compile_ode`. See [Quick Start](#dependencies-ubuntu-22042404-lts--macos-15).
+>
 > **For AI coding agents:** See [AGENTS.md](AGENTS.md), [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md), and [llms.txt](llms.txt).
 
 ## Examples
@@ -91,7 +93,6 @@ Minimal single-file starters are also included in `ct/examples/` (and `ct/python
 - **`ct::models`** (`ct_models/`): Lightweight, RobCoGen-free **Example Asset Library** of 7 models (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`) with standalone C++20 headers plus self-contained URDF + MJCF descriptions and `ct.models` in Python.
 - **`ct` Python package**: `nanobind` bindings for NumPy with `.pyi` stubs plus `ct.compile_ode` / `ct.compile_discrete_dynamics` (supports `auto_jacobian=True`).
 - **`ct-solve`**: Standalone zero-dependency JSON CLI for `lqr`, `dlqr`, and `lqoc`.
-- **`archive/`**: Retired legacy v3 `ct_core` & `ct_optcon` template packages (excluded from builds).
 
 ## Model Asset Library (`ct_models`)
 
@@ -109,10 +110,15 @@ See [`ct_models/README.md`](ct_models/README.md) for full asset details, operati
 
 ## Quick Start
 
-### Dependencies (Ubuntu 22.04 LTS & 24.04 LTS, `x86_64` / `aarch64`)
-- Minimal `ct::ct` (`Eigen3` + `cmake` ≥ 3.20 + C++20): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
-- Full C++/Python dependencies (adds Clang, IPOPT, GTest, Python ≥ 3.10): `./ct/install_deps.sh --full` (append `--cppadcg` only if building CppADCodeGen).
-- Optional **Pinocchio v3** (`ct::pinocchio`) & **MuJoCo 3.5** (`ct::mujoco`): `./ct/install_pinocchio.sh` and `./ct/install_mujoco.sh`.
+### Dependencies (Ubuntu 22.04/24.04 LTS & macOS 15+)
+- **Ubuntu (`x86_64` / `aarch64`)**:
+  - Minimal `ct::ct` (`Eigen3` + `cmake` ≥ 3.20 + C++20): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
+  - Full C++/Python dependencies (adds Clang, IPOPT, GTest, Python ≥ 3.10): `./ct/install_deps.sh --full` (append `--cppadcg` only if building CppADCodeGen).
+- **macOS (`arm64` Apple Silicon & `x86_64`, Xcode Command Line Tools + Homebrew)**:
+  - Install Xcode CLT (`xcode-select --install`), then `./ct/install_deps.sh --minimal` (or `--full` for Homebrew `eigen@3`, `ipopt`, `pkgconf`, `googletest`, `python`, `numpy`), plus `./ct/install_hpipm.sh`.
+  - If installing your own downstream C++ executables against shared backends on macOS, set `set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)` in your `CMakeLists.txt`.
+  - Optional lint targets (`check-format`, `check-tidy`) use `clang-format` / `clang-tidy` (on macOS, install via `brew install clang-format llvm`).
+- **Optional Pinocchio v3 (`ct::pinocchio`) & MuJoCo 3.5 (`ct::mujoco`)**: `./ct/install_pinocchio.sh` and `./ct/install_mujoco.sh` (installs DMG `mujoco.framework` on macOS).
 
 ### CMake `FetchContent` / `find_package` (`ct::ct`)
 ```cmake
@@ -130,7 +136,7 @@ Or if installed locally: `find_package(ct REQUIRED)` and link `ct::ct` (plus opt
 
 ### Build & Run Tests
 ```bash
-# Fast ct::ct + ct::pinocchio + ct::models preset (GCC, strict warnings + HPIPM)
+# Fast ct::ct + ct::pinocchio + ct::models preset (GCC/AppleClang, strict warnings + HPIPM)
 cmake --preset ct && cmake --build --preset ct && ctest --preset ct --output-on-failure
 
 # Release build with full optional backends
@@ -143,9 +149,12 @@ cmake --build build/ct --target check-format check-tidy
 ```
 
 ### Python Installation & Quick Example
+The Python package bundles `ct._ct`, `ct.models` URDF/MJCF assets, and the `ct-solve` CLI (`ct-solve --mode lqr`):
 ```bash
 pip install "scikit-build-core>=0.10" "nanobind>=2.4" "numpy>=1.24" pytest
 pip install --no-build-isolation --no-deps .   # or -e . for editable development
+# With uv / isolated dependencies in custom prefixes:
+# uv pip install --no-build-isolation --no-deps -C "cmake.define.CMAKE_PREFIX_PATH=/opt/blasfeo;/opt/hpipm;/opt/pinocchio;/opt/mujoco" .
 pytest -v ct/python/tests
 ```
 
