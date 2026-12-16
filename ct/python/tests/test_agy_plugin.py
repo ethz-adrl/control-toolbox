@@ -122,11 +122,29 @@ def test_mcp_handshake_and_offline_tools() -> None:
         "ct_solve_gnms",
         "ct_solve_dms",
         "ct_codegen_template",
+        "ct_solve_robot",
+        "ct_run_estimation",
+        "ct_app_sim_init",
+        "ct_app_sim_step",
+        "ct_app_export_code",
     ]
     tools_by_name = {t["name"]: t for t in by_id[3]["result"]["tools"]}
-    for ui_tool in ("ct_list_models", "ct_solve_lqoc", "ct_solve_gnms", "ct_solve_dms"):
+    for ui_tool in (
+        "ct_list_models",
+        "ct_solve_lqoc",
+        "ct_solve_gnms",
+        "ct_solve_dms",
+        "ct_solve_robot",
+        "ct_run_estimation",
+    ):
         assert tools_by_name[ui_tool]["_meta"]["ui"]["resourceUri"] == "ui://control-toolbox/viewer.html"
-    assert tools_by_name["ct_list_models"]["_meta"]["com.google.antigravity/ui"]["entrypoints"][0]["type"] == "aux_pane"
+        assert tools_by_name[ui_tool]["_meta"]["ui"]["visibility"] == ["model", "app"]
+    for app_only in ("ct_app_sim_init", "ct_app_sim_step", "ct_app_export_code"):
+        assert tools_by_name[app_only]["_meta"]["ui"]["visibility"] == ["app"]
+    entrypoints = tools_by_name["ct_list_models"]["_meta"]["com.google.antigravity/ui"]["entrypoints"]
+    assert entrypoints[0]["type"] == "aux_pane"
+    assert entrypoints[0]["hideFloatingComposer"] is True
+    assert entrypoints[1]["type"] == "global"
 
     res_list = by_id[9]["result"]["resources"]
     assert res_list[0]["uri"] == "ui://control-toolbox/viewer.html"
@@ -383,3 +401,213 @@ def test_mcp_solve_dms_if_ipopt_available() -> None:
     assert dms_res["max_defect_norm"] < 1e-6
     assert dms_res["max_constraint_violation"] < 1e-6
     assert by_id[2]["result"]["structuredContent"]["kind"] == "dms"
+
+
+def test_mcp_solve_robot_estimation_and_interactive_app() -> None:
+    """Verify ct_solve_robot, ct_run_estimation, and app-only sim/export tools."""
+    ct = pytest.importorskip("ct")
+    if not ct.HAS_PINOCCHIO:
+        pytest.skip("Pinocchio support not compiled in")
+
+    responses = _rpc_session(
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ct_list_models", "arguments": {"name": "panda"}}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_robot",
+                    "arguments": {
+                        "robot": "panda",
+                        "solver": "ilqr_mpc",
+                        "horizon": 16,
+                        "dt": 0.02,
+                        "sim_steps": 15,
+                        "target": [0.46, 0.22, 0.56],
+                        "use_gravity_comp": True,
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_robot",
+                    "arguments": {
+                        "robot": "humanoid_dual_arm",
+                        "solver": "ilqr_mpc",
+                        "horizon": 12,
+                        "dt": 0.02,
+                        "sim_steps": 10,
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_run_estimation",
+                    "arguments": {"preset": "ekf_diff_drive", "steps": 80, "q_scale": 1.2, "r_scale": 0.8},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_run_estimation",
+                    "arguments": {"preset": "dob_stiction", "steps": 80, "q_d_scale": 1.5, "forgetting_factor": 0.998},
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {"name": "ct_app_sim_init", "arguments": {"robot": "panda", "solver": "ilqr", "horizon": 14}},
+            },
+        ],
+        entrypoint=LAUNCH_PY,
+    )
+    by_id = {r["id"]: r for r in responses}
+
+    panda_model = json.loads(by_id[2]["result"]["content"][0]["text"])["models"][0]
+    assert "kinematics" in panda_model
+    assert len(panda_model["kinematics"]["effort_limits"]) == 7
+
+    panda_sol = json.loads(by_id[3]["result"]["content"][0]["text"])
+    assert panda_sol["robot"] == "panda"
+    assert len(panda_sol["x_trajectory"]) == 16
+    assert len(panda_sol["u_trajectory"]) == 15
+    assert "kinematics" in panda_sol
+    assert len(panda_sol["kinematics"]["frames_over_time"]) == 16
+    assert by_id[3]["result"]["structuredContent"]["kind"] == "robot"
+
+    humanoid_sol = json.loads(by_id[4]["result"]["content"][0]["text"])
+    assert humanoid_sol["robot"] == "humanoid_dual_arm"
+    assert len(humanoid_sol["kinematics"]["frames_over_time"]) == 11
+
+    ekf_res = json.loads(by_id[5]["result"]["content"][0]["text"])
+    assert ekf_res["preset"] == "ekf_diff_drive"
+    assert "rmse_state" in ekf_res and "rmse_disturbance" in ekf_res
+    assert len(ekf_res["t"]) == 80
+    assert by_id[5]["result"]["structuredContent"]["kind"] == "estimation"
+
+    dob_res = json.loads(by_id[6]["result"]["content"][0]["text"])
+    assert dob_res["preset"] == "dob_stiction"
+    assert "rmse_state" in dob_res and "rmse_disturbance" in dob_res
+    assert len(dob_res["t"]) == 80
+    assert by_id[6]["result"]["structuredContent"]["kind"] == "estimation"
+
+    sim_init = json.loads(by_id[7]["result"]["content"][0]["text"])
+    assert sim_init["session_id"]
+    assert sim_init["kind"] == "sim_frame"
+    assert sim_init["t"] == 0.0
+    assert len(sim_init["link_positions"]) >= 2
+
+    # Also exercise 2D double_pendulum with gnms + point_mass without Pinocchio URDF.
+    responses2 = _rpc_session(
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ct_solve_robot", "arguments": {"robot": "double_pendulum", "solver": "gnms", "horizon": 20, "dt": 0.03, "sim_steps": 1}}},
+            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "ct_solve_robot", "arguments": {"robot": "point_mass", "solver": "ilqr_mpc", "horizon": 12, "dt": 0.04, "sim_steps": 10}}},
+        ],
+        entrypoint=LAUNCH_PY,
+    )
+    by_id2 = {r["id"]: r for r in responses2}
+    dp_sol = json.loads(by_id2[2]["result"]["content"][0]["text"])
+    assert dp_sol["robot"] == "double_pendulum" and len(dp_sol["x_trajectory"]) == 21
+    pm_sol = json.loads(by_id2[3]["result"]["content"][0]["text"])
+    assert pm_sol["robot"] == "point_mass" and len(pm_sol["x_trajectory"]) == 11
+
+
+def test_mcp_app_session_step_and_export_via_server() -> None:
+    """Exercise ct_app_sim_init -> ct_app_sim_step (weights/solver change) -> ct_app_export_code in one session."""
+    ct = pytest.importorskip("ct")
+    if not ct.HAS_PINOCCHIO:
+        pytest.skip("Pinocchio support not compiled in")
+
+    # Use a single stateful stdio process with stdin piped to test session persistence cleanly.
+    import subprocess
+    proc = subprocess.Popen(
+        [sys.executable, str(LAUNCH_PY)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdin is not None and proc.stdout is not None
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}) + "\n")
+        proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "ct_app_sim_init", "arguments": {"robot": "panda", "solver": "ilqr", "horizon": 12}}}) + "\n")
+        proc.stdin.flush()
+        _ = json.loads(proc.stdout.readline())
+        init_resp = json.loads(proc.stdout.readline())
+        init_data = json.loads(init_resp["result"]["content"][0]["text"])
+        sid = init_data["session_id"]
+
+        proc.stdin.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "ct_app_sim_step",
+                "arguments": {
+                    "session_id": sid,
+                    "steps": 3,
+                    "target": [0.42, -0.18, 0.58],
+                    "preset": "aggressive",
+                    "solver": "gnms",
+                },
+            },
+        }) + "\n")
+        proc.stdin.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "ct_app_export_code",
+                "arguments": {
+                    "kind": "robot_mpc",
+                    "language": "python",
+                    "config": {"robot": "panda", "solver": "gnms", "horizon": 12, "dt": 0.02, "target": [0.42, -0.18, 0.58], "use_gravity_comp": True},
+                },
+            },
+        }) + "\n")
+        proc.stdin.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "ct_app_export_code",
+                "arguments": {
+                    "kind": "robot_mpc",
+                    "language": "cpp",
+                    "config": {"robot": "panda", "solver": "ilqr", "horizon": 12, "dt": 0.02},
+                },
+            },
+        }) + "\n")
+        proc.stdin.flush()
+        step_resp = json.loads(proc.stdout.readline())
+        export_py = json.loads(proc.stdout.readline())
+        export_cpp = json.loads(proc.stdout.readline())
+    finally:
+        proc.terminate()
+        proc.wait(timeout=5)
+
+    step_data = json.loads(step_resp["result"]["content"][0]["text"])
+    assert step_data["kind"] == "sim_frame"
+    assert step_data["t"] > 0.0
+    assert step_data["solver"] == "gnms"
+    assert len(step_data["link_positions"]) >= 2
+    assert len(step_data["predicted_ee"]) >= 2
+
+    py_code = json.loads(export_py["result"]["content"][0]["text"])["code"]
+    assert "PinocchioDynamics" in py_code
+    assert "create_gravity_comp_cost" in py_code
+
+    cpp_code = json.loads(export_cpp["result"]["content"][0]["text"])["code"]
+    assert "ct::PinocchioDynamics" in cpp_code

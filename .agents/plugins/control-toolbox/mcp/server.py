@@ -24,6 +24,11 @@ try:
 except ImportError:
     _ct = None
 
+_MCP_DIR = str(Path(__file__).resolve().parent)
+if _MCP_DIR not in sys.path:
+    sys.path.insert(0, _MCP_DIR)
+import workbench as _wb  # type: ignore
+
 
 DEFAULT_MODEL_NAMES = (
     "pendulum",
@@ -205,6 +210,9 @@ def _tool_list_models(args: dict[str, Any]) -> dict[str, Any]:
                 "path": str(mjcf_path) if mjcf_path and mjcf_path.is_file() else None,
             },
         }
+        kin = _wb.get_kinematics_metadata(model_name, _ct, _np, assets_dir)
+        if kin is not None:
+            entry["kinematics"] = kin
         models_out.append(entry)
     return {"assets_dir": str(assets_dir) if assets_dir else None, "models": models_out}
 
@@ -680,6 +688,90 @@ void CartPoleOde(const Scalar* x, const Scalar* u, Scalar* dx) {
 }
 """,
     },
+    "double_pendulum": {
+        "python": """import numpy as np
+import ct
+
+dyn = ct.compile_ode(
+    nx=4, nu=2,
+    body=\"\"\"
+      auto m1=1.0, m2=1.0, l1=0.5, l2=0.5, lc1=0.25, lc2=0.25, I1=0.025, I2=0.025, g=9.81;
+      auto q1=x[0], q2=x[1], dq1=x[2], dq2=x[3], c2=cos(q2), s2=sin(q2);
+      auto M11 = I1 + I2 + m1*lc1*lc1 + m2*(l1*l1 + lc2*lc2 + 2.0*l1*lc2*c2);
+      auto M12 = I2 + m2*(lc2*lc2 + l1*lc2*c2);
+      auto M22 = I2 + m2*lc2*lc2;
+      auto h = -m2*l1*lc2*s2;
+      auto rhs1 = u[0] - 0.08*dq1 - h*dq2*(2.0*dq1+dq2) - ((m1*lc1+m2*l1)*g*sin(q1) + m2*lc2*g*sin(q1+q2));
+      auto rhs2 = u[1] - 0.08*dq2 + h*dq1*dq1 - m2*lc2*g*sin(q1+q2);
+      auto det = M11*M22 - M12*M12;
+      dx[0] = dq1; dx[1] = dq2;
+      dx[2] = (M22*rhs1 - M12*rhs2) / det;
+      dx[3] = (-M12*rhs1 + M11*rhs2) / det;
+    \"\"\",
+    auto_jacobian=True,
+).as_discrete_dynamics(dt=0.02, substeps=2)
+""",
+        "cpp": """#include "ct/ct.hpp"
+#include "ct/models/double_pendulum.hpp"
+// Instantiate ct::models::DoublePendulum and pass to ct::RK4Integrator + ct::GnmsMPC.
+""",
+    },
+    "panda_mpc": {
+        "python": """import numpy as np
+import ct
+
+pin = ct.PinocchioDynamics.from_urdf(ct.models.urdf_path("panda"))
+dyn = pin.as_discrete_dynamics(0.02, substeps=1, use_semi_implicit=True)
+q0 = np.array([0.0, -0.55, 0.0, -2.15, 0.0, 1.60, 0.785])
+p_goal, _ = pin.frame_pose(q0, pin.frame_id("ee_frame"))
+cost = ct.CostModel.composite(pin.nx, pin.nu)
+ts = pin.create_task_space_position_cost("ee_frame", np.eye(3) * 1600.0, p_goal + np.array([0.1, 0.1, 0.0]))
+cost.add_stage_term(ts)
+cost.add_terminal_term(ts)
+mpc = ct.MPC(dyn, cost, horizon=20, dt=0.02, options=ct.MPC.default_options())
+mpc.set_input_bounds(-pin.effort_limits(), pin.effort_limits())
+x0 = np.zeros(pin.nx); x0[:pin.nu] = q0
+u0, res = mpc.step(0.0, x0)
+""",
+        "cpp": """#include "ct/ct.hpp"
+#include "ct/models/models.hpp"
+#include "ct/pinocchio.hpp"
+// Load ct::models::UrdfPath("panda"), create TaskSpacePositionCost + CreateGravityCompCost, run ct::MPC or ct::GnmsMPC.
+""",
+    },
+    "ekf_diff_drive": {
+        "python": """import numpy as np
+import ct
+
+# Augmented state x = [px, py, theta, b, sL, sR] with zero parameter derivatives:
+aug = ct.compile_ode(
+    nx=6, nu=2,
+    body=\"\"\"
+      auto vL = x[4] * 0.1 * u[0];
+      auto vR = x[5] * 0.1 * u[1];
+      dx[0] = 0.5 * (vL + vR) * cos(x[2]);
+      dx[1] = 0.5 * (vL + vR) * sin(x[2]);
+      dx[2] = (vR - vL) / x[3];
+      dx[3] = 0.0; dx[4] = 0.0; dx[5] = 0.0;
+    \"\"\",
+    auto_jacobian=True,
+).as_discrete_dynamics(0.02, substeps=2)
+""",
+        "cpp": """#include "ct/ct.hpp"
+// Use ct::ExtendedKalmanFilter with augmented state [px, py, theta, b, sL, sR]; see ct/examples/ekf_diff_drive.cpp.
+""",
+    },
+    "dob_stiction": {
+        "python": """import numpy as np
+import ct
+
+# Configure linear model (Ad, Bd) + ct.DisturbanceObserver(DisturbanceMode.InputDisturbance)
+# Call dob.predict(t, u), dob.update(t, y), and compensate u = u_nom - dob.disturbance.
+""",
+        "cpp": """#include "ct/ct.hpp"
+// Configure ct::DisturbanceObserver with Mode::kInputDisturbance; see ct/examples/dob_stiction_robot.cpp.
+""",
+    },
 }
 
 
@@ -714,7 +806,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "ct_list_models",
-        "description": "List bundled Control Toolbox robot/dynamical asset models (URDF and MJCF paths plus link/joint/DOF counts).",
+        "description": "List bundled Control Toolbox robot/dynamical asset models (URDF/MJCF paths, joints, DOF counts, operational frames, and effort limits) and open the Control Toolbox Workbench.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -729,7 +821,8 @@ TOOLS: list[dict[str, Any]] = [
             "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
             "com.google.antigravity/ui": {
                 "entrypoints": [
-                    {"type": "aux_pane", "title": "CT Models & Viewer"}
+                    {"type": "aux_pane", "title": "CT Workbench", "hideFloatingComposer": True},
+                    {"type": "global", "title": "Control Toolbox"}
                 ]
             },
         },
@@ -895,13 +988,149 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "system": {"type": "string", "enum": ["pendulum", "cartpole"], "default": "pendulum"},
+                "system": {
+                    "type": "string",
+                    "enum": ["pendulum", "cartpole", "double_pendulum", "panda_mpc", "ekf_diff_drive", "dob_stiction"],
+                    "default": "pendulum",
+                },
                 "language": {"type": "string", "enum": ["python", "cpp"], "default": "python"},
             },
             "additionalProperties": False,
         },
     },
+    {
+        "name": "ct_solve_robot",
+        "description": "Solve a finite-horizon OCP or closed-loop MPC rollout on a ct_models robot (panda, humanoid_dual_arm, double_pendulum, pendulum, point_mass) with 3D/2D link kinematics and interactive workbench playback.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "robot": {
+                    "type": "string",
+                    "enum": ["panda", "humanoid_dual_arm", "double_pendulum", "pendulum", "point_mass"],
+                    "default": "panda",
+                },
+                "solver": {
+                    "type": "string",
+                    "enum": ["ilqr_mpc", "gnms_mpc", "ilqr", "gnms"],
+                    "default": "ilqr_mpc",
+                },
+                "horizon": {"type": "integer", "minimum": 5, "maximum": 80, "default": 20},
+                "dt": {"type": "number", "default": 0.02},
+                "sim_steps": {"type": "integer", "minimum": 1, "maximum": 300, "default": 40},
+                "target": {"type": "array", "items": {"type": "number"}},
+                "use_gravity_comp": {"type": "boolean", "default": True},
+                "weights": {
+                    "type": "object",
+                    "properties": {
+                        "w_pos": {"type": "number"},
+                        "w_ori": {"type": "number"},
+                        "w_q": {"type": "number"},
+                        "w_dq": {"type": "number"},
+                        "w_tau": {"type": "number"},
+                        "qf_scale": {"type": "number"},
+                    },
+                },
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {
+            "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
+        },
+    },
+    {
+        "name": "ct_run_estimation",
+        "description": "Run a Control Toolbox ExtendedKalmanFilter (diff-drive wheel-slip calibration) or DisturbanceObserver (Stribeck stiction rejection) experiment and plot state/disturbance estimates.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "preset": {
+                    "type": "string",
+                    "enum": ["ekf_diff_drive", "dob_stiction"],
+                    "default": "ekf_diff_drive",
+                },
+                "steps": {"type": "integer", "minimum": 40, "maximum": 1600},
+                "dt": {"type": "number"},
+                "q_scale": {"type": "number", "default": 1.0},
+                "q_d_scale": {"type": "number", "default": 1.0},
+                "r_scale": {"type": "number", "default": 1.0},
+                "forgetting_factor": {"type": "number", "default": 0.999},
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {
+            "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
+        },
+    },
+    {
+        "name": "ct_app_sim_init",
+        "description": "Initialize or reset an interactive MPC Lab simulation session (app-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "robot": {"type": "string", "default": "panda"},
+                "solver": {"type": "string", "default": "ilqr"},
+                "horizon": {"type": "integer", "default": 20},
+                "dt": {"type": "number", "default": 0.02},
+                "use_gravity_comp": {"type": "boolean", "default": True},
+                "target": {"type": "array", "items": {"type": "number"}},
+                "weights": {"type": "object"},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "ct_app_sim_step",
+        "description": "Step an active MPC Lab simulation session with optional live target/weight updates (app-only).",
+        "inputSchema": {
+            "type": "object",
+            "required": ["session_id"],
+            "properties": {
+                "session_id": {"type": "string"},
+                "steps": {"type": "integer", "default": 1},
+                "target": {"type": "array", "items": {"type": "number"}},
+                "weights": {"type": "object"},
+                "preset": {"type": "string"},
+                "solver": {"type": "string"},
+                "use_gravity_comp": {"type": "boolean"},
+                "reset": {"type": "boolean"},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
+    {
+        "name": "ct_app_export_code",
+        "description": "Export runnable Python or C++20 code for tuned UI workbench parameters (app-only).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "default": "robot_mpc"},
+                "language": {"type": "string", "enum": ["python", "cpp"], "default": "python"},
+                "config": {"type": "object"},
+            },
+        },
+        "_meta": {"ui": {"visibility": ["app"]}},
+    },
 ]
+
+def _tool_solve_robot(args: dict[str, Any]) -> dict[str, Any]:
+    return _wb.tool_solve_robot(args, _ct, _np, _find_assets_dir())
+
+
+def _tool_run_estimation(args: dict[str, Any]) -> dict[str, Any]:
+    return _wb.tool_run_estimation(args, _ct, _np)
+
+
+def _tool_app_sim_init(args: dict[str, Any]) -> dict[str, Any]:
+    return _wb.tool_app_sim_init(args, _ct, _np, _find_assets_dir())
+
+
+def _tool_app_sim_step(args: dict[str, Any]) -> dict[str, Any]:
+    return _wb.tool_app_sim_step(args)
+
+
+def _tool_app_export_code(args: dict[str, Any]) -> dict[str, Any]:
+    return _wb.tool_app_export_code(args)
+
 
 HANDLERS = {
     "ct_inspect_env": _tool_inspect_env,
@@ -912,6 +1141,11 @@ HANDLERS = {
     "ct_solve_gnms": _tool_solve_gnms,
     "ct_solve_dms": _tool_solve_dms,
     "ct_codegen_template": _tool_codegen_template,
+    "ct_solve_robot": _tool_solve_robot,
+    "ct_run_estimation": _tool_run_estimation,
+    "ct_app_sim_init": _tool_app_sim_init,
+    "ct_app_sim_step": _tool_app_sim_step,
+    "ct_app_export_code": _tool_app_export_code,
 }
 
 
@@ -925,6 +1159,8 @@ def _structured_content(name: str, data: dict[str, Any], args: dict[str, Any]) -
     """Build structuredContent payloads for MCP App tools."""
     if name == "ct_list_models":
         return {"kind": "models", **data}
+    if name in ("ct_solve_robot", "ct_run_estimation"):
+        return data
     if name in ("ct_solve_lqoc", "ct_solve_gnms", "ct_solve_dms"):
         kind = "lqoc" if name == "ct_solve_lqoc" else ("dms" if name == "ct_solve_dms" else "gnms")
         out: dict[str, Any] = {

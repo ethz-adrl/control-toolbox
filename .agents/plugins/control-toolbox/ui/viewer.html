@@ -30,6 +30,7 @@
       --c3: var(--chart-4, #7c3aed);
       --c4: var(--chart-5, #db2777);
       --c5: var(--chart-6, #0d9488);
+      --c6: #ea580c;
     }
 
     @media (prefers-color-scheme: dark) {
@@ -52,6 +53,7 @@
         --c3: var(--chart-4, #a78bfa);
         --c4: var(--chart-5, #f472b6);
         --c5: var(--chart-6, #2dd4bf);
+        --c6: #fb923c;
       }
     }
 
@@ -74,6 +76,7 @@
       --c3: #a78bfa;
       --c4: #f472b6;
       --c5: #2dd4bf;
+      --c6: #fb923c;
     }
 
     * { box-sizing: border-box; }
@@ -90,8 +93,8 @@
     .app {
       display: flex;
       flex-direction: column;
-      gap: 12px;
-      max-width: 1100px;
+      gap: 10px;
+      max-width: 1220px;
       margin: 0 auto;
     }
 
@@ -101,47 +104,23 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
-      padding: 10px 12px;
+      padding: 9px 12px;
       background: var(--bg-2);
       border: 1px solid var(--border);
       border-radius: 10px;
     }
 
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      min-width: 0;
-    }
-
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .brand-mark {
-      width: 28px;
-      height: 28px;
-      border-radius: 7px;
-      background: #0f172a;
-      display: grid;
-      place-items: center;
-      flex-shrink: 0;
+      width: 28px; height: 28px; border-radius: 7px;
+      background: #0f172a; display: grid; place-items: center; flex-shrink: 0;
     }
-
     .title {
-      font-weight: 600;
-      font-size: 14px;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      font-weight: 600; font-size: 14px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     }
-
-    .subtitle {
-      font-size: 12px;
-      color: var(--fg-3);
-    }
-
-    .tabs {
-      display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
-    }
+    .subtitle { font-size: 11.5px; color: var(--fg-3); }
+    .tabs { display: flex; gap: 5px; flex-wrap: wrap; }
 
     .tab-btn, .btn {
       appearance: none;
@@ -156,44 +135,18 @@
       cursor: pointer;
       transition: background 0.12s, border-color 0.12s, color 0.12s;
     }
-
-    .tab-btn:hover, .btn:hover {
-      background: var(--bg-3);
-      color: var(--fg-1);
+    .tab-btn:hover, .btn:hover { background: var(--bg-3); color: var(--fg-1); }
+    .tab-btn.active, .btn-primary {
+      background: var(--accent-fg); border-color: var(--accent-fg); color: #ffffff;
     }
-
-    .tab-btn.active {
-      background: var(--accent-fg);
-      border-color: var(--accent-fg);
-      color: #ffffff;
-    }
-
-    .btn-primary {
-      background: var(--accent-fg);
-      border-color: var(--accent-fg);
-      color: #ffffff;
-    }
-
-    .btn-primary:hover {
-      opacity: 0.92;
-      background: var(--accent-fg);
-      color: #ffffff;
-    }
-
-    .btn:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
+    .btn-primary:hover { opacity: 0.92; background: var(--accent-fg); color: #ffffff; }
+    .btn-sm { padding: 3px 8px; font-size: 11px; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
     .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      font-size: 11px;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 999px;
-      letter-spacing: 0.02em;
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-weight: 600; padding: 2px 8px;
+      border-radius: 999px; letter-spacing: 0.02em;
     }
     .badge-ok { background: var(--ok-bg); color: var(--ok-fg); }
     .badge-warn { background: var(--warn-bg); color: var(--warn-fg); }
@@ -201,233 +154,133 @@
 
     .kpi-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
       gap: 8px;
     }
-
     .kpi {
-      background: var(--bg-2);
-      border: 1px solid var(--border);
-      border-radius: 8px;
-      padding: 8px 10px;
+      background: var(--bg-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 7px 10px;
     }
-
     .kpi-label {
-      font-size: 11px;
-      color: var(--fg-3);
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
+      font-size: 10.5px; color: var(--fg-3);
+      text-transform: uppercase; letter-spacing: 0.04em;
     }
-
     .kpi-val {
-      font-family: var(--mono);
-      font-size: 14px;
-      font-weight: 600;
-      margin-top: 2px;
-      color: var(--fg-1);
+      font-family: var(--mono); font-size: 13.5px; font-weight: 600;
+      margin-top: 2px; color: var(--fg-1);
     }
 
     .panel {
-      background: var(--bg-2);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 12px;
+      background: var(--bg-2); border: 1px solid var(--border);
+      border-radius: 10px; padding: 11px;
     }
-
     .panel-head {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 8px;
-      margin-bottom: 8px;
+      display: flex; flex-wrap: wrap; align-items: center;
+      justify-content: space-between; gap: 8px; margin-bottom: 8px;
     }
+    .panel-title { font-size: 13px; font-weight: 600; }
 
-    .panel-title {
-      font-size: 13px;
-      font-weight: 600;
-    }
-
-    .legend {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      font-size: 12px;
-    }
-
+    .legend { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; }
     .legend-item {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      cursor: pointer;
-      user-select: none;
-      padding: 2px 6px;
-      border-radius: 5px;
+      display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+      user-select: none; padding: 2px 6px; border-radius: 5px;
       border: 1px solid transparent;
     }
-
     .legend-item:hover { background: var(--bg-3); }
-    .legend-item.muted { opacity: 0.4; }
+    .legend-item.muted { opacity: 0.38; }
+    .swatch { width: 9px; height: 9px; border-radius: 3px; flex-shrink: 0; }
 
-    .swatch {
-      width: 10px;
-      height: 10px;
-      border-radius: 3px;
-      flex-shrink: 0;
-    }
-
-    .charts-grid {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 10px;
-    }
-
+    .charts-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
     @media (min-width: 780px) {
-      .charts-grid.two-col {
-        grid-template-columns: 1fr 1fr;
-      }
+      .charts-grid.two-col { grid-template-columns: 1fr 1fr; }
     }
 
-    .svg-wrap {
-      width: 100%;
-      overflow: hidden;
-      position: relative;
+    .lab-grid { display: grid; grid-template-columns: 1fr; gap: 10px; }
+    @media (min-width: 840px) {
+      .lab-grid { grid-template-columns: 1.2fr 1fr; }
     }
 
-    svg.chart {
-      width: 100%;
-      height: auto;
-      display: block;
+    .canvas-box {
+      width: 100%; border-radius: 8px; overflow: hidden;
+      border: 1px solid var(--border); background: #070b13; position: relative;
     }
+    .canvas-box canvas { display: block; width: 100%; height: 100%; }
+    .vp-3d { height: 320px; }
+    .vp-play { height: 260px; }
+    .vp-scope { height: 210px; }
+
+    .vp-hud {
+      position: absolute; left: 8px; top: 8px; pointer-events: none;
+      background: rgba(15, 23, 42, 0.78); color: #e2e8f0;
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: 6px; padding: 4px 8px; font-size: 11px; font-family: var(--mono);
+    }
+
+    .svg-wrap { width: 100%; overflow: hidden; position: relative; }
+    svg.chart { width: 100%; height: auto; display: block; }
 
     .readout {
-      font-family: var(--mono);
-      font-size: 12px;
-      color: var(--fg-2);
-      padding: 6px 8px;
-      background: var(--bg-1);
-      border: 1px solid var(--border-2);
-      border-radius: 6px;
-      margin-top: 6px;
-      min-height: 28px;
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: center;
+      font-family: var(--mono); font-size: 11.5px; color: var(--fg-2);
+      padding: 6px 8px; background: var(--bg-1); border: 1px solid var(--border-2);
+      border-radius: 6px; margin-top: 6px; min-height: 26px;
+      display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
     }
 
-    .controls-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 10px;
-      align-items: end;
-    }
-
-    .field {
-      display: flex;
-      flex-direction: column;
-      gap: 3px;
-      min-width: 100px;
-    }
-
-    .field label {
-      font-size: 11px;
-      color: var(--fg-3);
-      font-weight: 500;
-    }
-
+    .controls-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+    .field { display: flex; flex-direction: column; gap: 3px; min-width: 92px; }
+    .field label { font-size: 11px; color: var(--fg-3); font-weight: 500; }
     .field input, .field select {
-      background: var(--bg-1);
-      color: var(--fg-1);
-      border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 5px 8px;
-      font-family: var(--mono);
-      font-size: 12px;
+      background: var(--bg-1); color: var(--fg-1);
+      border: 1px solid var(--border); border-radius: 6px;
+      padding: 4px 7px; font-family: var(--mono); font-size: 12px;
     }
 
-    .model-layout {
-      display: grid;
-      grid-template-columns: 1fr;
-      gap: 10px;
+    .sliders-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 8px; margin-top: 8px;
     }
+    .slider-card {
+      background: var(--bg-1); border: 1px solid var(--border-2);
+      border-radius: 7px; padding: 7px 9px;
+    }
+    .slider-top {
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 11.5px; margin-bottom: 4px;
+    }
+    .slider-val { font-family: var(--mono); font-weight: 600; color: var(--accent-fg); }
+    .slider-card input[type="range"] { width: 100%; margin: 2px 0; cursor: pointer; }
 
+    .model-layout { display: grid; grid-template-columns: 1fr; gap: 10px; }
     @media (min-width: 720px) {
-      .model-layout {
-        grid-template-columns: 280px 1fr;
-      }
+      .model-layout { grid-template-columns: 260px 1fr; }
     }
-
-    .model-list {
-      display: flex;
-      flex-direction: column;
-      gap: 6px;
-    }
-
+    .model-list { display: flex; flex-direction: column; gap: 6px; }
     .model-card {
-      text-align: left;
-      padding: 8px 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--bg-1);
-      color: var(--fg-1);
-      cursor: pointer;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      font-family: var(--font);
+      text-align: left; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--bg-1); color: var(--fg-1);
+      cursor: pointer; display: flex; justify-content: space-between;
+      align-items: center; gap: 8px; font-family: var(--font);
     }
-
     .model-card:hover { background: var(--bg-3); }
-    .model-card.selected {
-      border-color: var(--accent-fg);
-      background: var(--bg-3);
-    }
+    .model-card.selected { border-color: var(--accent-fg); background: var(--bg-3); }
 
     .mono { font-family: var(--mono); }
-    .muted-text { color: var(--fg-3); font-size: 12px; }
-
-    .chips {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-      margin-top: 6px;
-    }
-
+    .muted-text { color: var(--fg-3); font-size: 11.5px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
     .chip {
-      font-family: var(--mono);
-      font-size: 11px;
-      padding: 2px 7px;
-      border-radius: 5px;
-      background: var(--bg-3);
-      border: 1px solid var(--border);
-      color: var(--fg-2);
+      font-family: var(--mono); font-size: 11px; padding: 2px 7px;
+      border-radius: 5px; background: var(--bg-3);
+      border: 1px solid var(--border); color: var(--fg-2);
     }
-
-    .path-box {
-      font-family: var(--mono);
-      font-size: 11px;
-      padding: 6px 8px;
-      background: var(--bg-1);
-      border: 1px solid var(--border-2);
-      border-radius: 6px;
-      word-break: break-all;
-      color: var(--fg-2);
+    .path-box, pre.code-box {
+      font-family: var(--mono); font-size: 11.5px; padding: 8px;
+      background: var(--bg-1); border: 1px solid var(--border-2);
+      border-radius: 6px; color: var(--fg-1); overflow-x: auto;
+      white-space: pre-wrap; margin: 6px 0 0;
     }
-
-    .actions-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 10px;
-    }
-
-    .empty {
-      padding: 24px 16px;
-      text-align: center;
-      color: var(--fg-3);
-    }
+    .path-box { word-break: break-all; font-size: 11px; padding: 6px 8px; color: var(--fg-2); }
+    .actions-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; align-items: center; }
+    .empty { padding: 22px 14px; text-align: center; color: var(--fg-3); }
   </style>
 </head>
 <body>
@@ -442,35 +295,66 @@
           </svg>
         </div>
         <div style="min-width:0">
-          <div class="title" id="header-title">Control Toolbox v4 Viewer</div>
-          <div class="subtitle" id="header-sub">Waiting for solver or model payload...</div>
+          <div class="title" id="header-title">Control Toolbox v4 Workbench</div>
+          <div class="subtitle" id="header-sub">Waiting for solver, simulation, or model payload...</div>
         </div>
       </div>
       <div class="tabs">
-        <button class="tab-btn active" data-tab="trajectory">Trajectory &amp; Bounds</button>
+        <button class="tab-btn active" data-tab="trajectory">Trajectory</button>
+        <button class="tab-btn" data-tab="lab">MPC Lab (3D)</button>
+        <button class="tab-btn" data-tab="estimation">Estimation</button>
         <button class="tab-btn" data-tab="models">Robot Models</button>
       </div>
     </div>
 
     <div id="view-trajectory"></div>
+    <div id="view-lab" style="display:none"></div>
+    <div id="view-estimation" style="display:none"></div>
     <div id="view-models" style="display:none"></div>
+    <div id="code-drawer" class="panel" style="display:none"></div>
   </div>
 
   <script>
     (function () {
       const COLORS = [
-        "var(--c0)", "var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)"
+        "var(--c0)", "var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"
       ];
+      const HEX_COLORS = ["#38bdf8", "#34d399", "#fbbf24", "#a78bfa", "#f472b6", "#2dd4bf", "#fb923c"];
 
       const state = {
         activeTab: "trajectory",
         trajData: null,
         modelsData: null,
+        estData: null,
         selectedModel: null,
         modelFilter: "",
         mutedX: new Set(),
         mutedU: new Set(),
-        hoverStep: null,
+        play: { idx: 0, running: false, timer: null, cam: { yaw: 0.72, pitch: 0.42, dist: 1.85, lookAt: [0.15, 0.0, 0.42] } },
+        lab: {
+          sessionId: null,
+          robot: "panda",
+          solver: "ilqr",
+          horizon: 20,
+          dt: 0.02,
+          useGravityComp: true,
+          weights: { w_pos: 1600, w_ori: 0, w_q: 0.01, w_dq: 0.06, w_tau: 4e-4, qf_scale: 2.5 },
+          preset: "balanced",
+          running: false,
+          inFlight: false,
+          targetMode: "drag", // "follow" | "drag" | "fig8" | "hold"
+          scopeMode: "torque", // "torque" | "effort_pct" | "err" | "solve_ms"
+          target: [0.38, 0.0, 0.61],
+          fig8Time: 0,
+          snap: null,
+          history: [],
+          eeTrail: [],
+          cam: { yaw: 0.72, pitch: 0.42, dist: 1.85, lookAt: [0.16, 0.0, 0.44] },
+          pointer: { orbiting: false, dragging: false, lastX: 0, lastY: 0, shiftZRefY: null, shiftZBase: 0.61 },
+          pendingPatch: null,
+          loopTimer: null,
+        },
+        codeExport: null,
         hostCaps: {},
         connected: false,
         busy: false,
@@ -497,12 +381,26 @@
               pendingRpc.delete(id);
               reject(new Error("Host RPC timeout for " + method));
             }
-          }, 15000);
+          }, 20000);
         });
       }
 
       function sendNotification(method, params) {
         postJsonRpc({ jsonrpc: "2.0", method, params: params || {} });
+      }
+
+      async function callTool(name, args) {
+        const res = await sendRequest("tools/call", { name, arguments: args || {} });
+        if (res && res.isError) {
+          const msg = res.content && res.content[0] ? res.content[0].text : "Tool error";
+          throw new Error(msg);
+        }
+        let parsed = res && res.structuredContent;
+        if (!parsed && res && Array.isArray(res.content)) {
+          const tb = res.content.find((c) => c && c.type === "text" && c.text);
+          if (tb) parsed = JSON.parse(tb.text);
+        }
+        return parsed;
       }
 
       function applyHostContext(ctx) {
@@ -526,14 +424,24 @@
           if (!state.selectedModel && payload.models.length > 0) {
             state.selectedModel = payload.models[0].name;
           }
-          if (!state.trajData) state.activeTab = "models";
+          if (!state.trajData && !state.estData && !state.lab.snap) {
+            state.activeTab = "models";
+          }
+        }
+        if (payload.kind === "estimation") {
+          state.estData = payload;
+          state.activeTab = "estimation";
         }
         if (payload.kind === "gnms" || payload.kind === "lqoc" || payload.kind === "dms" ||
-            Array.isArray(payload.x_trajectory) || Array.isArray(payload.dx)) {
+            payload.kind === "robot" || Array.isArray(payload.x_trajectory) || Array.isArray(payload.dx)) {
           state.trajData = normalizeTrajectory(payload);
           state.mutedX.clear();
           state.mutedU.clear();
-          state.hoverStep = null;
+          state.play.idx = 0;
+          stopTrajPlayback();
+          if (state.trajData.kinematics && state.trajData.kinematics.cam) {
+            state.play.cam = JSON.parse(JSON.stringify(state.trajData.kinematics.cam));
+          }
           state.activeTab = "trajectory";
         }
         render();
@@ -542,20 +450,23 @@
       function normalizeTrajectory(raw) {
         const isLqoc = raw.kind === "lqoc" || (Array.isArray(raw.dx) && !Array.isArray(raw.x_trajectory));
         const isDms = raw.kind === "dms";
-        const kind = isLqoc ? "lqoc" : (isDms ? "dms" : "gnms");
+        const isRobot = raw.kind === "robot";
+        const kind = isLqoc ? "lqoc" : (isDms ? "dms" : (isRobot ? "robot" : "gnms"));
         const xTraj = isLqoc ? (raw.dx || []) : (raw.x_trajectory || []);
         const uTraj = isLqoc ? (raw.du || []) : (raw.u_trajectory || []);
-        const dt = typeof raw.dt === "number" && raw.dt > 0 ? raw.dt : 1.0;
+        const dt = typeof raw.dt === "number" && raw.dt > 0 ? raw.dt : 0.02;
         return {
           kind,
-          title: isLqoc ? "LQOCSolver Trajectory" : (isDms ? `DMS (${raw.hessian_mode || "exact"} IPOPT) Trajectory` : `GNMS (${raw.mode || "offline"}) Trajectory`),
+          title: isLqoc
+            ? "LQOCSolver Trajectory"
+            : (isRobot
+              ? `${raw.display || raw.robot} (${raw.solver || "MPC"})`
+              : (isDms ? `DMS (${raw.hessian_mode || "exact"} IPOPT) Trajectory` : `GNMS (${raw.mode || "offline"}) Trajectory`)),
           backend: raw.backend || "ct",
           converged: Boolean(raw.converged),
           iterations: raw.iterations != null ? raw.iterations : null,
           cost: raw.final_cost != null ? raw.final_cost : raw.cost,
-          initialCost: raw.initial_cost != null ? raw.initial_cost : null,
           defectL1: raw.final_defect_l1 != null ? raw.final_defect_l1 : (raw.max_defect_norm != null ? raw.max_defect_norm : null),
-          maxViol: raw.max_constraint_violation != null ? raw.max_constraint_violation : null,
           solveMs: raw.solve_time_ms != null ? raw.solve_time_ms : null,
           dt,
           horizon: raw.horizon != null ? raw.horizon : Math.max(0, xTraj.length - 1),
@@ -565,6 +476,7 @@
           xUb: raw.x_ub || null,
           uLb: raw.u_lb || null,
           uUb: raw.u_ub || null,
+          kinematics: raw.kinematics || null,
           solveArgs: raw.solve_args || null,
         };
       }
@@ -572,7 +484,6 @@
       window.addEventListener("message", (event) => {
         const msg = event.data;
         if (!msg || typeof msg !== "object" || msg.jsonrpc !== "2.0") return;
-
         if (msg.id != null && pendingRpc.has(msg.id)) {
           const { resolve, reject } = pendingRpc.get(msg.id);
           pendingRpc.delete(msg.id);
@@ -580,7 +491,6 @@
           else resolve(msg.result);
           return;
         }
-
         if (msg.method === "ui/notifications/host-context-changed") {
           applyHostContext(msg.params);
         } else if (msg.method === "ui/notifications/tool-input") {
@@ -593,10 +503,8 @@
           const res = msg.params || {};
           let parsed = res.structuredContent;
           if (!parsed && Array.isArray(res.content)) {
-            const textBlock = res.content.find((c) => c && c.type === "text" && c.text);
-            if (textBlock) {
-              try { parsed = JSON.parse(textBlock.text); } catch (_) {}
-            }
+            const tb = res.content.find((c) => c && c.type === "text" && c.text);
+            if (tb) { try { parsed = JSON.parse(tb.text); } catch (_) {} }
           }
           state.statusMsg = "";
           if (parsed) ingestPayload(parsed);
@@ -608,19 +516,17 @@
         try {
           const res = await sendRequest("ui/initialize", {
             protocolVersion: "2026-01-26",
-            appInfo: { name: "Control Toolbox Viewer", version: "0.2.0" },
+            appInfo: { name: "Control Toolbox Workbench", version: "0.3.0" },
             appCapabilities: {},
           });
           state.connected = true;
           state.hostCaps = (res && res.hostCapabilities) || {};
           if (res && res.hostContext) applyHostContext(res.hostContext);
           sendNotification("ui/notifications/initialized", {});
-        } catch (_) {
-          // Graceful standalone fallback when opened directly outside host
-        }
+        } catch (_) {}
       }
 
-      // --- Rendering helpers ---
+      // --- DOM & Formatting Helpers ---
       function el(tag, attrs, children) {
         const node = document.createElement(tag);
         if (attrs) {
@@ -629,6 +535,8 @@
             if (k === "class") node.className = v;
             else if (k === "style") node.setAttribute("style", v);
             else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
+            else if (k === "checked") node.checked = Boolean(v);
+            else if (k === "value") node.value = String(v);
             else node.setAttribute(k, String(v));
           }
         }
@@ -659,8 +567,173 @@
         return Number(v.toFixed(4)).toString();
       }
 
+      // --- Zero-CDN 3D Math & Perspective Kinematics Renderer ---
+      const sub3 = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+      const add3 = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+      const scale3 = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+      const dot3 = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+      const unit3 = (a) => {
+        const n = Math.hypot(a[0], a[1], a[2]) || 1;
+        return [a[0] / n, a[1] / n, a[2] / n];
+      };
+
+      function getCamBasis(camCfg, w, h) {
+        const { yaw, pitch, dist, lookAt } = camCfg;
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const cy = Math.cos(yaw), sy = Math.sin(yaw);
+        const eye = [lookAt[0] + dist * cp * cy, lookAt[1] + dist * cp * sy, lookAt[2] + dist * sp];
+        const forward = unit3(sub3(lookAt, eye));
+        const right = unit3(cross3(forward, [0, 0, 1]));
+        const up = cross3(right, forward);
+        return { eye, forward, right, up, focal: Math.min(w, h) * 1.18, cx: w * 0.5, cy: h * 0.55 };
+      }
+
+      function project3D(p, cam) {
+        const d = sub3(p, cam.eye);
+        const z = dot3(d, cam.forward);
+        if (z <= 0.05) return null;
+        const s = cam.focal / z;
+        return { x: cam.cx + dot3(d, cam.right) * s, y: cam.cy - dot3(d, cam.up) * s, depth: z, scale: s };
+      }
+
+      function intersectZPlane(px, py, zPlane, cam) {
+        const nx = (px - cam.cx) / cam.focal;
+        const ny = -(py - cam.cy) / cam.focal;
+        const dir = unit3(add3(cam.forward, add3(scale3(cam.right, nx), scale3(cam.up, ny))));
+        if (Math.abs(dir[2]) < 1e-4) return null;
+        const t = (zPlane - cam.eye[2]) / dir[2];
+        if (t <= 0 || t > 18) return null;
+        return [cam.eye[0] + t * dir[0], cam.eye[1] + t * dir[1], zPlane];
+      }
+
+      function drawCapsule3D(ctx, p0, p1, rM, cam, fill, hi) {
+        const a = project3D(p0, cam), b = project3D(p1, cam);
+        if (!a || !b) return;
+        const wPx = Math.max(3, rM * 2 * (cam.focal / (0.5 * (a.depth + b.depth))));
+        ctx.save();
+        ctx.lineCap = "round";
+        ctx.strokeStyle = "#1e293b"; ctx.lineWidth = wPx + 2.2;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.strokeStyle = fill; ctx.lineWidth = wPx;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.strokeStyle = hi; ctx.lineWidth = Math.max(1.2, wPx * 0.28);
+        ctx.beginPath(); ctx.moveTo(a.x - wPx * 0.1, a.y - wPx * 0.1); ctx.lineTo(b.x - wPx * 0.1, b.y - wPx * 0.1); ctx.stroke();
+        ctx.restore();
+      }
+
+      function renderScene3D(canvas, camCfg, frameOpts) {
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(240, rect.width || 420), h = Math.max(180, rect.height || 260);
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+          canvas.width = Math.round(w * dpr);
+          canvas.height = Math.round(h * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+        const bg = ctx.createRadialGradient(w * 0.5, h * 0.45, 20, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
+        bg.addColorStop(0, "#101726"); bg.addColorStop(1, "#06090f");
+        ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+        const cam = getCamBasis(camCfg, w, h);
+        // Ground grid
+        ctx.lineWidth = 1;
+        for (let g = -1.0; g <= 1.001; g += 0.25) {
+          ctx.strokeStyle = Math.abs(g) < 1e-4 ? "rgba(148,163,184,0.3)" : "rgba(148,163,184,0.10)";
+          const p1 = project3D([g, -1, 0], cam), p2 = project3D([g, 1, 0], cam);
+          if (p1 && p2) { ctx.beginPath(); ctx.moveTo(p1.x, p1.y); ctx.lineTo(p2.x, p2.y); ctx.stroke(); }
+          const q1 = project3D([-1, g, 0], cam), q2 = project3D([1, g, 0], cam);
+          if (q1 && q2) { ctx.beginPath(); ctx.moveTo(q1.x, q1.y); ctx.lineTo(q2.x, q2.y); ctx.stroke(); }
+        }
+
+        if (frameOpts.workspaceR) {
+          ctx.strokeStyle = "rgba(56,189,248,0.22)"; ctx.lineWidth = 1.2; ctx.setLineDash([4, 4]);
+          ctx.beginPath(); let st = false;
+          for (let i = 0; i <= 48; i++) {
+            const th = (i / 48) * Math.PI * 2;
+            const rp = project3D([frameOpts.workspaceR * Math.cos(th), frameOpts.workspaceR * Math.sin(th), 0], cam);
+            if (!rp) continue;
+            if (!st) { ctx.moveTo(rp.x, rp.y); st = true; } else ctx.lineTo(rp.x, rp.y);
+          }
+          ctx.stroke(); ctx.setLineDash([]);
+        }
+
+        // Target trail & predicted horizon
+        if (frameOpts.trail && frameOpts.trail.length > 1) {
+          ctx.save(); ctx.lineWidth = 1.8;
+          for (let i = 1; i < frameOpts.trail.length; i++) {
+            const a = project3D(frameOpts.trail[i - 1], cam), b = project3D(frameOpts.trail[i], cam);
+            if (!a || !b) continue;
+            ctx.strokeStyle = `rgba(249,115,22,${((i / frameOpts.trail.length) * 0.6).toFixed(2)})`;
+            ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+          }
+          ctx.restore();
+        }
+        if (frameOpts.predicted && frameOpts.predicted.length > 1) {
+          ctx.save(); ctx.strokeStyle = "rgba(56,189,248,0.9)"; ctx.lineWidth = 2.2; ctx.setLineDash([4, 3]);
+          ctx.beginPath(); let st = false;
+          for (const p of frameOpts.predicted) {
+            const sp = project3D(p, cam);
+            if (!sp) continue;
+            if (!st) { ctx.moveTo(sp.x, sp.y); st = true; } else ctx.lineTo(sp.x, sp.y);
+          }
+          ctx.stroke(); ctx.setLineDash([]); ctx.restore();
+        }
+
+        const items = [];
+        const links = frameOpts.links || [];
+        const segs = frameOpts.segments || [];
+        for (const [i, j, rad, grp] of segs) {
+          if (!links[i] || !links[j]) continue;
+          const p0 = links[i], p1 = links[j];
+          const mid = scale3(add3(p0, p1), 0.5);
+          const depth = dot3(sub3(mid, cam.eye), cam.forward);
+          const fill = grp === "base" ? "#475569" : (grp === "flange" ? "#38bdf8" : "#e2e8f0");
+          const hi = grp === "base" ? "#94a3b8" : "#ffffff";
+          items.push({ depth, draw: () => drawCapsule3D(ctx, p0, p1, rad, cam, fill, hi) });
+        }
+        for (let i = 0; i < links.length; i++) {
+          const p = links[i];
+          const depth = dot3(sub3(p, cam.eye), cam.forward);
+          const isEe = i === links.length - 1;
+          items.push({
+            depth: depth - 0.01,
+            draw: () => {
+              const sp = project3D(p, cam);
+              if (!sp) return;
+              ctx.fillStyle = isEe ? "#f97316" : "#94a3b8";
+              ctx.beginPath(); ctx.arc(sp.x, sp.y, isEe ? 6 : 3.5, 0, Math.PI * 2); ctx.fill();
+            },
+          });
+        }
+        if (frameOpts.target) {
+          const tp = frameOpts.target;
+          const depth = dot3(sub3(tp, cam.eye), cam.forward);
+          items.push({
+            depth: depth - 0.02,
+            draw: () => {
+              const sp = project3D(tp, cam), fp = project3D([tp[0], tp[1], 0], cam);
+              if (sp && fp) {
+                ctx.strokeStyle = "rgba(16,185,129,0.35)"; ctx.setLineDash([3, 3]); ctx.lineWidth = 1.2;
+                ctx.beginPath(); ctx.moveTo(sp.x, sp.y); ctx.lineTo(fp.x, fp.y); ctx.stroke(); ctx.setLineDash([]);
+              }
+              if (sp) {
+                ctx.strokeStyle = "#10b981"; ctx.fillStyle = "rgba(16,185,129,0.28)"; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.arc(sp.x, sp.y, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+              }
+            },
+          });
+        }
+        items.sort((a, b) => b.depth - a.depth);
+        for (const it of items) it.draw();
+        return cam;
+      }
+
+      // --- Shared Interactive SVG Multi-Series Chart ---
       function buildSeriesChart(opts) {
-        const { title, seriesData, labels, dt, lb, ub, stepHold, mutedSet, onToggleMute } = opts;
+        const { title, seriesData, overlayData, overlayLabels, labels, dt, lb, ub, stepHold, mutedSet, onToggleMute, activeStep } = opts;
         const dim = seriesData.length > 0 ? seriesData[0].length : 0;
         const nPts = seriesData.length;
 
@@ -670,27 +743,26 @@
 
         const legend = el("div", { class: "legend" });
         for (let d = 0; d < dim; d++) {
-          const muted = mutedSet.has(d);
-          const item = el(
-            "span",
-            {
-              class: "legend-item" + (muted ? " muted" : ""),
-              onclick: () => { onToggleMute(d); render(); },
-            },
-            [
-              el("span", { class: "swatch", style: `background:${COLORS[d % COLORS.length]}` }),
-              el("span", { class: "mono" }, labels[d] || `ch[${d}]`),
-            ]
-          );
-          legend.appendChild(item);
+          const muted = mutedSet && mutedSet.has(d);
+          legend.appendChild(el("span", {
+            class: "legend-item" + (muted ? " muted" : ""),
+            onclick: () => { if (onToggleMute) { onToggleMute(d); render(); } },
+          }, [
+            el("span", { class: "swatch", style: `background:${COLORS[d % COLORS.length]}` }),
+            el("span", { class: "mono" }, labels[d] || `ch[${d}]`),
+          ]));
+        }
+        if (overlayData) {
+          legend.appendChild(el("span", { class: "legend-item", style: "cursor:default" }, [
+            el("span", { class: "swatch", style: "background:transparent;border:1.5px dashed var(--fg-2)" }),
+            el("span", null, overlayLabels || "est"),
+          ]));
         }
         if (lb || ub) {
-          legend.appendChild(
-            el("span", { class: "legend-item", style: "cursor:default" }, [
-              el("span", { class: "swatch", style: "background:transparent;border:1.5px dashed var(--err-fg)" }),
-              el("span", null, "bounds"),
-            ])
-          );
+          legend.appendChild(el("span", { class: "legend-item", style: "cursor:default" }, [
+            el("span", { class: "swatch", style: "background:transparent;border:1.5px dashed var(--err-fg)" }),
+            el("span", null, "bounds"),
+          ]));
         }
         head.appendChild(legend);
         panel.appendChild(head);
@@ -700,305 +772,308 @@
           return panel;
         }
 
-        // Compute y-range across active channels + bounds
         let ymin = Infinity, ymax = -Infinity;
         for (let d = 0; d < dim; d++) {
-          if (mutedSet.has(d)) continue;
+          if (mutedSet && mutedSet.has(d)) continue;
           for (let k = 0; k < nPts; k++) {
             const val = seriesData[k][d];
-            if (Number.isFinite(val)) {
-              if (val < ymin) ymin = val;
-              if (val > ymax) ymax = val;
+            if (Number.isFinite(val)) { ymin = Math.min(ymin, val); ymax = Math.max(ymax, val); }
+            if (overlayData && overlayData[k] && Number.isFinite(overlayData[k][d])) {
+              ymin = Math.min(ymin, overlayData[k][d]);
+              ymax = Math.max(ymax, overlayData[k][d]);
             }
           }
-          if (lb && Number.isFinite(lb[d]) && Math.abs(lb[d]) < 1e9) {
-            ymin = Math.min(ymin, lb[d]);
-            ymax = Math.max(ymax, lb[d]);
-          }
-          if (ub && Number.isFinite(ub[d]) && Math.abs(ub[d]) < 1e9) {
-            ymin = Math.min(ymin, ub[d]);
-            ymax = Math.max(ymax, ub[d]);
-          }
+          if (lb && Number.isFinite(lb[d]) && Math.abs(lb[d]) < 1e9) { ymin = Math.min(ymin, lb[d]); ymax = Math.max(ymax, lb[d]); }
+          if (ub && Number.isFinite(ub[d]) && Math.abs(ub[d]) < 1e9) { ymin = Math.min(ymin, ub[d]); ymax = Math.max(ymax, ub[d]); }
         }
-        if (!Number.isFinite(ymin) || !Number.isFinite(ymax)) {
-          ymin = -1; ymax = 1;
-        }
-        if (Math.abs(ymax - ymin) < 1e-9) {
-          ymin -= 0.5; ymax += 0.5;
-        } else {
-          const pad = 0.08 * (ymax - ymin);
-          ymin -= pad; ymax += pad;
-        }
+        if (!Number.isFinite(ymin)) { ymin = -1; ymax = 1; }
+        if (Math.abs(ymax - ymin) < 1e-9) { ymin -= 0.5; ymax += 0.5; }
+        else { const pad = 0.08 * (ymax - ymin); ymin -= pad; ymax += pad; }
 
-        const W = 560, H = 220;
-        const M = { l: 52, r: 14, t: 12, b: 28 };
-        const pw = W - M.l - M.r;
-        const ph = H - M.t - M.b;
+        const W = 560, H = 215, M = { l: 52, r: 14, t: 12, b: 26 };
+        const pw = W - M.l - M.r, ph = H - M.t - M.b;
         const maxSteps = stepHold ? nPts : Math.max(1, nPts - 1);
         const sx = (k) => M.l + (k / Math.max(1, maxSteps)) * pw;
         const sy = (v) => M.t + (1 - (v - ymin) / (ymax - ymin)) * ph;
 
         const svg = svgEl("svg", { class: "chart", viewBox: `0 0 ${W} ${H}` });
-
-        // Horizontal grid & ticks
         for (let i = 0; i <= 4; i++) {
-          const frac = i / 4;
-          const yVal = ymax - frac * (ymax - ymin);
-          const py = M.t + frac * ph;
-          svg.appendChild(svgEl("line", {
-            x1: M.l, y1: py, x2: W - M.r, y2: py,
-            stroke: "var(--border-2)", "stroke-width": 1,
-          }));
-          const txt = svgEl("text", {
-            x: M.l - 6, y: py + 4,
-            "text-anchor": "end", fill: "var(--fg-3)",
-            "font-size": "11", "font-family": "var(--mono)",
-          });
-          txt.textContent = fmtNum(yVal);
+          const frac = i / 4, py = M.t + frac * ph;
+          svg.appendChild(svgEl("line", { x1: M.l, y1: py, x2: W - M.r, y2: py, stroke: "var(--border-2)", "stroke-width": 1 }));
+          const txt = svgEl("text", { x: M.l - 6, y: py + 4, "text-anchor": "end", fill: "var(--fg-3)", "font-size": "11", "font-family": "var(--mono)" });
+          txt.textContent = fmtNum(ymax - frac * (ymax - ymin));
           svg.appendChild(txt);
         }
-
-        // Zero axis if visible
         if (ymin < 0 && ymax > 0) {
-          svg.appendChild(svgEl("line", {
-            x1: M.l, y1: sy(0), x2: W - M.r, y2: sy(0),
-            stroke: "var(--border)", "stroke-width": 1.2,
-          }));
+          svg.appendChild(svgEl("line", { x1: M.l, y1: sy(0), x2: W - M.r, y2: sy(0), stroke: "var(--border)", "stroke-width": 1.2 }));
         }
-
-        // Bound rails
         for (let d = 0; d < dim; d++) {
-          if (mutedSet.has(d)) continue;
+          if (mutedSet && mutedSet.has(d)) continue;
           for (const bArr of [lb, ub]) {
             if (bArr && Number.isFinite(bArr[d]) && Math.abs(bArr[d]) < 1e9) {
               svg.appendChild(svgEl("line", {
                 x1: M.l, y1: sy(bArr[d]), x2: W - M.r, y2: sy(bArr[d]),
-                stroke: COLORS[d % COLORS.length],
-                "stroke-width": 1.2,
-                "stroke-dasharray": "4 3",
-                opacity: "0.75",
+                stroke: COLORS[d % COLORS.length], "stroke-width": 1.2, "stroke-dasharray": "4 3", opacity: "0.75",
               }));
             }
           }
         }
-
-        // Data paths
         for (let d = 0; d < dim; d++) {
-          if (mutedSet.has(d)) continue;
+          if (mutedSet && mutedSet.has(d)) continue;
           let pathD = "";
           for (let k = 0; k < nPts; k++) {
             const x0 = sx(k), y0 = sy(seriesData[k][d]);
             if (stepHold) {
               const x1 = sx(k + 1);
-              pathD += (k === 0 ? `M ${x0.toFixed(2)} ${y0.toFixed(2)}` : ` L ${x0.toFixed(2)} ${y0.toFixed(2)}`)
-                    + ` L ${x1.toFixed(2)} ${y0.toFixed(2)}`;
+              pathD += (k === 0 ? `M ${x0.toFixed(2)} ${y0.toFixed(2)}` : ` L ${x0.toFixed(2)} ${y0.toFixed(2)}`) + ` L ${x1.toFixed(2)} ${y0.toFixed(2)}`;
             } else {
               pathD += (k === 0 ? "M " : " L ") + `${x0.toFixed(2)} ${y0.toFixed(2)}`;
             }
           }
-          svg.appendChild(svgEl("path", {
-            d: pathD,
-            fill: "none",
-            stroke: COLORS[d % COLORS.length],
-            "stroke-width": 2.1,
-            "stroke-linejoin": "round",
-            "stroke-linecap": "round",
-          }));
+          svg.appendChild(svgEl("path", { d: pathD, fill: "none", stroke: COLORS[d % COLORS.length], "stroke-width": 2.0 }));
+
+          if (overlayData) {
+            let ovD = "";
+            for (let k = 0; k < nPts; k++) {
+              if (!overlayData[k]) continue;
+              const x0 = sx(k), y0 = sy(overlayData[k][d]);
+              ovD += (k === 0 ? "M " : " L ") + `${x0.toFixed(2)} ${y0.toFixed(2)}`;
+            }
+            svg.appendChild(svgEl("path", { d: ovD, fill: "none", stroke: COLORS[d % COLORS.length], "stroke-width": 1.8, "stroke-dasharray": "4 3", opacity: "0.85" }));
+          }
         }
 
-        // X-axis ticks
         const tTotal = maxSteps * dt;
         for (let i = 0; i <= 4; i++) {
-          const frac = i / 4;
-          const px = M.l + frac * pw;
-          const tVal = frac * tTotal;
-          const txt = svgEl("text", {
-            x: px, y: H - 8,
-            "text-anchor": i === 0 ? "start" : (i === 4 ? "end" : "middle"),
-            fill: "var(--fg-3)", "font-size": "11", "font-family": "var(--mono)",
-          });
-          txt.textContent = `${Number(tVal.toFixed(2))}s`;
+          const frac = i / 4, px = M.l + frac * pw;
+          const txt = svgEl("text", { x: px, y: H - 7, "text-anchor": i === 0 ? "start" : (i === 4 ? "end" : "middle"), fill: "var(--fg-3)", "font-size": "11", "font-family": "var(--mono)" });
+          txt.textContent = `${Number((frac * tTotal).toFixed(2))}s`;
           svg.appendChild(txt);
         }
 
-        // Hover crosshair
         const cross = svgEl("line", {
-          x1: M.l, y1: M.t, x2: M.l, y2: H - M.b,
-          stroke: "var(--accent-fg)", "stroke-width": 1, "stroke-dasharray": "3 2",
-          visibility: "hidden",
+          x1: activeStep != null ? sx(activeStep) : M.l, y1: M.t,
+          x2: activeStep != null ? sx(activeStep) : M.l, y2: H - M.b,
+          stroke: "var(--accent-fg)", "stroke-width": 1.2, "stroke-dasharray": "3 2",
+          visibility: activeStep != null ? "visible" : "hidden",
         });
         svg.appendChild(cross);
 
-        const readout = el("div", { class: "readout" }, "Hover chart to inspect step values.");
-
+        const readout = el("div", { class: "readout" }, "Hover chart to inspect values.");
         function updateHover(k) {
           if (k == null || k < 0 || k >= nPts) {
             cross.setAttribute("visibility", "hidden");
-            readout.textContent = "Hover chart to inspect step values.";
+            readout.textContent = "Hover chart to inspect values.";
             return;
           }
           const xPos = sx(k);
-          cross.setAttribute("x1", String(xPos));
-          cross.setAttribute("x2", String(xPos));
+          cross.setAttribute("x1", String(xPos)); cross.setAttribute("x2", String(xPos));
           cross.setAttribute("visibility", "visible");
           readout.textContent = "";
-          readout.appendChild(el("span", { style: "font-weight:600;color:var(--fg-1)" },
-            `k=${k} (t=${(k * dt).toFixed(3)}s)`));
-          for (let d = 0; d < dim; d++) {
-            readout.appendChild(el("span", { style: `color:${COLORS[d % COLORS.length]}` },
-              `${labels[d]}=${fmtNum(seriesData[k][d])}`));
+          readout.appendChild(el("span", { style: "font-weight:600;color:var(--fg-1)" }, `k=${k} (t=${(k * dt).toFixed(3)}s)`));
+          for (let d = 0; d < Math.min(dim, 8); d++) {
+            const ov = overlayData && overlayData[k] ? ` / ${fmtNum(overlayData[k][d])}` : "";
+            readout.appendChild(el("span", { style: `color:${COLORS[d % COLORS.length]}` }, `${labels[d]}=${fmtNum(seriesData[k][d])}${ov}`));
           }
         }
-
-        const hit = svgEl("rect", {
-          x: M.l, y: M.t, width: pw, height: ph,
-          fill: "transparent", style: "cursor:crosshair",
-        });
+        const hit = svgEl("rect", { x: M.l, y: M.t, width: pw, height: ph, fill: "transparent", style: "cursor:crosshair" });
         hit.addEventListener("mousemove", (ev) => {
           const rect = svg.getBoundingClientRect();
-          const relX = ((ev.clientX - rect.left) / rect.width) * W - M.l;
-          const ratio = Math.max(0, Math.min(1, relX / pw));
-          const k = Math.min(nPts - 1, Math.round(ratio * maxSteps));
-          updateHover(k);
+          const ratio = Math.max(0, Math.min(1, (((ev.clientX - rect.left) / rect.width) * W - M.l) / pw));
+          updateHover(Math.min(nPts - 1, Math.round(ratio * maxSteps)));
         });
-        hit.addEventListener("mouseleave", () => updateHover(null));
+        hit.addEventListener("mouseleave", () => updateHover(activeStep));
         svg.appendChild(hit);
 
-        const wrap = el("div", { class: "svg-wrap" });
-        wrap.appendChild(svg);
-        panel.appendChild(wrap);
-        panel.appendChild(readout);
+        const wrap = el("div", { class: "svg-wrap" }); wrap.appendChild(svg);
+        panel.appendChild(wrap); panel.appendChild(readout);
         return panel;
       }
 
-      async function handleResolve(argsPatch) {
-        if (!state.trajData || !state.trajData.solveArgs || state.busy) return;
-        const toolName = state.trajData.kind === "lqoc" ? "ct_solve_lqoc" : (state.trajData.kind === "dms" ? "ct_solve_dms" : "ct_solve_gnms");
-        const nextArgs = Object.assign({}, state.trajData.solveArgs, argsPatch);
-        state.busy = true;
-        state.statusMsg = "Running " + toolName + "...";
-        render();
+      // --- Code Export Helper ---
+      async function exportCode(kind, config, language) {
+        if (!state.connected) return;
         try {
-          const res = await sendRequest("tools/call", { name: toolName, arguments: nextArgs });
-          let parsed = res && res.structuredContent;
-          if (!parsed && res && Array.isArray(res.content)) {
-            const tb = res.content.find((c) => c && c.type === "text");
-            if (tb) parsed = JSON.parse(tb.text);
-          }
+          state.statusMsg = `Generating ${language.toUpperCase()} script...`;
+          renderCodeDrawer();
+          const res = await callTool("ct_app_export_code", { kind, config, language });
+          state.codeExport = res;
           state.statusMsg = "";
-          state.busy = false;
+          renderCodeDrawer();
+        } catch (err) {
+          state.statusMsg = "Export failed: " + err.message;
+          renderCodeDrawer();
+        }
+      }
+
+      function renderCodeDrawer() {
+        const box = document.getElementById("code-drawer");
+        box.textContent = "";
+        if (!state.codeExport) { box.style.display = "none"; return; }
+        box.style.display = "block";
+        box.appendChild(el("div", { class: "panel-head" }, [
+          el("div", { class: "panel-title mono" }, `Exported ${state.codeExport.filename_hint || "script"}`),
+          el("div", { style: "display:flex;gap:6px" }, [
+            el("button", {
+              class: "btn btn-sm",
+              onclick: () => { if (navigator.clipboard) navigator.clipboard.writeText(state.codeExport.code).catch(() => {}); },
+            }, "Copy"),
+            state.hostCaps.message ? el("button", {
+              class: "btn btn-sm btn-primary",
+              onclick: () => sendRequest("ui/message", {
+                role: "user",
+                content: [{ type: "text", text: `Save this Control Toolbox script as ${state.codeExport.filename_hint} in my project:\n\n\`\`\`${state.codeExport.language === "cpp" ? "cpp" : "python"}\n${state.codeExport.code}\n\`\`\`` }],
+              }).catch(() => {}),
+            }, "Ask Agent to Save") : null,
+            el("button", { class: "btn btn-sm", onclick: () => { state.codeExport = null; renderCodeDrawer(); } }, "Close"),
+          ]),
+        ]));
+        box.appendChild(el("pre", { class: "code-box" }, state.codeExport.code));
+      }
+
+      // --- Tab 1: Trajectory & Playback ---
+      function stopTrajPlayback() {
+        if (state.play.timer) { clearInterval(state.play.timer); state.play.timer = null; }
+        state.play.running = false;
+      }
+
+      async function handleResolve(argsPatch) {
+        const d = state.trajData;
+        if (!d || !d.solveArgs || state.busy) return;
+        const toolName = d.kind === "lqoc" ? "ct_solve_lqoc"
+          : (d.kind === "dms" ? "ct_solve_dms" : (d.kind === "robot" ? "ct_solve_robot" : "ct_solve_gnms"));
+        const nextArgs = Object.assign({}, d.solveArgs, argsPatch);
+        state.busy = true; state.statusMsg = "Running " + toolName + "..."; render();
+        try {
+          const parsed = await callTool(toolName, nextArgs);
+          state.statusMsg = ""; state.busy = false;
           if (parsed) ingestPayload(parsed);
         } catch (err) {
-          state.busy = false;
-          state.statusMsg = "Re-solve failed: " + err.message;
-          render();
+          state.busy = false; state.statusMsg = "Re-solve failed: " + err.message; render();
         }
       }
 
       function renderTrajectoryView() {
         const container = document.getElementById("view-trajectory");
         container.textContent = "";
-
         const d = state.trajData;
         if (!d) {
           container.appendChild(el("div", { class: "panel empty" }, [
             el("div", { style: "font-weight:600;margin-bottom:6px;" }, "No trajectory loaded yet"),
-            el("div", null, "Run ct_solve_gnms or ct_solve_lqoc, or switch to Robot Models to inspect bundled assets."),
+            el("div", null, "Ask the agent to run ct_solve_robot / ct_solve_gnms / ct_solve_dms, or open MPC Lab (3D) to run live."),
           ]));
           return;
         }
 
-        // KPI strip
         const kpis = el("div", { class: "kpi-grid" }, [
-          el("div", { class: "kpi" }, [
-            el("div", { class: "kpi-label" }, "Status"),
-            el("div", { class: "kpi-val" }, el("span", {
-              class: "badge " + (d.converged ? "badge-ok" : "badge-err"),
-            }, d.converged ? "CONVERGED" : "UNCONVERGED")),
-          ]),
-          el("div", { class: "kpi" }, [
-            el("div", { class: "kpi-label" }, "Final Cost"),
-            el("div", { class: "kpi-val" }, fmtNum(d.cost)),
-          ]),
-          el("div", { class: "kpi" }, [
-            el("div", { class: "kpi-label" }, "Horizon / dt"),
-            el("div", { class: "kpi-val" }, `${d.horizon} × ${fmtNum(d.dt)}s`),
-          ]),
+          el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Status"), el("div", { class: "kpi-val" }, el("span", { class: "badge " + (d.converged ? "badge-ok" : "badge-err") }, d.converged ? "CONVERGED" : "UNCONVERGED"))]),
+          el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Final Cost"), el("div", { class: "kpi-val" }, fmtNum(d.cost))]),
+          el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Horizon / dt"), el("div", { class: "kpi-val" }, `${d.horizon} × ${fmtNum(d.dt)}s`)]),
+          d.iterations != null ? el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Iterations"), el("div", { class: "kpi-val" }, String(d.iterations))]) : null,
+          d.defectL1 != null ? el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Defect"), el("div", { class: "kpi-val" }, fmtNum(d.defectL1))]) : null,
+          d.solveMs != null ? el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Solve Time"), el("div", { class: "kpi-val" }, `${d.solveMs} ms`)]) : null,
         ]);
-        if (d.iterations != null) {
-          kpis.appendChild(el("div", { class: "kpi" }, [
-            el("div", { class: "kpi-label" }, "Iterations"),
-            el("div", { class: "kpi-val" }, String(d.iterations)),
-          ]));
-        }
-        if (d.defectL1 != null) {
-          kpis.appendChild(el("div", { class: "kpi" }, [
-            el("div", { class: "kpi-label" }, "Defect L1"),
-            el("div", { class: "kpi-val" }, fmtNum(d.defectL1)),
-          ]));
-        }
-        if (d.solveMs != null) {
-          kpis.appendChild(el("div", { class: "kpi" }, [
-            el("div", { class: "kpi-label" }, "Solve Time"),
-            el("div", { class: "kpi-val" }, `${d.solveMs} ms`),
-          ]));
-        }
         container.appendChild(kpis);
+
+        // 3D/2D Playback when kinematics frames exist (`ct_solve_robot`)
+        if (d.kinematics && Array.isArray(d.kinematics.frames_over_time) && d.kinematics.frames_over_time.length > 0) {
+          const kin = d.kinematics;
+          const nF = kin.frames_over_time.length;
+          const kIdx = Math.max(0, Math.min(nF - 1, state.play.idx));
+          const pbPanel = el("div", { class: "panel" });
+          const pbCanvas = el("canvas");
+          const pbBox = el("div", { class: "canvas-box vp-play" }, [
+            pbCanvas,
+            el("div", { class: "vp-hud" }, `Playback k=${kIdx}/${nF - 1} · t=${(kIdx * d.dt).toFixed(2)}s`),
+          ]);
+
+          // Simple orbit drag on playback canvas
+          let drag = false, lx = 0, ly = 0;
+          pbBox.addEventListener("mousedown", (e) => { drag = true; lx = e.clientX; ly = e.clientY; });
+          window.addEventListener("mousemove", (e) => {
+            if (!drag) return;
+            state.play.cam.yaw -= (e.clientX - lx) * 0.008;
+            state.play.cam.pitch = Math.max(-0.2, Math.min(1.4, state.play.cam.pitch + (e.clientY - ly) * 0.008));
+            lx = e.clientX; ly = e.clientY;
+            drawPlayFrame();
+          });
+          window.addEventListener("mouseup", () => { drag = false; });
+
+          const scrub = el("input", {
+            type: "range", min: "0", max: String(nF - 1), value: String(kIdx), style: "flex:1",
+            oninput: (e) => { stopTrajPlayback(); state.play.idx = Number(e.target.value); renderTrajectoryView(); },
+          });
+          pbPanel.appendChild(el("div", { class: "panel-head" }, [
+            el("div", { class: "panel-title" }, "Kinematics Playback (drag to orbit)"),
+            el("div", { style: "display:flex;gap:6px;align-items:center" }, [
+              el("button", {
+                class: "btn btn-sm btn-primary",
+                onclick: () => {
+                  if (state.play.running) { stopTrajPlayback(); renderTrajectoryView(); }
+                  else {
+                    state.play.running = true;
+                    state.play.timer = setInterval(() => {
+                      state.play.idx = (state.play.idx + 1) % nF;
+                      renderTrajectoryView();
+                    }, Math.max(25, Math.round(d.dt * 1000)));
+                  }
+                },
+              }, state.play.running ? "Pause" : "Play"),
+              el("span", { class: "mono muted-text" }, `k=${kIdx}`),
+            ]),
+          ]));
+          pbPanel.appendChild(pbBox);
+          pbPanel.appendChild(el("div", { class: "actions-row" }, [scrub]));
+          container.appendChild(pbPanel);
+
+          function drawPlayFrame() {
+            renderScene3D(pbCanvas, state.play.cam, {
+              links: kin.frames_over_time[Math.max(0, Math.min(nF - 1, state.play.idx))],
+              segments: kin.link_segments,
+              trail: (kin.ee_trajectory || []).slice(0, state.play.idx + 1),
+              target: kin.target,
+              workspaceR: kin.workspace_r_max,
+            });
+          }
+          requestAnimationFrame(drawPlayFrame);
+        }
 
         const nx = d.xTraj[0] ? d.xTraj[0].length : 0;
         const nu = d.uTraj[0] ? d.uTraj[0].length : 0;
         const xLabels = Array.from({ length: nx }, (_, i) => (d.kind === "lqoc" ? `dx[${i}]` : `x[${i}]`));
         const uLabels = Array.from({ length: nu }, (_, i) => (d.kind === "lqoc" ? `du[${i}]` : `u[${i}]`));
 
-        const charts = el("div", { class: "charts-grid two-col" }, [
+        container.appendChild(el("div", { class: "charts-grid two-col" }, [
           buildSeriesChart({
             title: d.kind === "lqoc" ? "State Trajectory dx(k)" : "State Trajectory x(t)",
-            seriesData: d.xTraj,
-            labels: xLabels,
-            dt: d.dt,
-            lb: d.xLb,
-            ub: d.xUb,
-            stepHold: false,
-            mutedSet: state.mutedX,
-            onToggleMute: (i) => state.mutedX.has(i) ? state.mutedX.delete(i) : state.mutedX.add(i),
+            seriesData: d.xTraj, labels: xLabels, dt: d.dt, lb: d.xLb, ub: d.xUb, stepHold: false,
+            mutedSet: state.mutedX, onToggleMute: (i) => state.mutedX.has(i) ? state.mutedX.delete(i) : state.mutedX.add(i),
+            activeStep: d.kinematics ? state.play.idx : null,
           }),
           buildSeriesChart({
             title: d.kind === "lqoc" ? "Control Input du(k)" : "Control Input u(t)",
-            seriesData: d.uTraj,
-            labels: uLabels,
-            dt: d.dt,
-            lb: d.uLb,
-            ub: d.uUb,
-            stepHold: true,
-            mutedSet: state.mutedU,
-            onToggleMute: (i) => state.mutedU.has(i) ? state.mutedU.delete(i) : state.mutedU.add(i),
+            seriesData: d.uTraj, labels: uLabels, dt: d.dt, lb: d.uLb, ub: d.uUb, stepHold: true,
+            mutedSet: state.mutedU, onToggleMute: (i) => state.mutedU.has(i) ? state.mutedU.delete(i) : state.mutedU.add(i),
+            activeStep: d.kinematics ? Math.min(d.uTraj.length - 1, state.play.idx) : null,
           }),
-        ]);
-        container.appendChild(charts);
+        ]));
 
-        // Interactive Re-solve panel when host supports serverTools and solveArgs present
         if (d.solveArgs && (state.hostCaps.serverTools || !state.connected)) {
           const tweaker = el("div", { class: "panel" });
           tweaker.appendChild(el("div", { class: "panel-head" }, [
-            el("div", { class: "panel-title" }, "Interactive Parameter Tweaker"),
-            el("div", { class: "muted-text" }, state.statusMsg || (state.connected ? "Calls MCP server directly" : "Preview mode")),
+            el("div", { class: "panel-title" }, "Parameter Tweaker & Code Export"),
+            el("div", { class: "muted-text" }, state.statusMsg || (state.connected ? "Direct MCP server re-solve" : "Preview")),
           ]));
           const hInput = el("input", { type: "number", min: "2", max: "500", value: String(d.solveArgs.horizon || d.horizon) });
-          const dtInput = d.solveArgs.dt != null
-            ? el("input", { type: "number", step: "0.005", min: "0.001", value: String(d.solveArgs.dt) })
-            : null;
-          const uMaxInput = d.uUb && d.uUb.length > 0
-            ? el("input", { type: "number", step: "0.5", min: "0.1", value: String(d.uUb[0]) })
-            : null;
+          const dtInput = d.solveArgs.dt != null ? el("input", { type: "number", step: "0.005", min: "0.001", value: String(d.solveArgs.dt) }) : null;
+          const uMaxInput = d.uUb && d.uUb.length > 0 && d.kind !== "robot" ? el("input", { type: "number", step: "0.5", min: "0.1", value: String(d.uUb[0]) }) : null;
 
-          const row = el("div", { class: "controls-row" }, [
+          tweaker.appendChild(el("div", { class: "controls-row" }, [
             el("div", { class: "field" }, [el("label", null, "Horizon N"), hInput]),
             dtInput ? el("div", { class: "field" }, [el("label", null, "dt (s)"), dtInput]) : null,
             uMaxInput ? el("div", { class: "field" }, [el("label", null, "|u| bound"), uMaxInput]) : null,
             el("button", {
-              class: "btn btn-primary",
-              disabled: state.busy || !state.connected ? "disabled" : null,
-              title: state.connected ? "Re-run solver on MCP server" : "Available inside live Antigravity MCP host",
+              class: "btn btn-primary", disabled: state.busy || !state.connected ? "disabled" : null,
               onclick: () => {
                 const patch = { horizon: Number(hInput.value) };
                 if (dtInput) patch.dt = Number(dtInput.value);
@@ -1010,29 +1085,486 @@
                 handleResolve(patch);
               },
             }, state.busy ? "Solving..." : "Re-solve"),
-          ]);
-          tweaker.appendChild(row);
+            d.kind !== "lqoc" && state.connected ? el("button", {
+              class: "btn",
+              onclick: () => exportCode(d.kind === "robot" ? "robot_mpc" : "ode_ocp", d.solveArgs, "python"),
+            }, "Export Python") : null,
+            d.kind !== "lqoc" && state.connected ? el("button", {
+              class: "btn",
+              onclick: () => exportCode(d.kind === "robot" ? "robot_mpc" : "ode_ocp", d.solveArgs, "cpp"),
+            }, "Export C++20") : null,
+            state.hostCaps.updateModelContext ? el("button", {
+              class: "btn",
+              onclick: () => sendRequest("ui/update-model-context", {
+                content: [{
+                  type: "text",
+                  text: `Tuned Control Toolbox ${d.kind} config: ${JSON.stringify(d.solveArgs)}`,
+                  _meta: { "com.google.antigravity/ui": { label: `Tuned ${d.kind} (${d.horizon} steps)` } },
+                }],
+              }).catch(() => {}),
+            }, "Attach Config") : null,
+          ]));
           container.appendChild(tweaker);
         }
       }
 
+      // --- Tab 2: Live 3D Interactive MPC Lab ---
+      async function initLabSession(overrides) {
+        if (!state.connected) return;
+        const L = state.lab;
+        if (overrides) Object.assign(L, overrides);
+        stopLabLoop();
+        state.statusMsg = `Initializing ${L.robot} MPC Lab...`;
+        renderLabMeta();
+        try {
+          const snap = await callTool("ct_app_sim_init", {
+            robot: L.robot,
+            solver: L.solver,
+            horizon: L.horizon,
+            dt: L.dt,
+            use_gravity_comp: L.useGravityComp,
+            weights: L.weights,
+          });
+          L.sessionId = snap.session_id;
+          L.snap = snap;
+          L.target = snap.target.slice();
+          L.weights = Object.assign({}, snap.weights);
+          if (snap.cam) L.cam = JSON.parse(JSON.stringify(snap.cam));
+          else L.cam = { yaw: 0.72, pitch: 0.42, dist: 1.85, lookAt: [0.0, 0.0, 0.45] };
+          L.history = [snap];
+          L.eeTrail = [snap.ee_pos.slice()];
+          state.statusMsg = "";
+          L.running = true;
+          render();
+          startLabLoop();
+        } catch (err) {
+          state.statusMsg = "Lab init error: " + err.message;
+          render();
+        }
+      }
+
+      function startLabLoop() {
+        stopLabLoop();
+        state.lab.running = true;
+        state.lab.loopTimer = setInterval(async () => {
+          const L = state.lab;
+          if (!L.running || state.activeTab !== "lab" || !L.sessionId || L.inFlight) return;
+          L.inFlight = true;
+          try {
+            let tgt = null;
+            if (L.targetMode === "fig8" && L.snap && L.snap.p_home) {
+              L.fig8Time += L.dt;
+              const ph = L.snap.p_home;
+              tgt = [
+                ph[0] + 0.14 * Math.sin(L.fig8Time * 1.1),
+                ph[1] + 0.18 * Math.sin(L.fig8Time * 2.2),
+                ph[2] + 0.08 * Math.cos(L.fig8Time * 1.1),
+              ];
+              L.target = tgt;
+            } else if (L.targetMode === "follow" || L.targetMode === "drag") {
+              tgt = L.target;
+            }
+            const patch = L.pendingPatch || {};
+            L.pendingPatch = null;
+            const snap = await callTool("ct_app_sim_step", Object.assign({
+              session_id: L.sessionId,
+              steps: 1,
+              target: tgt,
+            }, patch));
+            L.snap = snap;
+            if (patch.preset && snap.weights) {
+              L.weights = Object.assign({}, snap.weights);
+              L.preset = patch.preset;
+              render();
+            }
+            L.history.push(snap);
+            if (L.history.length > 220) L.history.shift();
+            L.eeTrail.push(snap.ee_pos.slice());
+            if (L.eeTrail.length > 70) L.eeTrail.shift();
+            drawLabFrame();
+          } catch (_) {
+            L.running = false;
+          } finally {
+            L.inFlight = false;
+          }
+        }, 45);
+      }
+
+      function stopLabLoop() {
+        if (state.lab.loopTimer) { clearInterval(state.lab.loopTimer); state.lab.loopTimer = null; }
+        state.lab.running = false;
+      }
+
+      let labVpCanvas = null, labScCanvas = null, labHud = null, labStats = null;
+      function renderLabMeta() {
+        if (labHud && state.statusMsg) labHud.textContent = state.statusMsg;
+      }
+
+      function drawLabFrame() {
+        const L = state.lab;
+        if (!L.snap || !labVpCanvas || !labScCanvas) return;
+        renderScene3D(labVpCanvas, L.cam, {
+          links: L.snap.link_positions,
+          segments: L.snap.link_segments,
+          trail: L.eeTrail,
+          predicted: L.snap.predicted_ee,
+          target: L.snap.target,
+          workspaceR: L.snap.workspace_r_max,
+        });
+        if (labHud) {
+          labHud.textContent = `${L.snap.robot} · ${L.snap.solver.toUpperCase()} · err=${(L.snap.ee_err_m * 1000).toFixed(1)}mm · ${L.snap.solve_ms.toFixed(1)}ms · t=${L.snap.t.toFixed(2)}s`;
+        }
+        drawOscilloscope(labScCanvas, L);
+      }
+
+      function drawOscilloscope(canvas, L) {
+        const dpr = window.devicePixelRatio || 1;
+        const rect = canvas.getBoundingClientRect();
+        const w = Math.max(240, rect.width || 380), h = Math.max(160, rect.height || 210);
+        if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+          canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.fillStyle = "#080c14"; ctx.fillRect(0, 0, w, h);
+
+        const hist = L.history;
+        if (hist.length < 2) return;
+        const nu = L.snap.nu || 1;
+        const pad = { l: 42, r: 10, t: 12, b: 20 };
+        const pw = w - pad.l - pad.r, ph = h - pad.t - pad.b;
+
+        let ymin = -1, ymax = 1;
+        const seriesList = [];
+        if (L.scopeMode === "torque") {
+          const limMax = Math.max(...(L.snap.effort_limits || [10]));
+          ymin = -limMax * 1.1; ymax = limMax * 1.1;
+          for (let j = 0; j < nu; j++) seriesList.push({ label: `u${j}`, col: HEX_COLORS[j % HEX_COLORS.length], vals: hist.map((s) => s.tau[j] || 0) });
+        } else if (L.scopeMode === "effort_pct") {
+          ymin = -105; ymax = 105;
+          for (let j = 0; j < nu; j++) {
+            const lim = (L.snap.effort_limits && L.snap.effort_limits[j]) || 1;
+            seriesList.push({ label: `u${j}%`, col: HEX_COLORS[j % HEX_COLORS.length], vals: hist.map((s) => ((s.tau[j] || 0) / lim) * 100) });
+          }
+        } else if (L.scopeMode === "err") {
+          const vals = hist.map((s) => (s.ee_err_m || 0) * 1000);
+          ymin = 0; ymax = Math.max(20, ...vals) * 1.15;
+          seriesList.push({ label: "err(mm)", col: "#fbbf24", vals });
+        } else {
+          const vals = hist.map((s) => s.solve_ms || 0);
+          ymin = 0; ymax = Math.max(5, ...vals) * 1.2;
+          seriesList.push({ label: "solve(ms)", col: "#34d399", vals });
+        }
+
+        const sy = (v) => pad.t + (1 - (v - ymin) / (ymax - ymin || 1)) * ph;
+        ctx.strokeStyle = "rgba(148,163,184,0.12)"; ctx.lineWidth = 1;
+        ctx.font = "10px monospace"; ctx.fillStyle = "#94a3b8"; ctx.textAlign = "right";
+        for (let i = 0; i <= 4; i++) {
+          const yv = ymax - (i / 4) * (ymax - ymin);
+          const py = pad.t + (i / 4) * ph;
+          ctx.beginPath(); ctx.moveTo(pad.l, py); ctx.lineTo(w - pad.r, py); ctx.stroke();
+          ctx.fillText(fmtNum(yv), pad.l - 4, py + 3);
+        }
+        if (ymin < 0 && ymax > 0) {
+          ctx.strokeStyle = "rgba(148,163,184,0.35)";
+          ctx.beginPath(); ctx.moveTo(pad.l, sy(0)); ctx.lineTo(w - pad.r, sy(0)); ctx.stroke();
+        }
+        for (const sr of seriesList) {
+          ctx.strokeStyle = sr.col; ctx.lineWidth = 1.6; ctx.beginPath();
+          for (let k = 0; k < sr.vals.length; k++) {
+            const x = pad.l + (k / Math.max(1, hist.length - 1)) * pw;
+            const y = sy(sr.vals[k]);
+            if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+          }
+          ctx.stroke();
+        }
+      }
+
+      function renderLabView() {
+        const container = document.getElementById("view-lab");
+        container.textContent = "";
+        const L = state.lab;
+
+        const bar = el("div", { class: "panel" });
+        const robSel = el("select", {
+          onchange: (e) => { L.robot = e.target.value; initLabSession(); },
+        }, ["panda", "humanoid_dual_arm", "double_pendulum", "pendulum", "point_mass"].map((r) =>
+          el("option", Object.assign({ value: r }, L.robot === r ? { selected: "selected" } : {}), r)
+        ));
+        const solSel = el("select", {
+          onchange: (e) => { L.solver = e.target.value; L.pendingPatch = Object.assign(L.pendingPatch || {}, { solver: L.solver }); },
+        }, ["ilqr", "gnms"].map((s) =>
+          el("option", Object.assign({ value: s }, L.solver === s ? { selected: "selected" } : {}), s === "ilqr" ? "iLQR-NMPC" : "GnmsMPC")
+        ));
+        const tgtSel = el("select", {
+          onchange: (e) => { L.targetMode = e.target.value; },
+        }, [["drag", "Drag Target"], ["follow", "Follow Cursor"], ["fig8", "Figure-8"], ["hold", "Hold"]].map(([v, t]) =>
+          el("option", Object.assign({ value: v }, L.targetMode === v ? { selected: "selected" } : {}), t)
+        ));
+
+        bar.appendChild(el("div", { class: "controls-row" }, [
+          el("div", { class: "field" }, [el("label", null, "Robot"), robSel]),
+          el("div", { class: "field" }, [el("label", null, "Solver"), solSel]),
+          el("div", { class: "field" }, [el("label", null, "Target Mode"), tgtSel]),
+          el("button", {
+            class: "btn btn-primary", disabled: !state.connected ? "disabled" : null,
+            onclick: () => {
+              if (!L.sessionId) initLabSession();
+              else if (L.running) { stopLabLoop(); renderLabView(); }
+              else { startLabLoop(); renderLabView(); }
+            },
+          }, !L.sessionId ? "Start MPC Lab" : (L.running ? "Pause" : "Resume")),
+          el("button", {
+            class: "btn", disabled: !state.connected ? "disabled" : null,
+            onclick: () => initLabSession(),
+          }, "Reset"),
+          el("label", { style: "display:inline-flex;align-items:center;gap:4px;font-size:12px;margin-bottom:4px" }, [
+            el("input", {
+              type: "checkbox", checked: L.useGravityComp,
+              onchange: (e) => {
+                L.useGravityComp = e.target.checked;
+                L.pendingPatch = Object.assign(L.pendingPatch || {}, { use_gravity_comp: L.useGravityComp });
+              },
+            }),
+            "Gravity Comp FF",
+          ]),
+        ]));
+        container.appendChild(bar);
+
+        if (!L.snap) {
+          container.appendChild(el("div", { class: "panel empty" }, [
+            el("div", { style: "font-weight:600;margin-bottom:6px;" }, "Interactive 3D Robot MPC Workbench"),
+            el("div", { style: "margin-bottom:10px;" }, "Run real-time iLQR-NMPC or GnmsMPC with Pinocchio kinematics, live torque oscilloscope, and cost-weight sliders."),
+            state.connected
+              ? el("button", { class: "btn btn-primary", onclick: () => initLabSession() }, `Launch ${L.robot} Simulation`)
+              : el("div", { class: "muted-text" }, "Connect inside Antigravity MCP host to run interactive sessions."),
+          ]));
+          return;
+        }
+
+        // 3D Viewport + Oscilloscope
+        labVpCanvas = el("canvas");
+        labHud = el("div", { class: "vp-hud" }, "Initializing...");
+        const vpBox = el("div", { class: "canvas-box vp-3d" }, [labVpCanvas, labHud]);
+
+        vpBox.addEventListener("contextmenu", (e) => e.preventDefault());
+        vpBox.addEventListener("mousedown", (e) => {
+          const r = vpBox.getBoundingClientRect();
+          L.pointer.lastX = e.clientX; L.pointer.lastY = e.clientY;
+          if (e.button === 2 || e.altKey) { L.pointer.orbiting = true; return; }
+          L.pointer.dragging = true;
+          L.pointer.shiftZRefY = e.shiftKey ? e.clientY : null;
+          L.pointer.shiftZBase = L.target[2];
+          if (!e.shiftKey && L.targetMode === "drag") {
+            const cam = getCamBasis(L.cam, r.width, r.height);
+            const hit = intersectZPlane(e.clientX - r.left, e.clientY - r.top, L.target[2], cam);
+            if (hit) L.target = hit;
+          }
+        });
+        window.addEventListener("mousemove", (e) => {
+          const r = vpBox.getBoundingClientRect();
+          if (L.pointer.orbiting) {
+            L.cam.yaw -= (e.clientX - L.pointer.lastX) * 0.008;
+            L.cam.pitch = Math.max(-0.2, Math.min(1.4, L.cam.pitch + (e.clientY - L.pointer.lastY) * 0.008));
+            L.pointer.lastX = e.clientX; L.pointer.lastY = e.clientY;
+            drawLabFrame(); return;
+          }
+          const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+          if (L.pointer.dragging || (L.targetMode === "follow" && inside)) {
+            if (e.shiftKey && L.pointer.dragging) {
+              if (L.pointer.shiftZRefY == null) { L.pointer.shiftZRefY = e.clientY; L.pointer.shiftZBase = L.target[2]; }
+              L.target[2] = Math.max(0.05, Math.min(1.2, L.pointer.shiftZBase - (e.clientY - L.pointer.shiftZRefY) * 0.004));
+            } else {
+              const cam = getCamBasis(L.cam, r.width, r.height);
+              const hit = intersectZPlane(e.clientX - r.left, e.clientY - r.top, L.target[2], cam);
+              if (hit) L.target = hit;
+            }
+          }
+        });
+        window.addEventListener("mouseup", () => { L.pointer.orbiting = false; L.pointer.dragging = false; });
+        vpBox.addEventListener("wheel", (e) => {
+          e.preventDefault();
+          L.cam.dist = Math.max(0.7, Math.min(4.0, L.cam.dist * (1 + e.deltaY * 0.001)));
+          drawLabFrame();
+        }, { passive: false });
+
+        labScCanvas = el("canvas");
+        const scSel = el("select", {
+          style: "font-size:11px;padding:2px 6px",
+          onchange: (e) => { L.scopeMode = e.target.value; drawLabFrame(); },
+        }, [["torque", "Torques (Nm)"], ["effort_pct", "Effort (%)"], ["err", "EE Error (mm)"], ["solve_ms", "Solve (ms)"]].map(([v, t]) =>
+          el("option", Object.assign({ value: v }, L.scopeMode === v ? { selected: "selected" } : {}), t)
+        ));
+
+        const leftCol = el("div", { class: "panel" }, [
+          el("div", { class: "panel-head" }, [
+            el("div", { class: "panel-title" }, "3D Kinematics & Target (drag / Shift+drag Z / Alt+drag orbit)"),
+          ]),
+          vpBox,
+        ]);
+        const rightCol = el("div", { class: "panel" }, [
+          el("div", { class: "panel-head" }, [
+            el("div", { class: "panel-title" }, "Oscilloscope"),
+            scSel,
+          ]),
+          el("div", { class: "canvas-box vp-scope" }, labScCanvas),
+          el("div", { class: "actions-row" }, [
+            ...["balanced", "precision", "eco", "compliant"].map((p) => el("button", {
+              class: "btn btn-sm",
+              onclick: async () => {
+                L.preset = p;
+                if (L.running) {
+                  L.pendingPatch = Object.assign(L.pendingPatch || {}, { preset: p });
+                } else if (L.sessionId) {
+                  try {
+                    const snap = await callTool("ct_app_sim_step", { session_id: L.sessionId, steps: 1, preset: p, target: L.target });
+                    L.snap = snap;
+                    if (snap.weights) L.weights = Object.assign({}, snap.weights);
+                    L.history.push(snap);
+                    if (L.history.length > 220) L.history.shift();
+                    render();
+                  } catch (_) {}
+                }
+              },
+            }, p)),
+            el("button", {
+              class: "btn btn-sm",
+              onclick: () => exportCode("robot_mpc", {
+                robot: L.robot, solver: L.solver, horizon: L.horizon, dt: L.dt,
+                weights: L.weights, use_gravity_comp: L.useGravityComp, target: L.target,
+              }, "python"),
+            }, "Export Py"),
+            el("button", {
+              class: "btn btn-sm",
+              onclick: () => exportCode("robot_mpc", {
+                robot: L.robot, solver: L.solver, horizon: L.horizon, dt: L.dt,
+                weights: L.weights, use_gravity_comp: L.useGravityComp, target: L.target,
+              }, "cpp"),
+            }, "Export C++"),
+            state.hostCaps.updateModelContext ? el("button", {
+              class: "btn btn-sm",
+              onclick: () => sendRequest("ui/update-model-context", {
+                content: [{
+                  type: "text",
+                  text: `Tuned ${L.robot} ${L.solver}-MPC: horizon=${L.horizon}, dt=${L.dt}, gravity_comp=${L.useGravityComp}, weights=${JSON.stringify(L.weights)}, target=${JSON.stringify(L.target)}`,
+                  _meta: { "com.google.antigravity/ui": { label: `Tuned ${L.robot} MPC` } },
+                }],
+              }).catch(() => {}),
+            }, "Attach Tuned") : null,
+          ]),
+        ]);
+        container.appendChild(el("div", { class: "lab-grid" }, [leftCol, rightCol]));
+
+        // Cost Sliders Panel
+        const sliderDefs = [
+          { key: "w_pos", label: "Task Pos (W_p)", min: 10, max: 4000, step: 10 },
+          { key: "w_ori", label: "Task Ori (W_r)", min: 0, max: 150, step: 1 },
+          { key: "w_dq", label: "Vel Damping (Q_dq)", min: 0.01, max: 2.0, step: 0.01 },
+          { key: "w_tau", label: "Effort Pen (R)", min: 0.00005, max: 0.05, step: 0.0001 },
+          { key: "w_q", label: "Posture Reg (Q_q)", min: 0.0, max: 20.0, step: 0.05 },
+          { key: "qf_scale", label: "Terminal Scale (Q_f)", min: 1.0, max: 6.0, step: 0.1 },
+        ];
+        const sGrid = el("div", { class: "sliders-grid" });
+        for (const sd of sliderDefs) {
+          const cur = L.weights[sd.key] != null ? L.weights[sd.key] : sd.min;
+          const vSpan = el("span", { class: "slider-val" }, fmtNum(cur));
+          sGrid.appendChild(el("div", { class: "slider-card" }, [
+            el("div", { class: "slider-top" }, [el("span", null, sd.label), vSpan]),
+            el("input", {
+              type: "range", min: String(sd.min), max: String(sd.max), step: String(sd.step), value: String(cur),
+              oninput: (e) => {
+                const v = Number(e.target.value);
+                L.weights[sd.key] = v; vSpan.textContent = fmtNum(v);
+                L.pendingPatch = Object.assign(L.pendingPatch || {}, { weights: Object.assign({}, L.weights) });
+              },
+            }),
+          ]));
+        }
+        container.appendChild(el("div", { class: "panel" }, [
+          el("div", { class: "panel-title" }, "Cost Function Tuning (Live MPC Rebuild)"),
+          sGrid,
+        ]));
+        requestAnimationFrame(drawLabFrame);
+      }
+
+      // --- Tab 3: Estimation Lab ---
+      async function runEstimation(preset, overrides) {
+        if (!state.connected || state.busy) return;
+        state.busy = true; state.statusMsg = `Running ${preset}...`; render();
+        try {
+          const res = await callTool("ct_run_estimation", Object.assign({ preset }, overrides || {}));
+          state.busy = false; state.statusMsg = "";
+          if (res) ingestPayload(res);
+        } catch (err) {
+          state.busy = false; state.statusMsg = "Estimation failed: " + err.message; render();
+        }
+      }
+
+      function renderEstimationView() {
+        const container = document.getElementById("view-estimation");
+        container.textContent = "";
+        const e = state.estData;
+        const curPreset = e ? e.preset : "ekf_diff_drive";
+
+        const top = el("div", { class: "panel" });
+        const pSel = el("select", {
+          onchange: (ev) => runEstimation(ev.target.value),
+        }, [["ekf_diff_drive", "EKF: Diff-Drive Wheel Slip"], ["dob_stiction", "DOB: Stribeck Stiction"]].map(([v, t]) =>
+          el("option", Object.assign({ value: v }, curPreset === v ? { selected: "selected" } : {}), t)
+        ));
+        const qIn = el("input", { type: "number", step: "0.2", min: "0.05", value: String(e && e.params ? (e.params.q_scale || 1.0) : 1.0) });
+        const qdIn = el("input", { type: "number", step: "0.2", min: "0.05", value: String(e && e.params ? (e.params.q_d_scale || 1.0) : 1.0) });
+        const rIn = el("input", { type: "number", step: "0.2", min: "0.05", value: String(e && e.params ? (e.params.r_scale || 1.0) : 1.0) });
+
+        top.appendChild(el("div", { class: "controls-row" }, [
+          el("div", { class: "field" }, [el("label", null, "Experiment"), pSel]),
+          el("div", { class: "field" }, [el("label", null, "Q scale"), qIn]),
+          el("div", { class: "field" }, [el("label", null, "Q_d scale"), qdIn]),
+          el("div", { class: "field" }, [el("label", null, "R meas scale"), rIn]),
+          el("button", {
+            class: "btn btn-primary", disabled: !state.connected || state.busy ? "disabled" : null,
+            onclick: () => runEstimation(pSel.value, { q_scale: Number(qIn.value), q_d_scale: Number(qdIn.value), r_scale: Number(rIn.value) }),
+          }, state.busy ? "Running..." : "Run Filter"),
+          e && state.connected ? el("button", {
+            class: "btn", onclick: () => exportCode("estimation", e.params, "python"),
+          }, "Export Python") : null,
+        ]));
+        container.appendChild(top);
+
+        if (!e) {
+          container.appendChild(el("div", { class: "panel empty" }, "Click Run Filter or ask the agent to run ct_run_estimation to inspect EKF / DOB estimates."));
+          return;
+        }
+        container.appendChild(el("div", { class: "kpi-grid" }, [
+          el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Preset"), el("div", { class: "kpi-val" }, e.preset)]),
+          el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "State RMSE"), el("div", { class: "kpi-val" }, fmtNum(e.rmse_state))]),
+          el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Param/DOB RMSE"), el("div", { class: "kpi-val" }, fmtNum(e.rmse_disturbance))]),
+          el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Sim Time"), el("div", { class: "kpi-val" }, `${e.solve_time_ms} ms`)]),
+        ]));
+        const dt = e.t && e.t.length > 1 ? e.t[1] - e.t[0] : 0.02;
+        container.appendChild(el("div", { class: "charts-grid two-col" }, [
+          buildSeriesChart({
+            title: "True vs Estimated State",
+            seriesData: e.x_true, overlayData: e.x_est, overlayLabels: "x_est (dashed)",
+            labels: e.state_labels || [], dt, stepHold: false,
+          }),
+          buildSeriesChart({
+            title: "True vs Estimated Parameters / Disturbance",
+            seriesData: e.d_true, overlayData: e.d_est, overlayLabels: "est (dashed)",
+            labels: e.disturbance_labels || [], dt, stepHold: false,
+          }),
+        ]));
+      }
+
+      // --- Tab 4: Robot Models ---
       async function loadModelsIfNeeded() {
         if (state.modelsData || !state.connected || !state.hostCaps.serverTools) return;
-        try {
-          const res = await sendRequest("tools/call", { name: "ct_list_models", arguments: {} });
-          let parsed = res && res.structuredContent;
-          if (!parsed && res && Array.isArray(res.content)) {
-            const tb = res.content.find((c) => c && c.type === "text");
-            if (tb) parsed = JSON.parse(tb.text);
-          }
-          if (parsed) ingestPayload(parsed);
-        } catch (_) {}
+        try { const parsed = await callTool("ct_list_models", {}); if (parsed) ingestPayload(parsed); } catch (_) {}
       }
 
       function renderModelsView() {
         const container = document.getElementById("view-models");
         container.textContent = "";
-
         const mData = state.modelsData;
         if (!mData || !Array.isArray(mData.models)) {
           container.appendChild(el("div", { class: "panel empty" }, [
@@ -1043,32 +1575,21 @@
           ]));
           return;
         }
-
         const filterInput = el("input", {
-          type: "text",
-          placeholder: "Filter models...",
-          value: state.modelFilter,
+          type: "text", placeholder: "Filter models...", value: state.modelFilter,
           style: "width:100%;padding:6px 8px;border-radius:6px;border:1px solid var(--border);background:var(--bg-1);color:var(--fg-1);font-size:12px;",
           oninput: (e) => { state.modelFilter = e.target.value; renderModelsView(); },
         });
-
-        const filtered = mData.models.filter((m) =>
-          m.name.toLowerCase().includes(state.modelFilter.trim().toLowerCase())
-        );
-
+        const filtered = mData.models.filter((m) => m.name.toLowerCase().includes(state.modelFilter.trim().toLowerCase()));
         const listCol = el("div", { class: "panel" });
         listCol.appendChild(el("div", { style: "margin-bottom:8px;" }, filterInput));
         const cards = el("div", { class: "model-list" });
         for (const m of filtered) {
-          const dof = m.urdf && m.urdf.actuated_joint_count != null ? m.urdf.actuated_joint_count : "?";
-          const isSel = m.name === state.selectedModel;
+          const dof = m.kinematics && m.kinematics.nu != null ? m.kinematics.nu : (m.urdf && m.urdf.actuated_joint_count != null ? m.urdf.actuated_joint_count : "?");
           cards.appendChild(el("button", {
-            class: "model-card" + (isSel ? " selected" : ""),
+            class: "model-card" + (m.name === state.selectedModel ? " selected" : ""),
             onclick: () => { state.selectedModel = m.name; renderModelsView(); },
-          }, [
-            el("span", { class: "mono", style: "font-weight:600" }, m.name),
-            el("span", { class: "badge badge-ok" }, `${dof} DOF`),
-          ]));
+          }, [el("span", { class: "mono", style: "font-weight:600" }, m.name), el("span", { class: "badge badge-ok" }, `${dof} DOF`)]));
         }
         listCol.appendChild(cards);
 
@@ -1077,8 +1598,7 @@
         if (!sel) {
           detailCol.appendChild(el("div", { class: "empty" }, "No matching models."));
         } else {
-          const u = sel.urdf || {};
-          const mj = sel.mjcf || {};
+          const u = sel.urdf || {}, mj = sel.mjcf || {}, kin = sel.kinematics || {};
           detailCol.appendChild(el("div", { class: "panel-head" }, [
             el("div", { class: "panel-title mono" }, sel.name),
             el("div", { style: "display:flex;gap:6px" }, [
@@ -1086,55 +1606,48 @@
               el("span", { class: "badge " + (mj.present ? "badge-ok" : "badge-warn") }, mj.present ? "MJCF" : "No MJCF"),
             ]),
           ]));
-
-          const stats = el("div", { class: "kpi-grid", style: "margin-bottom:10px" }, [
+          detailCol.appendChild(el("div", { class: "kpi-grid", style: "margin-bottom:10px" }, [
+            el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "nx / nu"), el("div", { class: "kpi-val" }, `${kin.nx != null ? kin.nx : "?"} / ${kin.nu != null ? kin.nu : "?"}`)]),
             el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Links"), el("div", { class: "kpi-val" }, String(u.link_count != null ? u.link_count : "—"))]),
-            el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Total Joints"), el("div", { class: "kpi-val" }, String(u.joint_count != null ? u.joint_count : "—"))]),
-            el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Actuated DOF"), el("div", { class: "kpi-val" }, String(u.actuated_joint_count != null ? u.actuated_joint_count : "—"))]),
-          ]);
-          detailCol.appendChild(stats);
-
+            el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Base"), el("div", { class: "kpi-val" }, kin.floating_base ? "Floating (xyzw)" : "Fixed")]),
+            kin.total_mass_kg != null ? el("div", { class: "kpi" }, [el("div", { class: "kpi-label" }, "Mass"), el("div", { class: "kpi-val" }, `${kin.total_mass_kg} kg`)]) : null,
+          ]));
+          if (Array.isArray(kin.operational_frames) && kin.operational_frames.length > 0) {
+            detailCol.appendChild(el("div", { class: "kpi-label" }, "Operational Frames"));
+            detailCol.appendChild(el("div", { class: "chips", style: "margin-bottom:8px" }, kin.operational_frames.map((f) => el("span", { class: "chip" }, f))));
+          }
           if (Array.isArray(u.actuated_joints) && u.actuated_joints.length > 0) {
             detailCol.appendChild(el("div", { class: "kpi-label" }, "Actuated Joints"));
-            detailCol.appendChild(el("div", { class: "chips", style: "margin-bottom:10px" },
-              u.actuated_joints.map((j) => el("span", { class: "chip" }, j))
-            ));
+            detailCol.appendChild(el("div", { class: "chips", style: "margin-bottom:8px" }, u.actuated_joints.map((j) => el("span", { class: "chip" }, j))));
           }
+          if (u.path) { detailCol.appendChild(el("div", { class: "kpi-label" }, "URDF Path")); detailCol.appendChild(el("div", { class: "path-box" }, u.path)); }
+          if (mj.path) { detailCol.appendChild(el("div", { class: "kpi-label", style: "margin-top:6px" }, "MJCF Path")); detailCol.appendChild(el("div", { class: "path-box" }, mj.path)); }
 
-          if (u.path) {
-            detailCol.appendChild(el("div", { class: "kpi-label", style: "margin-top:6px" }, "URDF Path"));
-            detailCol.appendChild(el("div", { class: "path-box" }, u.path));
-          }
-          if (mj.path) {
-            detailCol.appendChild(el("div", { class: "kpi-label", style: "margin-top:6px" }, "MJCF Path"));
-            detailCol.appendChild(el("div", { class: "path-box" }, mj.path));
-          }
-
-          const actions = el("div", { class: "actions-row" });
-          if (state.hostCaps.message) {
-            actions.appendChild(el("button", {
+          const supportsLab = ["panda", "humanoid_dual_arm", "double_pendulum", "pendulum"].includes(sel.name);
+          detailCol.appendChild(el("div", { class: "actions-row" }, [
+            supportsLab && state.connected ? el("button", {
               class: "btn btn-primary",
+              onclick: () => { state.activeTab = "lab"; initLabSession({ robot: sel.name }); },
+            }, "Open in 3D MPC Lab") : null,
+            state.hostCaps.message ? el("button", {
+              class: "btn",
               onclick: () => sendRequest("ui/message", {
                 role: "user",
                 content: [{ type: "text", text: `Set up a Control Toolbox v4 MPC example using the '${sel.name}' model.` }],
               }).catch(() => {}),
-            }, "Ask Agent to Use Model"));
-          }
-          if (state.hostCaps.updateModelContext) {
-            actions.appendChild(el("button", {
+            }, "Ask Agent to Use Model") : null,
+            state.hostCaps.updateModelContext ? el("button", {
               class: "btn",
               onclick: () => sendRequest("ui/update-model-context", {
                 content: [{
                   type: "text",
-                  text: `Selected ct_models robot '${sel.name}' (actuated DOF=${u.actuated_joint_count}, urdf=${u.path}, mjcf=${mj.path}).`,
+                  text: `Selected ct_models robot '${sel.name}' (nx=${kin.nx}, nu=${kin.nu}, frames=${JSON.stringify(kin.operational_frames || [])}, urdf=${u.path}).`,
                   _meta: { "com.google.antigravity/ui": { label: `Model: ${sel.name}` } },
                 }],
               }).catch(() => {}),
-            }, "Attach Model to Chat"));
-          }
-          if (actions.children.length > 0) detailCol.appendChild(actions);
+            }, "Attach Model to Chat") : null,
+          ]));
         }
-
         container.appendChild(el("div", { class: "model-layout" }, [listCol, detailCol]));
       }
 
@@ -1144,30 +1657,41 @@
         if (state.activeTab === "trajectory" && state.trajData) {
           titleEl.textContent = state.trajData.title;
           subEl.textContent = `Backend: ${state.trajData.backend} · Horizon: ${state.trajData.horizon} · dt=${state.trajData.dt}s`;
+        } else if (state.activeTab === "lab" && state.lab.snap) {
+          titleEl.textContent = `MPC Lab · ${state.lab.snap.display || state.lab.robot}`;
+          subEl.textContent = `Solver: ${state.lab.solver} · Horizon: ${state.lab.horizon} · Gravity Comp: ${state.lab.useGravityComp ? "ON" : "OFF"}`;
+        } else if (state.activeTab === "estimation" && state.estData) {
+          titleEl.textContent = state.estData.title;
+          subEl.textContent = `Preset: ${state.estData.preset} · State RMSE: ${state.estData.rmse_state}`;
         } else if (state.modelsData) {
-          titleEl.textContent = "Control Toolbox Robot Models";
-          subEl.textContent = `${state.modelsData.models.length} bundled URDF/MJCF assets`;
+          titleEl.textContent = "Control Toolbox v4 Workbench";
+          subEl.textContent = `${state.modelsData.models.length} bundled URDF/MJCF robot assets`;
         } else {
-          titleEl.textContent = "Control Toolbox v4 Viewer";
-          subEl.textContent = state.statusMsg || "Waiting for solver or model payload...";
+          titleEl.textContent = "Control Toolbox v4 Workbench";
+          subEl.textContent = state.statusMsg || "Waiting for solver, simulation, or model payload...";
         }
 
         for (const btn of document.querySelectorAll(".tab-btn")) {
           btn.classList.toggle("active", btn.getAttribute("data-tab") === state.activeTab);
         }
-        document.getElementById("view-trajectory").style.display = state.activeTab === "trajectory" ? "flex" : "none";
-        document.getElementById("view-trajectory").style.flexDirection = "column";
-        document.getElementById("view-trajectory").style.gap = "10px";
-        document.getElementById("view-models").style.display = state.activeTab === "models" ? "block" : "none";
-
+        const views = { trajectory: "flex", lab: "flex", estimation: "flex", models: "block" };
+        for (const [k, disp] of Object.entries(views)) {
+          const v = document.getElementById(`view-${k}`);
+          v.style.display = state.activeTab === k ? disp : "none";
+          if (disp === "flex") { v.style.flexDirection = "column"; v.style.gap = "10px"; }
+        }
         renderTrajectoryView();
+        renderLabView();
+        renderEstimationView();
         renderModelsView();
+        renderCodeDrawer();
       }
 
       for (const btn of document.querySelectorAll(".tab-btn")) {
         btn.addEventListener("click", () => {
           state.activeTab = btn.getAttribute("data-tab");
           if (state.activeTab === "models") loadModelsIfNeeded();
+          if (state.activeTab === "lab" && state.lab.snap && state.lab.running) startLabLoop();
           render();
         });
       }
@@ -1175,25 +1699,26 @@
       if (typeof ResizeObserver !== "undefined") {
         const ro = new ResizeObserver((entries) => {
           for (const entry of entries) {
-            const h = Math.ceil(entry.contentRect.height + 24);
-            const w = Math.ceil(entry.contentRect.width + 24);
-            sendNotification("ui/notifications/size-changed", { width: w, height: h });
+            sendNotification("ui/notifications/size-changed", {
+              width: Math.ceil(entry.contentRect.width + 24),
+              height: Math.ceil(entry.contentRect.height + 24),
+            });
           }
         });
         ro.observe(document.getElementById("app-root"));
       }
 
-      // Optional standalone preview seed hook
       if (window.__CT_PREVIEW_SEED__) {
         const seed = window.__CT_PREVIEW_SEED__;
         if (seed.models) ingestPayload(seed.models);
+        if (seed.estimation) ingestPayload(seed.estimation);
         if (seed.trajectory) ingestPayload(seed.trajectory);
+        if (seed.labSnap) { state.lab.snap = seed.labSnap; state.lab.history = [seed.labSnap]; }
         if (seed.tab) state.activeTab = seed.tab;
         render();
       } else {
         render();
       }
-
       connectHost();
     })();
   </script>
