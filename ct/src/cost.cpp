@@ -820,6 +820,32 @@ CostTerm CostTerm::TaskSpacePoseTimeVarying(
   return term;
 }
 
+CostTerm CostTerm::FeedforwardControl(int nx, int nu, const ConstMatrixRef& R,
+                                      FeedforwardCtrlFn u_ff_fn,
+                                      bool use_state_jacobian) {
+  detail::CheckPositive(nx, "nx");
+  detail::CheckPositive(nu, "nu");
+  detail::CheckShape(R, nu, nu, "R");
+  if (!u_ff_fn) {
+    throw std::invalid_argument(
+        "CostTerm::FeedforwardControl requires non-empty u_ff_fn");
+  }
+  CostTerm term;
+  term.kind_ = Kind::kFeedforwardControl;
+  term.nx_ = nx;
+  term.nu_ = nu;
+  term.R_ = R;
+  term.use_ff_jac_ = use_state_jacobian;
+  term.ff_ctrl_fn_ = std::move(u_ff_fn);
+  term.u_ref_buf_ = Vector::Zero(nu);
+  term.du_ = Vector::Zero(nu);
+  term.tmp_u_ = Vector::Zero(nu);
+  term.ff_J_uff_ = Matrix::Zero(nu, nx);
+  term.ff_Jx_ = Matrix::Zero(nu, nx);
+  term.ff_RJ_ = Matrix::Zero(nu, nx);
+  return term;
+}
+
 void CostTerm::EvalTaskSpaceKinematics(double t,
                                        const ConstVectorRef& x) const {
   if (has_task_rot_) {
@@ -948,6 +974,13 @@ double CostTerm::EvaluateStage(double t, const ConstVectorRef& x,
       return stage_fn_ ? stage_fn_(t, x, u) : 0.0;
     case Kind::kTaskSpacePose:
       return has_task_stage_ ? EvaluateTaskSpace(t, x, Q_, task_Q_rot_) : 0.0;
+    case Kind::kFeedforwardControl: {
+      ff_J_uff_.setZero();
+      ff_ctrl_fn_(t, x, VectorRef(u_ref_buf_), MatrixRef(ff_J_uff_));
+      du_.noalias() = u - u_ref_buf_;
+      tmp_u_.noalias() = R_ * du_;
+      return 0.5 * du_.dot(tmp_u_);
+    }
   }
   return 0.0;
 }
@@ -995,6 +1028,8 @@ double CostTerm::EvaluateTerminal(double t, const ConstVectorRef& x) const {
     case Kind::kTaskSpacePose:
       return has_task_terminal_ ? EvaluateTaskSpace(t, x, Qf_, task_Qf_rot_)
                                 : 0.0;
+    case Kind::kFeedforwardControl:
+      return 0.0;
   }
   return 0.0;
 }
@@ -1099,6 +1134,24 @@ void CostTerm::QuadraticizeStage(double t, const ConstVectorRef& x,
         QuadraticizeTaskSpace(t, x, Q_, task_Q_rot_, Q, q);
       }
       return;
+    case Kind::kFeedforwardControl: {
+      if (target_nu != nu_) {
+        return;
+      }
+      ff_J_uff_.setZero();
+      ff_ctrl_fn_(t, x, VectorRef(u_ref_buf_), MatrixRef(ff_J_uff_));
+      du_.noalias() = u - u_ref_buf_;
+      R = R_;
+      r.noalias() = R_ * du_;
+      if (use_ff_jac_) {
+        ff_Jx_.noalias() = -ff_J_uff_;
+        q.noalias() = ff_Jx_.transpose() * r;
+        ff_RJ_.noalias() = R_ * ff_Jx_;
+        P = ff_RJ_;
+        Q.noalias() = ff_Jx_.transpose() * ff_RJ_;
+      }
+      return;
+    }
   }
 }
 
@@ -1153,6 +1206,8 @@ void CostTerm::QuadraticizeTerminal(double t, const ConstVectorRef& x,
       if (has_task_terminal_) {
         QuadraticizeTaskSpace(t, x, Qf_, task_Qf_rot_, Qf, qf);
       }
+      return;
+    case Kind::kFeedforwardControl:
       return;
   }
 }

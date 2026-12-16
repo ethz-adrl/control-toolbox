@@ -792,11 +792,15 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   //   2) Augmented Lagrangian (`outer_iters > 1`) when HPIPM is disabled or
   //      the plain Riccati backend is selected.
   const bool has_nl = !constraints_.empty();
-  const bool use_direct_qp =
-      has_nl && LQOCSolver::HasHpipmSupport() &&
-      (opts_.qp_backend != LQOCSolver::Backend::kRiccati);
+  const bool can_direct_qp =
+      LQOCSolver::HasHpipmSupport() &&
+      (opts_.qp_backend != LQOCSolver::Backend::kRiccati) &&
+      (opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati);
+  const bool use_direct_qp = has_nl && can_direct_qp;
   const int outer_iters =
-      (has_nl && !use_direct_qp) ? std::max(1, opts_.al_max_outer_iters) : 1;
+      ((has_nl && !use_direct_qp) || (has_x_bounds_ && !can_direct_qp))
+          ? std::max(1, opts_.al_max_outer_iters)
+          : 1;
 
   Result res;
   double cost_nom = RolloutNominal(x0, t0);
@@ -823,8 +827,29 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   double al_rho = opts_.al_rho_init;
   int total_iters = 0;
 
+  // State-box quadratic penalty helper used when linearized state-bounded QPs
+  // hit IPM iteration caps or infeasibility.
+  auto add_box_penalty_quad = [&](double rho, const ConstVectorRef& x_k,
+                                  MatrixRef Q_k, VectorRef q_k) {
+    if (!has_x_bounds_) {
+      return;
+    }
+    for (int i = 0; i < nx_; ++i) {
+      if (std::isfinite(x_ub_(i)) && x_k(i) > x_ub_(i)) {
+        const double e = x_k(i) - x_ub_(i);
+        q_k(i) += rho * e;
+        Q_k(i, i) += rho;
+      } else if (std::isfinite(x_lb_(i)) && x_k(i) < x_lb_(i)) {
+        const double e = x_k(i) - x_lb_(i);
+        q_k(i) += rho * e;
+        Q_k(i, i) += rho;
+      }
+    }
+  };
+
   for (int outer = 0; outer < outer_iters; ++outer) {
     bool force_al_step = has_nl && !use_direct_qp;
+    bool force_xbox_al = has_x_bounds_ && !can_direct_qp;
 
     for (int iter = 0; iter < opts_.max_iterations; ++iter) {
       // --- Phase 1: Linearize dynamics and quadraticize costs along x_nom ---
@@ -832,7 +857,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       // vanish (b_k = 0). Box bounds are shifted to perturbation coords:
       //   du_lb = u_lb - u_nom,  du_ub = u_ub - u_nom (and similarly for dx).
       lq_prob_.has_u_bounds = has_u_bounds_;
-      lq_prob_.has_x_bounds = has_x_bounds_;
+      lq_prob_.has_x_bounds = has_x_bounds_ && !force_xbox_al;
       lq_prob_.has_general_constraints = false;
       for (int k = 0; k < horizon_; ++k) {
         const double t_k = t0 + static_cast<double>(k) * dt_;
@@ -847,11 +872,15 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
               k, t_k, al_rho, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
               lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k], lq_prob_.r[k]);
         }
+        if (force_xbox_al && k > 0) {
+          add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[k],
+                               lq_prob_.Q[k], lq_prob_.q[k]);
+        }
         if (has_u_bounds_) {
           lq_prob_.du_lb[k].noalias() = u_lb_ - u_nom_[k];
           lq_prob_.du_ub[k].noalias() = u_ub_ - u_nom_[k];
         }
-        if (has_x_bounds_ && k > 0) {
+        if (lq_prob_.has_x_bounds && k > 0) {
           lq_prob_.dx_lb[k].noalias() = x_lb_ - x_nom_[k];
           lq_prob_.dx_ub[k].noalias() = x_ub_ - x_nom_[k];
         }
@@ -864,7 +893,11 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
             t_N, al_rho, x_nom_[horizon_], lq_prob_.Q[horizon_],
             lq_prob_.q[horizon_]);
       }
-      if (has_x_bounds_) {
+      if (force_xbox_al) {
+        add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[horizon_],
+                             lq_prob_.Q[horizon_], lq_prob_.q[horizon_]);
+      }
+      if (lq_prob_.has_x_bounds) {
         lq_prob_.dx_lb[horizon_].noalias() = x_lb_ - x_nom_[horizon_];
         lq_prob_.dx_ub[horizon_].noalias() = x_ub_ - x_nom_[horizon_];
       }
@@ -878,8 +911,10 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       // du^T P dx] s.t. dx_{k+1} = A_k dx_k + B_k du_k, returning feedforward
       // lv_k and gain L_k. If Cholesky/QP fails (e.g. indefinite Hessian),
       // boost lm_reg by lm_factor.
+      const double lm_cap =
+          (lq_prob_.has_x_bounds && !has_nl) ? 1.0 : opts_.lm_max;
       bool lq_ok = false;
-      while (lm_reg <= opts_.lm_max) {
+      while (lm_reg <= lm_cap) {
         auto lq_opts = lq_solver_.options();
         lq_opts.regularization = lm_reg;
         lq_solver_.SetOptions(lq_opts);
@@ -891,21 +926,35 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
       }
 
-      // If linearized constrained HPIPM QP was infeasible at current iterate,
-      // fall back cleanly to smooth AL quadraticization for this step.
-      if (!lq_ok && has_nl && !force_al_step) {
-        force_al_step = true;
-        lq_prob_.has_general_constraints = false;
-        lm_reg = 0.0;
-        for (int k = 0; k < horizon_; ++k) {
-          const double t_k = t0 + static_cast<double>(k) * dt_;
-          constraints_.AddAugmentedLagrangianStageQuad(
-              k, t_k, al_rho, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
-              lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k], lq_prob_.r[k]);
+      // If linearized constrained HPIPM QP was infeasible or hit max IPM iters
+      // at current iterate, fall back cleanly to smooth AL / box-penalty
+      // quadraticization while keeping hard input bounds active.
+      if (!lq_ok && ((has_nl && !force_al_step) || lq_prob_.has_x_bounds)) {
+        if (has_nl && !force_al_step) {
+          force_al_step = true;
+          lq_prob_.has_general_constraints = false;
+          for (int k = 0; k < horizon_; ++k) {
+            const double t_k = t0 + static_cast<double>(k) * dt_;
+            constraints_.AddAugmentedLagrangianStageQuad(
+                k, t_k, al_rho, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
+                lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k], lq_prob_.r[k]);
+          }
+          constraints_.AddAugmentedLagrangianTerminalQuad(
+              t_N, al_rho, x_nom_[horizon_], lq_prob_.Q[horizon_],
+              lq_prob_.q[horizon_]);
         }
-        constraints_.AddAugmentedLagrangianTerminalQuad(
-            t_N, al_rho, x_nom_[horizon_], lq_prob_.Q[horizon_],
-            lq_prob_.q[horizon_]);
+        if (lq_prob_.has_x_bounds) {
+          force_xbox_al = true;
+          lq_prob_.has_x_bounds = false;
+          const double rho_box = std::max(1e3, al_rho);
+          for (int k = 1; k < horizon_; ++k) {
+            add_box_penalty_quad(rho_box, x_nom_[k], lq_prob_.Q[k],
+                                 lq_prob_.q[k]);
+          }
+          add_box_penalty_quad(rho_box, x_nom_[horizon_],
+                               lq_prob_.Q[horizon_], lq_prob_.q[horizon_]);
+        }
+        lm_reg = 0.0;
         while (lm_reg <= opts_.lm_max) {
           auto lq_opts = lq_solver_.options();
           lq_opts.regularization = lm_reg;
@@ -1028,7 +1077,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       }
     }
 
-    if (!has_nl || res.converged ||
+    if ((!has_nl && !force_xbox_al) || res.converged ||
         (viol_box <= 1e-6 && viol_nl <= opts_.constraint_tolerance)) {
       break;
     }

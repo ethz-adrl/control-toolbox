@@ -91,6 +91,7 @@ class CostTerm {
     kCustom = 6,
     kControlBarrier = 7,
     kTaskSpacePose = 8,
+    kFeedforwardControl = 9,
   };
 
   using TimeRefFn =
@@ -117,6 +118,10 @@ class CostTerm {
   using TaskPosRefFn = std::function<void(double t, VectorRef p_ref)>;
   using TaskPoseRefFn =
       std::function<void(double t, VectorRef p_ref, MatrixRef R_ref)>;
+  /// Analytical state-dependent feedforward control + state Jacobian callback:
+  /// u_ff(t, x) in R^{nu}, J_uff_x = d(u_ff)/dx in R^{nu x nx}.
+  using FeedforwardCtrlFn = std::function<void(
+      double t, const ConstVectorRef& x, VectorRef u_ff, MatrixRef J_uff_x)>;
 
   CostTerm() = default;
 
@@ -199,6 +204,14 @@ class CostTerm {
       const ConstMatrixRef& Qf_pos = Matrix(),
       const ConstMatrixRef& Qf_rot = Matrix());
 
+  /// Gauss-Newton state-dependent feedforward control regularization cost:
+  ///   0.5 * (u - u_ff(t, x))^T R (u - u_ff(t, x)).
+  /// Zero terminal cost; guaranteed positive-semidefinite Hessians with
+  /// J_x = -d(u_ff)/dx. Zero runtime heap allocations.
+  [[nodiscard]] static CostTerm FeedforwardControl(
+      int nx, int nu, const ConstMatrixRef& R, FeedforwardCtrlFn u_ff_fn,
+      bool use_state_jacobian = true);
+
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
   [[nodiscard]] Kind kind() const { return kind_; }
@@ -276,6 +289,13 @@ class CostTerm {
   mutable Matrix task_J_rot_;
   mutable Matrix task_J_eff_;
   mutable Matrix task_QJ_;
+
+  // State-dependent feedforward control callback and pre-allocated buffers.
+  bool use_ff_jac_ = true;
+  FeedforwardCtrlFn ff_ctrl_fn_;
+  mutable Matrix ff_J_uff_;
+  mutable Matrix ff_Jx_;
+  mutable Matrix ff_RJ_;
 
   void EvalTaskSpaceKinematics(double t, const ConstVectorRef& x) const;
   [[nodiscard]] double EvaluateTaskSpace(double t, const ConstVectorRef& x,

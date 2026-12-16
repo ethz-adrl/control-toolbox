@@ -1875,5 +1875,92 @@ TEST(GeometryAndNoiseTest, EllipsoidLevelSetGradientAndGnmsObstacleAvoidance) {
   }
 }
 
+TEST(CostModelTest, FeedforwardControlDerivativesAndIlqrStateBoxRecovery) {
+  Matrix R(1, 1);
+  R << 2.5;
+  CostTerm ff = CostTerm::FeedforwardControl(
+      2, 1, R,
+      [](double /*t*/, const ConstVectorRef& x, VectorRef u_ff, MatrixRef J_x) {
+        u_ff(0) = 3.0 * std::sin(x(0)) + 0.4 * x(1);
+        J_x.setZero();
+        J_x(0, 0) = 3.0 * std::cos(x(0));
+        J_x(0, 1) = 0.4;
+      },
+      /*use_state_jacobian=*/true);
+
+  Vector x(2), u(1);
+  x << 0.7, -0.3;
+  u << 1.25;
+
+  Matrix Q(2, 2), R_q(1, 1), P(1, 2);
+  Vector q(2), r(1);
+  ff.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R_q), MatrixRef(P),
+                       VectorRef(q), VectorRef(r));
+
+  // Verify gradients q, r and Hessians Q, R, P against centered FD.
+  constexpr double eps = 1e-6;
+  const double f0 = ff.EvaluateStage(0.0, x, u);
+  EXPECT_NEAR(f0, 0.5 * 2.5 * std::pow(1.25 - (3.0 * std::sin(0.7) - 0.12), 2),
+              1e-12);
+  for (int i = 0; i < 2; ++i) {
+    Vector xp = x, xm = x;
+    xp(i) += eps;
+    xm(i) -= eps;
+    const double grad_fd =
+        (ff.EvaluateStage(0.0, xp, u) - ff.EvaluateStage(0.0, xm, u)) /
+        (2.0 * eps);
+    EXPECT_NEAR(q(i), grad_fd, 1e-7);
+  }
+  Vector up(1), um(1);
+  up << u(0) + eps;
+  um << u(0) - eps;
+  EXPECT_NEAR(
+      r(0),
+      (ff.EvaluateStage(0.0, x, up) - ff.EvaluateStage(0.0, x, um)) /
+          (2.0 * eps),
+      1e-7);
+  EXPECT_EQ(ff.EvaluateTerminal(0.0, x), 0.0);
+  // P = d(grad_u)/dx and Q is PSD (rank-1 Gauss-Newton).
+  EXPECT_GE(Q.eigenvalues().real().minCoeff(), -1e-12);
+  Matrix Q_r(2, 2), R_r(1, 1), P_r(1, 2);
+  Vector q_r(2), r_r(1);
+  for (int i = 0; i < 2; ++i) {
+    Vector xp = x, xm = x;
+    xp(i) += eps;
+    xm(i) -= eps;
+    ff.QuadraticizeStage(0.0, xp, u, MatrixRef(Q_r), MatrixRef(R_r),
+                         MatrixRef(P_r), VectorRef(q_r), VectorRef(r_r));
+    const double d_ru_dxi = (r_r(0) - r(0)) / eps;
+    EXPECT_NEAR(P(0, i), d_ru_dxi, 1e-5);
+  }
+
+  // Generic double-integrator MPC with tight state bounds and zero-step jump:
+  // ILQR must make progress cleanly instead of stalling at 0 iterations.
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.05);
+  Matrix Qc = Matrix::Zero(2, 2);
+  Qc.diagonal() << 800.0, 1.0;
+  Matrix Rc = Matrix::Identity(1, 1) * 0.01;
+  Vector x_ref(2);
+  x_ref << 1.5, 0.0;
+  CostModel cm = CostModel::Quadratic(Qc, Rc, Qc * 2.0, x_ref);
+  ILQR::Options opts;
+  opts.max_iterations = 10;
+  ILQR ilqr(lti, cm, 20, 0.05, opts);
+  Vector u_lb(1), u_ub(1), x_lb(2), x_ub(2);
+  u_lb << -4.0;
+  u_ub << 4.0;
+  x_lb << -2.0, -0.5;
+  x_ub << 2.0, 0.5;
+  ilqr.SetInputBounds(u_lb, u_ub);
+  ilqr.SetStateBounds(x_lb, x_ub);
+
+  StateFeedbackPolicy pol(2, 1, 20);
+  Vector x0(2);
+  x0 << -0.5, 0.0;
+  const auto res = ilqr.Solve(x0, pol);
+  EXPECT_GT(res.iterations, 0);
+  EXPECT_LT(res.final_cost, res.initial_cost);
+}
+
 }  // namespace
 }  // namespace ct

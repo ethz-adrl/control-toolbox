@@ -3,6 +3,8 @@
 #include <pinocchio/algorithm/frames.hpp>
 #include <pinocchio/algorithm/joint-configuration.hpp>
 #include <pinocchio/algorithm/kinematics.hpp>
+#include <pinocchio/algorithm/rnea-derivatives.hpp>
+#include <pinocchio/algorithm/rnea.hpp>
 #include <pinocchio/parsers/mjcf.hpp>
 #include <pinocchio/parsers/urdf.hpp>
 
@@ -132,6 +134,93 @@ struct TaskFrameWorkspace {
       if (nj > 0) {
         J_rot->block(0, 7, 3, nj).noalias() = J_frame.block(3, 6, 3, nj);
       }
+    }
+  }
+};
+
+struct GravityWorkspace {
+  std::shared_ptr<const pinocchio::Model> model;
+  mutable std::unique_ptr<pinocchio::Data> data;
+  int nq = 0;
+  int nv = 0;
+  int nu = 0;
+  bool floating_base = false;
+
+  mutable Eigen::VectorXd q_buf;
+  mutable Eigen::MatrixXd g_dq;
+  mutable Eigen::Matrix3d R_wb;
+  mutable Eigen::Matrix<double, 3, 4> H_quat;
+
+  GravityWorkspace(std::shared_ptr<const pinocchio::Model> m, int nu_in,
+                   bool fb)
+      : model(std::move(m)),
+        data(std::make_unique<pinocchio::Data>(*model)),
+        nq(model->nq),
+        nv(model->nv),
+        nu(nu_in),
+        floating_base(fb),
+        q_buf(Eigen::VectorXd::Zero(nq)),
+        g_dq(Eigen::MatrixXd::Zero(nv, nv)),
+        R_wb(Eigen::Matrix3d::Identity()) {
+    H_quat.setZero();
+  }
+
+  GravityWorkspace(const GravityWorkspace& other)
+      : model(other.model),
+        data(std::make_unique<pinocchio::Data>(*model)),
+        nq(other.nq),
+        nv(other.nv),
+        nu(other.nu),
+        floating_base(other.floating_base),
+        q_buf(Eigen::VectorXd::Zero(nq)),
+        g_dq(Eigen::MatrixXd::Zero(nv, nv)),
+        R_wb(Eigen::Matrix3d::Identity()) {
+    H_quat.setZero();
+  }
+
+  GravityWorkspace& operator=(const GravityWorkspace& other) {
+    if (this == &other) {
+      return *this;
+    }
+    model = other.model;
+    data = std::make_unique<pinocchio::Data>(*model);
+    nq = other.nq;
+    nv = other.nv;
+    nu = other.nu;
+    floating_base = other.floating_base;
+    q_buf.setZero(nq);
+    g_dq.setZero(nv, nv);
+    R_wb.setIdentity();
+    H_quat.setZero();
+    return *this;
+  }
+
+  void EvalGravityAndJacobian(const ConstVectorRef& x, VectorRef u_ff,
+                              MatrixRef J_uff_x, bool include_jacobian) const {
+    std::array<double, 4> qh = {0.0, 0.0, 0.0, 1.0};
+    const double qn =
+        ExtractNormalizedQ(x, nq, floating_base, q_buf, qh.data(), &R_wb);
+    pinocchio::computeGeneralizedGravity(*model, *data, q_buf);
+    u_ff = data->g.tail(nu);
+
+    if (!include_jacobian) {
+      return;
+    }
+    g_dq.setZero();
+    pinocchio::computeGeneralizedGravityDerivatives(*model, *data, q_buf, g_dq);
+    J_uff_x.setZero();
+    if (!floating_base) {
+      J_uff_x.leftCols(nq).noalias() = g_dq.bottomRows(nu);
+      return;
+    }
+    BuildQuatTangentMap(qh.data(), &H_quat);
+    const double scale = 2.0 / qn;
+    J_uff_x.leftCols<3>().noalias() =
+        g_dq.bottomRows(nu).leftCols<3>() * R_wb.transpose();
+    J_uff_x.block(0, 3, nu, 4).noalias() =
+        g_dq.bottomRows(nu).middleCols<3>(3) * (scale * H_quat);
+    if (nu > 0) {
+      J_uff_x.block(0, 7, nu, nu).noalias() = g_dq.bottomRows(nu).rightCols(nu);
     }
   }
 };
@@ -477,6 +566,31 @@ CostTerm PinocchioDynamics::CreateTaskSpacePoseTimeVaryingCost(
   };
   return CostTerm::TaskSpacePoseTimeVarying(
       nx_, nu_, std::move(fn), Q_pos, Q_rot, std::move(ref_fn), Qf_pos, Qf_rot);
+}
+
+Vector PinocchioDynamics::GravityTorque(const ConstVectorRef& q) const {
+  detail::CheckSize(q, nq_, "q");
+  if (nu_ <= 0) {
+    return Vector();
+  }
+  std::array<double, 4> qh = {0.0, 0.0, 0.0, 1.0};
+  Eigen::Matrix3d R_wb = Eigen::Matrix3d::Identity();
+  ExtractNormalizedQ(q, nq_, floating_base_, impl_->q_buf, qh.data(), &R_wb);
+  pinocchio::computeGeneralizedGravity(*impl_->model, *impl_->data,
+                                       impl_->q_buf);
+  return impl_->data->g.tail(nu_);
+}
+
+CostTerm PinocchioDynamics::CreateGravityCompCost(
+    const ConstMatrixRef& R, bool include_jacobian) const {
+  detail::CheckPositive(nu_, "PinocchioDynamics nu");
+  GravityWorkspace ws(impl_->model, nu_, floating_base_);
+  auto fn = [ws, include_jacobian](double /*t*/, const ConstVectorRef& x,
+                                   VectorRef u_ff, MatrixRef J_uff_x) mutable {
+    ws.EvalGravityAndJacobian(x, u_ff, J_uff_x, include_jacobian);
+  };
+  return CostTerm::FeedforwardControl(nx_, nu_, R, std::move(fn),
+                                      include_jacobian);
 }
 
 ContinuousOdeFn PinocchioDynamics::AsContinuousOde() const {

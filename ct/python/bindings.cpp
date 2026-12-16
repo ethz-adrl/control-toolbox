@@ -1116,6 +1116,37 @@ NB_MODULE(_ct, m) {
           },
           "nx"_a, "nu"_a, "pose_fn"_a, "Q_pos"_a, "Q_rot"_a, "ref_fn"_a,
           "Qf_pos"_a = ct::Matrix{}, "Qf_rot"_a = ct::Matrix{})
+      .def_static(
+          "feedforward_control",
+          [](int nx, int nu, const ct::Matrix& R, nb::callable u_ff_fn,
+             bool use_state_jacobian) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto slot = AttachPyCallable(out, nb::object(u_ff_fn));
+            ct::CostTerm::FeedforwardCtrlFn cpp_fn =
+                [nx, nu, use_state_jacobian, slot = std::move(slot)](
+                    double t, const ct::ConstVectorRef& x, ct::VectorRef u_ff,
+                    ct::MatrixRef J_uff_x) {
+                  nb::gil_scoped_acquire gil;
+                  nb::object res =
+                      BorrowCallable(slot, "u_ff_fn")(t, ct::Vector(x));
+                  if (use_state_jacobian) {
+                    auto [u_o, J_o] =
+                        nb::cast<std::pair<ct::Vector, ct::Matrix>>(res);
+                    ct::detail::CheckSize(u_o, nu, "u_ff_fn u_ff");
+                    ct::detail::CheckShape(J_o, nu, nx, "u_ff_fn J_uff_x");
+                    u_ff = u_o;
+                    J_uff_x = J_o;
+                  } else {
+                    auto u_o = nb::cast<ct::Vector>(res);
+                    ct::detail::CheckSize(u_o, nu, "u_ff_fn u_ff");
+                    u_ff = u_o;
+                  }
+                };
+            nb::cast<ct::CostTerm&>(out) = ct::CostTerm::FeedforwardControl(
+                nx, nu, R, std::move(cpp_fn), use_state_jacobian);
+            return out;
+          },
+          "nx"_a, "nu"_a, "R"_a, "u_ff_fn"_a, "use_state_jacobian"_a = true)
       .def_prop_ro("nx", &ct::CostTerm::nx)
       .def_prop_ro("nu", &ct::CostTerm::nu)
       .def(
@@ -2204,6 +2235,7 @@ NB_MODULE(_ct, m) {
       .def("upper_position_limits", &ct::PinocchioDynamics::UpperPositionLimits)
       .def("velocity_limits", &ct::PinocchioDynamics::VelocityLimits)
       .def("effort_limits", &ct::PinocchioDynamics::EffortLimits)
+      .def("gravity_torque", &ct::PinocchioDynamics::GravityTorque, "q"_a)
       .def("frame_id", &ct::PinocchioDynamics::FrameId, "frame_name"_a)
       .def(
           "frame_pose",
@@ -2290,6 +2322,9 @@ NB_MODULE(_ct, m) {
           },
           "frame_name"_a, "Q_pos"_a, "Q_rot"_a, "ref_fn"_a,
           "Qf_pos"_a = ct::Matrix{}, "Qf_rot"_a = ct::Matrix{})
+      .def("create_gravity_comp_cost",
+           &ct::PinocchioDynamics::CreateGravityCompCost, "R"_a,
+           "include_jacobian"_a = true)
       .def("as_discrete_dynamics", &ct::PinocchioDynamics::AsDiscreteDynamics,
            "dt"_a, "substeps"_a = 1, "use_semi_implicit"_a = false);
 #else
