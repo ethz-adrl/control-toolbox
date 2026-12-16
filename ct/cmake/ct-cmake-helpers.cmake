@@ -34,6 +34,9 @@ endfunction()
 # Modern ct::ct targets: strict zero-warning enforcement.
 function(ct_apply_strict_compile_options target_name)
   if(TARGET ${target_name})
+    target_compile_options(${target_name} PRIVATE
+      $<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:GNU,Clang,AppleClang>>:-O3>
+    )
     if(CT_STRICT_WARNINGS)
       target_compile_options(${target_name} PRIVATE
         $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wshadow -Werror -Wno-unknown-pragmas>
