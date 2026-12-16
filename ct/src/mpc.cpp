@@ -31,6 +31,9 @@ int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
 ILQR::Options MPC::DefaultOptions() {
   ILQR::Options opts;
   opts.max_iterations = 10;
+  opts.hpipm_max_iter = 50;
+  opts.hpipm_tol = 1e-4;
+  opts.soft_x_bounds = true;
   return opts;
 }
 

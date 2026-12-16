@@ -54,6 +54,9 @@ class GNMS {
     int hpipm_max_iter = 50;
     double hpipm_tol = 1e-8;
     bool hpipm_warm_start = true;
+    bool soft_x_bounds = false;
+    double x_slack_l1 = 1e4;
+    double x_slack_l2 = 1e3;
 
     [[nodiscard]] static Options Offline() {
       Options o;
@@ -71,6 +74,9 @@ class GNMS {
       o.max_soc_steps = 1;
       o.line_search_max_evals = 4;
       o.num_threads = 1;
+      o.hpipm_max_iter = 50;
+      o.hpipm_tol = 1e-4;
+      o.soft_x_bounds = true;
       return o;
     }
 
@@ -81,6 +87,9 @@ class GNMS {
       o.max_soc_steps = 0;
       o.line_search_max_evals = 1;
       o.num_threads = 1;
+      o.hpipm_max_iter = 50;
+      o.hpipm_tol = 1e-4;
+      o.soft_x_bounds = true;
       return o;
     }
   };

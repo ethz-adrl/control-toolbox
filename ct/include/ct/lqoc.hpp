@@ -90,6 +90,9 @@ class LQOCSolver {
     double inf_bound_threshold = 1e9;
     bool freeze_allocations = false;
     bool hpipm_warm_start = true;
+    bool soft_x_bounds = false;
+    double x_slack_l1 = 1e4;
+    double x_slack_l2 = 1e3;
   };
 
   LQOCSolver();
@@ -120,6 +123,7 @@ class LQOCSolver {
   void ShiftWarmStart(int shift_steps);
 
   [[nodiscard]] int last_hpipm_iters() const { return last_hpipm_iters_; }
+  [[nodiscard]] int last_hpipm_status() const { return last_hpipm_status_; }
 
   [[nodiscard]] static bool HasHpipmSupport();
 
@@ -184,6 +188,7 @@ class LQOCSolver {
   Vector box_rhs_u_;
 
   int last_hpipm_iters_ = 0;
+  int last_hpipm_status_ = 0;
 
   struct HpipmWorkspace;
   std::unique_ptr<HpipmWorkspace> hpipm_ws_;

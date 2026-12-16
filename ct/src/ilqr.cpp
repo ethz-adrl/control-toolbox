@@ -584,6 +584,9 @@ void ILQR::AllocateWorkspace() {
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
   lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
+  lq_opts.soft_x_bounds = opts_.soft_x_bounds;
+  lq_opts.x_slack_l1 = opts_.x_slack_l1;
+  lq_opts.x_slack_l2 = opts_.x_slack_l2;
   lq_solver_.SetOptions(lq_opts);
 
   x_nom_.assign(horizon_ + 1, Vector::Zero(nx_));
@@ -606,6 +609,9 @@ void ILQR::SetOptions(const Options& opts) {
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
   lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
+  lq_opts.soft_x_bounds = opts_.soft_x_bounds;
+  lq_opts.x_slack_l1 = opts_.x_slack_l1;
+  lq_opts.x_slack_l2 = opts_.x_slack_l2;
   lq_solver_.SetOptions(lq_opts);
 }
 
@@ -912,7 +918,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       // lv_k and gain L_k. If Cholesky/QP fails (e.g. indefinite Hessian),
       // boost lm_reg by lm_factor.
       const double lm_cap =
-          (lq_prob_.has_x_bounds && !has_nl) ? 1.0 : opts_.lm_max;
+          (lq_prob_.has_x_bounds && !opts_.soft_x_bounds && !has_nl)
+              ? 1e-2
+              : opts_.lm_max;
       bool lq_ok = false;
       while (lm_reg <= lm_cap) {
         auto lq_opts = lq_solver_.options();
@@ -921,6 +929,10 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
           lq_ok = true;
           have_valid_qp = true;
+          break;
+        }
+        if (lq_solver_.last_hpipm_status() == 4 ||
+            (opts_.soft_x_bounds && lq_solver_.last_hpipm_status() == 1)) {
           break;
         }
         lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
@@ -946,7 +958,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         if (lq_prob_.has_x_bounds) {
           force_xbox_al = true;
           lq_prob_.has_x_bounds = false;
-          const double rho_box = std::max(1e3, al_rho);
+          const double rho_box = std::max(1e4, al_rho);
           for (int k = 1; k < horizon_; ++k) {
             add_box_penalty_quad(rho_box, x_nom_[k], lq_prob_.Q[k],
                                  lq_prob_.q[k]);

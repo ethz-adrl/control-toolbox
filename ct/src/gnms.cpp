@@ -52,6 +52,9 @@ void GNMS::SetOptions(const Options& opts) {
     lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
     lq_opts.hpipm_tol = opts_.hpipm_tol;
     lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
+    lq_opts.soft_x_bounds = opts_.soft_x_bounds;
+    lq_opts.x_slack_l1 = opts_.x_slack_l1;
+    lq_opts.x_slack_l2 = opts_.x_slack_l2;
     lq_solver_.SetOptions(lq_opts);
     if (threads_changed) {
       AllocateWorkspace();
@@ -83,6 +86,9 @@ void GNMS::AllocateWorkspace() {
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
   lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
+  lq_opts.soft_x_bounds = opts_.soft_x_bounds;
+  lq_opts.x_slack_l1 = opts_.x_slack_l1;
+  lq_opts.x_slack_l2 = opts_.x_slack_l2;
   lq_solver_.SetOptions(lq_opts);
 
   x_nom_.assign(static_cast<std::size_t>(horizon_) + 1, Vector::Zero(nx_));
@@ -550,8 +556,12 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         constraints_.PopulateLQOCProblem(t0, dt_, x_nom_, u_nom_, lq_prob_);
       }
 
+      const double lm_cap =
+          (lq_prob_.has_x_bounds && !opts_.soft_x_bounds && !has_nl)
+              ? 1e-2
+              : opts_.lm_max;
       bool lq_ok = false;
-      while (lm_reg <= opts_.lm_max) {
+      while (lm_reg <= lm_cap) {
         auto lq_opts = lq_solver_.options();
         lq_opts.regularization = lm_reg;
         lq_solver_.SetOptions(lq_opts);
@@ -559,6 +569,10 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           lq_ok = true;
           have_valid_qp = true;
           break;
+        }
+        if (lq_solver_.last_hpipm_status() == 4 ||
+            (opts_.soft_x_bounds && lq_solver_.last_hpipm_status() == 1)) {
+          break;  // Primal infeasibility or IPM cap is not fixed by lm_reg.
         }
         lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
       }
@@ -576,7 +590,7 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           }
         }
         lm_reg = 0.0;
-        while (lm_reg <= opts_.lm_max) {
+        while (lm_reg <= lm_cap) {
           auto lq_opts = lq_solver_.options();
           lq_opts.regularization = lm_reg;
           lq_solver_.SetOptions(lq_opts);
@@ -585,8 +599,29 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
             have_valid_qp = true;
             break;
           }
+          if (lq_solver_.last_hpipm_status() == 4 ||
+              (opts_.soft_x_bounds && lq_solver_.last_hpipm_status() == 1)) {
+            break;
+          }
           lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
         }
+      }
+      // Fallback 1B: if hard linearized state bounds are infeasible, retry once
+      // with HPIPM exact L1/L2 state slacks so GNMS progresses cleanly.
+      if (!lq_ok && lq_prob_.has_x_bounds && !opts_.soft_x_bounds &&
+          LQOCSolver::HasHpipmSupport()) {
+        auto lq_opts = lq_solver_.options();
+        const bool prev_soft = lq_opts.soft_x_bounds;
+        lq_opts.soft_x_bounds = true;
+        lq_opts.regularization = 0.0;
+        lq_solver_.SetOptions(lq_opts);
+        if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
+          lq_ok = true;
+          have_valid_qp = true;
+          lm_reg = 0.0;
+        }
+        lq_opts.soft_x_bounds = prev_soft;
+        lq_solver_.SetOptions(lq_opts);
       }
       // Fallback 2: if linearized general inequality constraints made the HPIPM
       // subproblem infeasible, switch this iterate to smooth AL
