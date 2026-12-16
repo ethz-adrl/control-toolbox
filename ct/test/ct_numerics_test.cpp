@@ -1335,10 +1335,15 @@ TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
   EXPECT_TRUE(res.converged);
   EXPECT_LE(res.final_defect_l1, 1e-6);
 
-  // GnmsMPC bounded multi-step mode + GnmsMPC RTI Prepare/Feedback mode.
+  // GnmsMPC globalized multi-step mode + GnmsMPC RTI Prepare/Feedback mode.
   for (bool use_rti : {false, true}) {
-    GNMS::Options m_opts =
-        use_rti ? GnmsMPC::DefaultRtiOptions() : GnmsMPC::DefaultOptions();
+    GNMS::Options m_opts = GnmsMPC::DefaultOptions();
+    if (!use_rti) {
+      m_opts.globalization = GNMS::GlobalizationMode::kFunnel;
+      m_opts.max_iterations = 4;
+      m_opts.max_soc_steps = 1;
+      m_opts.line_search_max_evals = 4;
+    }
     m_opts.qp_backend = qp_backend;
     GnmsMPC mpc(pend, cost, 25, dt, m_opts);
     mpc.solver().SetInputBounds(u_lb, u_ub);

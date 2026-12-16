@@ -619,7 +619,7 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   g_opts.qp_backend = LQOCSolver::Backend::kRiccati;
   GNMS gnms(pend, cost, 15, dt, g_opts);
 
-  // 2) GnmsMPC (Mpc & MpcRti Prepare/Feedback) with trust box & HPIPM (or
+  // 2) GnmsMPC (Step & RTI Prepare/Feedback) with trust box & HPIPM (or
   // BoxRiccati)
   const bool has_hpipm = LQOCSolver::HasHpipmSupport();
   const auto qp_backend = has_hpipm ? LQOCSolver::Backend::kHpipm
@@ -631,7 +631,7 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   GnmsMPC mpc_ms(pend, cost, 15, dt, m_opts);
   mpc_ms.solver().SetInputBounds(u_lb, u_ub);
 
-  GNMS::Options rti_opts = GnmsMPC::DefaultRtiOptions();
+  GNMS::Options rti_opts = GnmsMPC::DefaultOptions();
   rti_opts.dx_trust_radius =
       has_hpipm ? 0.5 : std::numeric_limits<double>::infinity();
   rti_opts.qp_backend = qp_backend;
@@ -746,7 +746,7 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
 
     // Multi-threaded GNMS uses a pre-allocated WorkerPool with 0 runtime
     // heap allocations.
-    GNMS::Options gm_mt_opts = GnmsMPC::DefaultRtiOptions();
+    GNMS::Options gm_mt_opts = GnmsMPC::DefaultOptions();
     gm_mt_opts.num_threads = 2;
     gm_mt_opts.qp_backend = LQOCSolver::Backend::kHpipm;
     gm_mt_opts.soft_x_bounds = true;

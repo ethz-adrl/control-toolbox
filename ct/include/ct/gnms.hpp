@@ -83,8 +83,6 @@ class GNMS {
       o.x_slack_l2 = 100.0;
       return o;
     }
-
-    [[nodiscard]] static Options MpcRti() { return Mpc(); }
   };
 
   struct Result {

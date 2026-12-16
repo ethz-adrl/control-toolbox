@@ -540,10 +540,8 @@ def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
         opts = _ct.GNMSOptions.offline()
     elif mode == "mpc":
         opts = _ct.GNMSOptions.mpc()
-    elif mode == "mpc_rti":
-        opts = _ct.GNMSOptions.mpc_rti()
     else:
-        raise ValueError("mode must be one of: offline, mpc, mpc_rti")
+        raise ValueError("mode must be one of: offline, mpc")
 
     if "max_iterations" in args and args["max_iterations"] is not None:
         opts.max_iterations = int(args["max_iterations"])
@@ -974,7 +972,7 @@ TOOLS: list[dict[str, Any]] = [
                 "u_ub": {"type": "array", "items": {"type": "number"}},
                 "x_lb": {"type": "array", "items": {"type": "number"}},
                 "x_ub": {"type": "array", "items": {"type": "number"}},
-                "mode": {"type": "string", "enum": ["offline", "mpc", "mpc_rti"], "default": "offline"},
+                "mode": {"type": "string", "enum": ["offline", "mpc"], "default": "offline"},
                 "max_iterations": {"type": "integer", "minimum": 1, "maximum": 1000},
                 "num_threads": {"type": "integer", "minimum": 1, "maximum": 16, "default": 1},
                 "viz_spec": {

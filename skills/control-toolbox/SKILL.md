@@ -15,7 +15,7 @@ When the `control-toolbox-mcp` server is running, use its tools for immediate gr
 - `ct_solve_lqr`: Solve continuous `lqr` or discrete `dlqr` gains `(K, P)` directly via `ct-solve` / `ct`.
 - `ct_solve_lqoc`: Solve finite-horizon constrained `lqoc` problems (`horizon`, `A`, `B`, `Q`, `R`, bounds) via `ct-solve` / `ct.LQOCSolver`.
 - `ct_validate_ode`: Compile a `ct.compile_ode(..., auto_jacobian=True)` snippet and verify its dual-number Jacobians against centered finite differences.
-- `ct_solve_gnms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + `ct.GNMS` (`offline`, `mpc`, or `mpc_rti`) with optional state/input bounds (renders interactive trajectory/bounds plots). Always pass `viz_spec: {state_labels, input_labels}` for non-robot ODEs, and add `nodes`/`ports` (`expr` using `x[i]`, `u[i]`) when modeling coupled thermal/fluid/power compartments.
+- `ct_solve_gnms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + `ct.GNMS` (`offline` or `mpc`) with optional state/input bounds (renders interactive trajectory/bounds plots). Always pass `viz_spec: {state_labels, input_labels}` for non-robot ODEs, and add `nodes`/`ports` (`expr` using `x[i]`, `u[i]`) when modeling coupled thermal/fluid/power compartments.
 - `ct_solve_ilqr`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + `ct.ILQR` (single-shooting DDP) with optional state/input bounds and optional `viz_spec`.
 - `ct_solve_dms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + IPOPT `ct.DmsSolver` (`exact` or `lbfgs`) when `HAS_IPOPT` is true (renders interactive trajectory/bounds plots + optional `viz_spec`).
 - `ct_solve_robot`: Solve finite-horizon OCP or closed-loop MPC (`ilqr_mpc`, `gnms_mpc`, `ilqr`, `gnms`) on `panda`, `humanoid_dual_arm`, `double_pendulum`, `pendulum`, or `point_mass` with 3D/2D link kinematics and interactive playback.
@@ -31,7 +31,7 @@ When the `control-toolbox-mcp` server is running, use its tools for immediate gr
 | Smooth OCP with stable rollout | `ct::ILQR` / `ct.ILQR` | Fast single-shooting Gauss-Newton DDP |
 | **Unstable, contact-rich, constrained, or infeasible-start OCP** | **`ct::GNMS` (`GNMS::Options::Offline()`) / `ct.GNMS`** | **Funnel + 1-step SOC globalization; closes shooting defects without penalty ratcheting** |
 | Hard general NLP / tight path & terminal inequalities | `ct::DmsSolver` / `ct.DmsSolver` | Banded sparse IPOPT (`CT_USE_IPOPT`) |
-| **Online receding-horizon NMPC (multiple shooting)** | **`ct::GnmsMPC` (`DefaultOptions()` or `DefaultRtiOptions()`)** | **Bounded Funnel MPC or 1-iter `Prepare`/`Feedback` RTI with `ShiftWarmStart`** |
+| **Online receding-horizon NMPC (multiple shooting)** | **`ct::GnmsMPC` (`DefaultOptions()` / `GNMSOptions.mpc()`)** | **1-iter `Prepare`/`Feedback` RTI (with toggleable Funnel globalization) & `ShiftWarmStart`** |
 | Online receding-horizon MPC (single shooting) | `ct::MPC` / `ct.MPC` | `ILQR`-backed warm-started horizon |
 | Physics simulator control | `ct::mujoco::MuJoCoDynamics` / `ct.MuJoCoDynamics` | Native `mj_step` + `mjd_transitionFD` |
 | State / disturbance estimation | `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `DisturbanceObserver` | Zero-malloc `Predict` / `TryUpdate` |
@@ -105,7 +105,7 @@ u0, mpc_res = mpc.step(t_now=0.0, x_now=np.array([1.1, 0.0]))
 
 ### C++ (`#include "ct/ct.hpp"`): Split-Phase RTI `GnmsMPC`
 ```cpp
-ct::GnmsMPC mpc(dyn, cost, /*horizon=*/25, dt, ct::GnmsMPC::DefaultRtiOptions());
+ct::GnmsMPC mpc(dyn, cost, /*horizon=*/25, dt, ct::GnmsMPC::DefaultOptions());
 mpc.solver().SetInputBounds(u_lb, u_ub);
 mpc.Reset(x_init_slice, u_init_slice);  // multiple-shooting warm start
 

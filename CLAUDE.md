@@ -4,5 +4,5 @@ Follow [AGENTS.md](AGENTS.md) and [skills/control-toolbox/SKILL.md](skills/contr
 
 Key defaults:
 - Target **`ct::ct`** (`ct/include/ct/ct.hpp`, namespace `ct::`) or Python **`import ct`**.
-- For offline nonlinear OCPs with unstable dynamics, contacts, or large initial defects, prefer **`ct::GNMS`** (`GNMS::Options::Offline()` = Funnel + 1-step SOC). For online receding-horizon control, prefer **`ct::GnmsMPC`** (`Mpc()` / `MpcRti()`) or **`ct::MPC`**.
+- For offline nonlinear OCPs with unstable dynamics, contacts, or large initial defects, prefer **`ct::GNMS`** (`GNMS::Options::Offline()` = Funnel + 1-step SOC). For online receding-horizon control, prefer **`ct::GnmsMPC`** (`DefaultOptions()` / `GNMS::Options::Mpc()` RTI with toggleable globalization) or **`ct::MPC`**.
 - Enforce `-Wall -Wextra -Wpedantic -Wshadow -Werror`, Google C++20 style, and `cmake --build build/ct --target check-format check-tidy`.
