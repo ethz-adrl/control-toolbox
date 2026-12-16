@@ -611,3 +611,102 @@ def test_mcp_app_session_step_and_export_via_server() -> None:
 
     cpp_code = json.loads(export_cpp["result"]["content"][0]["text"])["code"]
     assert "ct::PinocchioDynamics" in cpp_code
+
+
+def test_mcp_viz_spec_port_flows_and_safety() -> None:
+    """Verify optional viz_spec evaluation on ct_solve_gnms and rejection of unsafe expressions."""
+    pytest.importorskip("ct")
+    viz = {
+        "title": "2-Zone Thermal Demo",
+        "state_labels": ["T_air (C)", "T_wall (C)"],
+        "input_labels": ["q_cool"],
+        "nodes": [
+            {"id": "amb", "label": "Ambient", "kind": "source", "unit": "300 W"},
+            {"id": "air", "label": "Air", "kind": "storage", "state_idx": 0, "unit": "C", "bounds": [2.0, 5.0]},
+            {"id": "wall", "label": "Evap Wall", "kind": "storage", "state_idx": 1, "unit": "C"},
+            {"id": "sink", "label": "Rack", "kind": "sink", "input_idx": 0, "unit": "cmd"},
+        ],
+        "ports": [
+            {"id": "Q_aw", "from": "air", "to": "wall", "expr": "0.5 * (x[0] - x[1])", "unit": "kW"},
+            {"id": "W_c", "from": "wall", "to": "sink", "expr": "u[0] + 0.1 * Q_aw", "unit": "kW"},
+        ],
+    }
+    responses = _rpc_session(
+        [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_gnms",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = (0.3 - 0.5*(x[0] - x[1])) * 0.1; dx[1] = (0.5*(x[0] - x[1]) - u[0]) * 0.1;",
+                        "horizon": 10,
+                        "dt": 0.2,
+                        "x0": [4.5, 1.0],
+                        "Q": [[4.0, 0.0], [0.0, 0.5]],
+                        "R": [[0.2]],
+                        "x_ref": [3.2, 2.6],
+                        "u_ref": [0.3],
+                        "u_lb": [0.0],
+                        "u_ub": [2.0],
+                        "viz_spec": viz,
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_gnms",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = x[1]; dx[1] = -x[0] + u[0];",
+                        "horizon": 8,
+                        "dt": 0.1,
+                        "x0": [0.5, 0.0],
+                        "Q": [[1.0, 0.0], [0.0, 0.1]],
+                        "R": [[0.1]],
+                        "viz_spec": {
+                            "nodes": [{"id": "a", "label": "A", "state_idx": 0}],
+                            "ports": [{"from": "a", "to": "a", "expr": "__import__('os').system('id')"}],
+                        },
+                    },
+                },
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_gnms",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = x[1]; dx[1] = -x[0] + u[0];",
+                        "horizon": 8,
+                        "dt": 0.1,
+                        "x0": [0.5, 0.0],
+                        "Q": [[1.0, 0.0], [0.0, 0.1]],
+                        "R": [[0.1]],
+                    },
+                },
+            },
+        ],
+        entrypoint=LAUNCH_PY,
+    )
+    by_id = {r["id"]: r for r in responses}
+    sc2 = by_id[2]["result"]["structuredContent"]
+    assert sc2["viz_spec_attached"] is True
+    assert sc2["viz_spec"]["state_labels"] == ["T_air (C)", "T_wall (C)"]
+    assert len(sc2["port_flows"]["Q_aw"]) == 11
+    assert len(sc2["port_flows"]["W_c"]) == 11
+    assert abs(sc2["port_flows"]["Q_aw"][0] - 0.5 * (4.5 - 1.0)) < 1e-4
+
+    assert by_id[3]["result"]["isError"] is True
+    assert by_id[4]["result"]["structuredContent"]["viz_spec_attached"] is False

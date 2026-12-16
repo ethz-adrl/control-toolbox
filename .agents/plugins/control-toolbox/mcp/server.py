@@ -519,10 +519,34 @@ def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
         ul = _np.asarray(args.get("u_lb", _np.full(nu, -1e12)), dtype=float)
         uu = _np.asarray(args.get("u_ub", _np.full(nu, 1e12)), dtype=float)
         gnms.set_input_bounds(ul, uu)
+    else:
+        ul, uu = _np.full(nu, -1e12), _np.full(nu, 1e12)
     if "x_lb" in args or "x_ub" in args:
         xl = _np.asarray(args.get("x_lb", _np.full(nx, -1e12)), dtype=float)
         xu = _np.asarray(args.get("x_ub", _np.full(nx, 1e12)), dtype=float)
         gnms.set_state_bounds(xl, xu)
+    else:
+        xl, xu = _np.full(nx, -1e12), _np.full(nx, 1e12)
+
+    u_init = _np.clip(u_ref.copy(), ul, uu)
+    u_guess = [u_init.copy() for _ in range(horizon)]
+    x_guess = [x0.copy()]
+    xk = x0.copy()
+    rollout_ok = True
+    for k in range(horizon):
+        try:
+            xk = _np.asarray(dyn.evaluate(k * dt, xk, u_init), dtype=float)
+            if not _np.all(_np.isfinite(xk)) or float(_np.linalg.norm(xk)) > 1e5:
+                rollout_ok = False
+                break
+            x_guess.append(_np.clip(xk, xl, xu))
+        except Exception:
+            rollout_ok = False
+            break
+    if not rollout_ok:
+        x_clipped = _np.clip(x0.copy(), xl, xu)
+        x_guess = [x0.copy()] + [x_clipped.copy() for _ in range(horizon)]
+    gnms.set_initial_guess(x_guess, u_guess)
 
     t0 = time.perf_counter()
     res, _pol = gnms.solve(x0)
@@ -935,6 +959,17 @@ TOOLS: list[dict[str, Any]] = [
                 "mode": {"type": "string", "enum": ["offline", "mpc", "mpc_rti"], "default": "offline"},
                 "max_iterations": {"type": "integer", "minimum": 1, "maximum": 1000},
                 "num_threads": {"type": "integer", "minimum": 1, "maximum": 16, "default": 1},
+                "viz_spec": {
+                    "type": "object",
+                    "description": (
+                        "Optional UI labeling & flow-graph spec for non-robot ODEs: "
+                        "{title?, state_labels?: string[], input_labels?: string[], "
+                        "nodes?: [{id, label, kind?: 'source'|'storage'|'sink', state_idx?, input_idx?, unit?, bounds?: [min,max], subtitle?}], "
+                        "ports?: [{id?, from, to, expr, unit?, label?}]}. "
+                        "Port expr uses x[i], u[i], arithmetic, and pure math functions."
+                    ),
+                    "additionalProperties": True,
+                },
             },
             "additionalProperties": False,
         },
@@ -975,6 +1010,17 @@ TOOLS: list[dict[str, Any]] = [
                 "x_ub": {"type": "array", "items": {"type": "number"}},
                 "hessian_mode": {"type": "string", "enum": ["exact", "lbfgs"], "default": "exact"},
                 "max_iterations": {"type": "integer", "minimum": 1, "maximum": 2000},
+                "viz_spec": {
+                    "type": "object",
+                    "description": (
+                        "Optional UI labeling & flow-graph spec for non-robot ODEs: "
+                        "{title?, state_labels?: string[], input_labels?: string[], "
+                        "nodes?: [{id, label, kind?: 'source'|'storage'|'sink', state_idx?, input_idx?, unit?, bounds?: [min,max], subtitle?}], "
+                        "ports?: [{id?, from, to, expr, unit?, label?}]}. "
+                        "Port expr uses x[i], u[i], arithmetic, and pure math functions."
+                    ),
+                    "additionalProperties": True,
+                },
             },
             "additionalProperties": False,
         },
@@ -1174,6 +1220,7 @@ def _structured_content(name: str, data: dict[str, Any], args: dict[str, Any]) -
             "x_ub": args.get("x_ub"),
             "solve_args": args,
         }
+        _wb.attach_viz_spec(out, args)
         return out
     return None
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import math
+import operator
 import threading
 import time
 import uuid
@@ -1209,3 +1211,114 @@ int main() {{
 }}
 """
     return {"language": "cpp", "filename_hint": "ocp_solve.cpp", "code": code}
+
+
+_SAFE_BINOPS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.Pow: operator.pow,
+}
+_SAFE_UNARY = {
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+_SAFE_FUNCS = {
+    "abs": abs,
+    "min": min,
+    "max": max,
+    "sin": math.sin,
+    "cos": math.cos,
+    "tan": math.tan,
+    "exp": math.exp,
+    "log": math.log,
+    "sqrt": math.sqrt,
+    "tanh": math.tanh,
+    "pow": pow,
+}
+
+
+def _eval_viz_node(node: ast.AST, x: list[float], u: list[float], ports: dict[str, float]) -> float:
+    """Evaluate a restricted arithmetic AST node on state x, input u, and prior port values."""
+    if isinstance(node, ast.Expression):
+        return _eval_viz_node(node.body, x, u, ports)
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return float(node.value)
+    if isinstance(node, ast.Name):
+        if node.id in ports:
+            return float(ports[node.id])
+        raise ValueError(f"Unsupported identifier in viz_spec port expr: '{node.id}'")
+    if isinstance(node, ast.Subscript):
+        if not isinstance(node.value, ast.Name) or node.value.id not in ("x", "u"):
+            raise ValueError("Subscripts in viz_spec port expr may only index 'x' or 'u'.")
+        slice_node = node.slice
+        if not (isinstance(slice_node, ast.Constant) and isinstance(slice_node.value, int)):
+            raise ValueError("Index into 'x' or 'u' in viz_spec port expr must be a literal integer.")
+        vec = x if node.value.id == "x" else u
+        idx = int(slice_node.value)
+        if idx < 0 or idx >= len(vec):
+            raise ValueError(f"Index {node.value.id}[{idx}] out of bounds for length {len(vec)}.")
+        return float(vec[idx])
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_UNARY:
+        return float(_SAFE_UNARY[type(node.op)](_eval_viz_node(node.operand, x, u, ports)))
+    if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_BINOPS:
+        lhs = _eval_viz_node(node.left, x, u, ports)
+        rhs = _eval_viz_node(node.right, x, u, ports)
+        return float(_SAFE_BINOPS[type(node.op)](lhs, rhs))
+    if isinstance(node, ast.Call):
+        if not isinstance(node.func, ast.Name) or node.func.id not in _SAFE_FUNCS or node.keywords:
+            raise ValueError("Only whitelisted pure math calls without keyword arguments are allowed.")
+        fn = _SAFE_FUNCS[node.func.id]
+        args = [_eval_viz_node(a, x, u, ports) for a in node.args]
+        return float(fn(*args))
+    raise ValueError(f"Disallowed syntax in viz_spec port expr: {type(node).__name__}")
+
+
+def attach_viz_spec(out: dict[str, Any], args: dict[str, Any]) -> None:
+    """Attach validated viz_spec metadata and server-evaluated port_flows to OCP structuredContent."""
+    spec = args.get("viz_spec")
+    if not isinstance(spec, dict) or not spec:
+        out["viz_spec_attached"] = False
+        return
+
+    x_traj = out.get("x_trajectory") or out.get("dx") or []
+    u_traj = out.get("u_trajectory") or out.get("du") or []
+    ports_spec = spec.get("ports") or []
+    compiled_ports: list[tuple[str, ast.AST]] = []
+    normalized_ports: list[dict[str, Any]] = []
+
+    for idx, port in enumerate(ports_spec):
+        if not isinstance(port, dict):
+            raise ValueError("Each entry in viz_spec.ports must be an object.")
+        pid = str(port.get("id") or f"p{idx}")
+        expr = str(port.get("expr") or "0.0")
+        if len(expr) > 256:
+            raise ValueError(f"viz_spec port '{pid}' expr exceeds 256 characters.")
+        tree = ast.parse(expr, mode="eval")
+        # Dry-validate AST structure before iterating trajectory.
+        if x_traj:
+            u0 = u_traj[0] if u_traj else []
+            _eval_viz_node(tree, [float(v) for v in x_traj[0]], [float(v) for v in u0], {p: 0.0 for p, _ in compiled_ports})
+        compiled_ports.append((pid, tree))
+        normalized_ports.append({**port, "id": pid})
+
+    port_flows: dict[str, list[float]] = {pid: [] for pid, _ in compiled_ports}
+    if compiled_ports and x_traj:
+        for k, xk in enumerate(x_traj):
+            uk = u_traj[min(k, len(u_traj) - 1)] if u_traj else []
+            xv = [float(v) for v in xk]
+            uv = [float(v) for v in uk]
+            vals: dict[str, float] = {}
+            for pid, tree in compiled_ports:
+                val = _eval_viz_node(tree, xv, uv, vals)
+                vals[pid] = val
+                port_flows[pid].append(round(val, 5))
+
+    clean_spec = dict(spec)
+    if normalized_ports:
+        clean_spec["ports"] = normalized_ports
+    out["viz_spec"] = clean_spec
+    out["viz_spec_attached"] = True
+    if port_flows:
+        out["port_flows"] = port_flows

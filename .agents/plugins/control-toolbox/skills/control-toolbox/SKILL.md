@@ -15,8 +15,8 @@ When the `control-toolbox-mcp` server is running, use its tools for immediate gr
 - `ct_solve_lqr`: Solve continuous `lqr` or discrete `dlqr` gains `(K, P)` directly via `ct-solve` / `ct`.
 - `ct_solve_lqoc`: Solve finite-horizon constrained `lqoc` problems (`horizon`, `A`, `B`, `Q`, `R`, bounds) via `ct-solve` / `ct.LQOCSolver`.
 - `ct_validate_ode`: Compile a `ct.compile_ode(..., auto_jacobian=True)` snippet and verify its dual-number Jacobians against centered finite differences.
-- `ct_solve_gnms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + `ct.GNMS` (`offline`, `mpc`, or `mpc_rti`) with optional state/input bounds (renders interactive trajectory/bounds plots).
-- `ct_solve_dms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + IPOPT `ct.DmsSolver` (`exact` or `lbfgs`) when `HAS_IPOPT` is true (renders interactive trajectory/bounds plots).
+- `ct_solve_gnms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + `ct.GNMS` (`offline`, `mpc`, or `mpc_rti`) with optional state/input bounds (renders interactive trajectory/bounds plots). Always pass `viz_spec: {state_labels, input_labels}` for non-robot ODEs, and add `nodes`/`ports` (`expr` using `x[i]`, `u[i]`) when modeling coupled thermal/fluid/power compartments.
+- `ct_solve_dms`: Solve a finite-horizon nonlinear OCP via `ct.compile_ode` + IPOPT `ct.DmsSolver` (`exact` or `lbfgs`) when `HAS_IPOPT` is true (renders interactive trajectory/bounds plots + optional `viz_spec`).
 - `ct_solve_robot`: Solve finite-horizon OCP or closed-loop MPC (`ilqr_mpc`, `gnms_mpc`, `ilqr`, `gnms`) on `panda`, `humanoid_dual_arm`, `double_pendulum`, `pendulum`, or `point_mass` with 3D/2D link kinematics and interactive playback.
 - `ct_run_estimation`: Run `ExtendedKalmanFilter` (`ekf_diff_drive`) or `DisturbanceObserver` (`dob_stiction`) experiments with interactive estimation/uncertainty overlays and noise covariance (`Q`, `Q_d`, `R`) tuning.
 - `ct_codegen_template`: Generate starter zero-GIL Python (`compile_ode`, `panda_mpc`, `ekf_diff_drive`, `dob_stiction`) or C++20 `ct::MakeAutoDiffOde` boilerplate.

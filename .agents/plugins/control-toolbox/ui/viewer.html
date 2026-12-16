@@ -455,13 +455,14 @@
         const xTraj = isLqoc ? (raw.dx || []) : (raw.x_trajectory || []);
         const uTraj = isLqoc ? (raw.du || []) : (raw.u_trajectory || []);
         const dt = typeof raw.dt === "number" && raw.dt > 0 ? raw.dt : 0.02;
+        const vizSpec = raw.viz_spec || null;
         return {
           kind,
-          title: isLqoc
+          title: (vizSpec && vizSpec.title) ? String(vizSpec.title) : (isLqoc
             ? "LQOCSolver Trajectory"
             : (isRobot
               ? `${raw.display || raw.robot} (${raw.solver || "MPC"})`
-              : (isDms ? `DMS (${raw.hessian_mode || "exact"} IPOPT) Trajectory` : `GNMS (${raw.mode || "offline"}) Trajectory`)),
+              : (isDms ? `DMS (${raw.hessian_mode || "exact"} IPOPT) Trajectory` : `GNMS (${raw.mode || "offline"}) Trajectory`))),
           backend: raw.backend || "ct",
           converged: Boolean(raw.converged),
           iterations: raw.iterations != null ? raw.iterations : null,
@@ -477,6 +478,8 @@
           uLb: raw.u_lb || null,
           uUb: raw.u_ub || null,
           kinematics: raw.kinematics || null,
+          vizSpec,
+          portFlows: raw.port_flows || null,
           solveArgs: raw.solve_args || null,
         };
       }
@@ -953,6 +956,240 @@
         }
       }
 
+      function cssVar(name) {
+        return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || `var(${name})`;
+      }
+
+      function svgNode(tag, attrs, text) {
+        const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+        for (const [k, v] of Object.entries(attrs || {})) {
+          if (v != null) node.setAttribute(k, String(v));
+        }
+        if (text != null) node.textContent = String(text);
+        return node;
+      }
+
+      function buildVizGraphPanel(d) {
+        const spec = d.vizSpec || {};
+        const nodes = spec.nodes || [];
+        const ports = spec.ports || [];
+        const nT = d.xTraj.length;
+        const kIdx = Math.max(0, Math.min(nT - 1, state.play.idx));
+        const xk = d.xTraj[kIdx] || [];
+        const uk = d.uTraj[Math.min(kIdx, Math.max(0, d.uTraj.length - 1))] || [];
+
+        // Auto-layout nodes into topological columns (roots/sources at col 0, sinks on right).
+        const inDeg = new Map(nodes.map((n) => [n.id, 0]));
+        for (const p of ports) {
+          if (p.from !== p.to && inDeg.has(p.to)) inDeg.set(p.to, (inDeg.get(p.to) || 0) + 1);
+        }
+        const colOf = new Map();
+        for (const n of nodes) colOf.set(n.id, (n.kind === "source" || (inDeg.get(n.id) || 0) === 0) ? 0 : 1);
+        for (let pass = 0; pass < nodes.length; pass++) {
+          for (const p of ports) {
+            if (p.from === p.to) continue;
+            const cFrom = colOf.get(p.from);
+            const cTo = colOf.get(p.to);
+            if (cFrom != null && cTo != null) {
+              const targetNode = nodes.find((n) => n.id === p.to);
+              if (!targetNode || targetNode.kind !== "source") {
+                colOf.set(p.to, Math.max(cTo, cFrom + 1));
+              }
+            }
+          }
+        }
+        const nonSinkCols = nodes.filter((n) => n.kind !== "sink").map((n) => colOf.get(n.id) || 0);
+        const maxNonSinkCol = Math.max(0, ...nonSinkCols);
+        for (const n of nodes) {
+          if (n.kind === "sink") colOf.set(n.id, Math.max(colOf.get(n.id) || 0, maxNonSinkCol + 1));
+        }
+        const cols = new Map();
+        for (const n of nodes) {
+          const c = colOf.get(n.id) || 0;
+          if (!cols.has(c)) cols.set(c, []);
+          cols.get(c).push(n);
+        }
+        const sortedCols = Array.from(cols.keys()).sort((a, b) => a - b);
+        const colIndex = new Map(sortedCols.map((c, idx) => [c, idx]));
+        const nCols = Math.max(1, sortedCols.length);
+        const maxRows = Math.max(1, ...Array.from(cols.values()).map((arr) => arr.length));
+
+        const nodeW = 128, nodeH = 62, gapX = 112, gapY = 28, padX = 24, padY = 24;
+        const svgW = Math.max(600, nCols * nodeW + Math.max(0, nCols - 1) * gapX + 2 * padX);
+        const svgH = Math.max(220, maxRows * nodeH + Math.max(0, maxRows - 1) * gapY + 2 * padY);
+
+        const posOf = new Map();
+        for (const c of sortedCols) {
+          const arr = cols.get(c);
+          const ci = colIndex.get(c);
+          const x = padX + ci * (nodeW + gapX) + nodeW * 0.5;
+          const totalH = arr.length * nodeH + Math.max(0, arr.length - 1) * gapY;
+          const y0 = (svgH - totalH) * 0.5 + nodeH * 0.5;
+          arr.forEach((n, ri) => posOf.set(n.id, { x, y: y0 + ri * (nodeH + gapY), col: ci }));
+        }
+
+        const svg = svgNode("svg", {
+          viewBox: `0 0 ${svgW} ${svgH}`,
+          style: "width:100%;height:auto;max-height:280px;display:block;",
+        });
+        const defs = svgNode("defs");
+        const mkArrow = (id, color) => {
+          const m = svgNode("marker", { id, markerWidth: "7", markerHeight: "7", refX: "6", refY: "3.5", orient: "auto" });
+          m.appendChild(svgNode("polygon", { points: "0 0, 7 3.5, 0 7", fill: color }));
+          return m;
+        };
+        defs.appendChild(mkArrow("vz-pos", cssVar("--c0")));
+        defs.appendChild(mkArrow("vz-neg", cssVar("--c2")));
+        svg.appendChild(defs);
+
+        const edgesLayer = svgNode("g");
+        const nodesLayer = svgNode("g");
+        const labelsLayer = svgNode("g");
+        svg.appendChild(edgesLayer);
+        svg.appendChild(nodesLayer);
+        svg.appendChild(labelsLayer);
+
+        // Compute max magnitude across ports for relative stroke scaling.
+        let maxFlowMag = 1e-6;
+        for (const p of ports) {
+          const arr = d.portFlows && Array.isArray(d.portFlows[p.id]) ? d.portFlows[p.id] : null;
+          if (arr) {
+            for (const v of arr) maxFlowMag = Math.max(maxFlowMag, Math.abs(v));
+          }
+        }
+
+        // Draw directed ports onto edgesLayer and crisp pill labels onto top labelsLayer.
+        for (let pi = 0; pi < ports.length; pi++) {
+          const p = ports[pi];
+          const a = posOf.get(p.from);
+          const b = posOf.get(p.to);
+          if (!a || !b) continue;
+          const series = d.portFlows && Array.isArray(d.portFlows[p.id]) ? d.portFlows[p.id] : null;
+          const val = series ? Number(series[Math.min(kIdx, series.length - 1)] || 0) : 0;
+          const rev = val < 0;
+          const p0 = rev ? b : a, p1 = rev ? a : b;
+          const dx = p1.x - p0.x, dy = p1.y - p0.y;
+          const len = Math.max(1e-6, Math.hypot(dx, dy));
+          const ux = dx / len, uy = dy / len;
+          const clip0 = Math.min(len * 0.35, Math.abs(ux) > Math.abs(uy) ? (nodeW * 0.52 / Math.max(0.2, Math.abs(ux))) : (nodeH * 0.56 / Math.max(0.2, Math.abs(uy))));
+          const sx = p0.x + ux * clip0, sy = p0.y + uy * clip0;
+          const ex = p1.x - ux * clip0, ey = p1.y - uy * clip0;
+          const color = rev ? cssVar("--c2") : cssVar("--c0");
+          const sw = 1.6 + 3.0 * (Math.abs(val) / maxFlowMag);
+
+          const colSpan = Math.abs((b.col || 0) - (a.col || 0));
+          const mx = (sx + ex) * 0.5, my = (sy + ey) * 0.5;
+          let lx = mx, ly = my - 10;
+          if (colSpan > 1) {
+            const arch = (pi % 2 === 0 ? -1 : 1) * (46 + 18 * Math.min(2, colSpan - 1));
+            const cx = mx, cy = my + arch;
+            edgesLayer.appendChild(svgNode("path", {
+              d: `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${cx.toFixed(1)} ${cy.toFixed(1)} ${ex.toFixed(1)} ${ey.toFixed(1)}`,
+              fill: "none", stroke: color, "stroke-width": sw.toFixed(2), "stroke-dasharray": "6 4",
+              "marker-end": rev ? "url(#vz-neg)" : "url(#vz-pos)",
+            }));
+            lx = 0.25 * sx + 0.5 * cx + 0.25 * ex;
+            ly = 0.25 * sy + 0.5 * cy + 0.25 * ey;
+          } else {
+            edgesLayer.appendChild(svgNode("line", {
+              x1: sx.toFixed(1), y1: sy.toFixed(1), x2: ex.toFixed(1), y2: ey.toFixed(1),
+              stroke: color, "stroke-width": sw.toFixed(2), "stroke-dasharray": "6 4",
+              "marker-end": rev ? "url(#vz-neg)" : "url(#vz-pos)",
+            }));
+          }
+
+          const lbl = `${p.label || p.id}: ${val.toFixed(2)}${p.unit ? " " + p.unit : ""}`;
+          const pillW = Math.max(58, lbl.length * 6.5 + 10);
+          labelsLayer.appendChild(svgNode("rect", {
+            x: (lx - pillW * 0.5).toFixed(1), y: (ly - 9).toFixed(1),
+            width: pillW.toFixed(1), height: "16", rx: "4",
+            fill: cssVar("--bg-1"), stroke: cssVar("--border"), "stroke-width": "0.8", opacity: "0.94",
+          }));
+          labelsLayer.appendChild(svgNode("text", {
+            x: lx.toFixed(1), y: (ly + 2.5).toFixed(1), fill: cssVar("--fg-1"),
+            "font-size": "10.5", "font-family": "ui-monospace, monospace", "font-weight": "600", "text-anchor": "middle",
+          }, lbl));
+        }
+
+        // Draw nodes cleanly onto nodesLayer.
+        for (const n of nodes) {
+          const pt = posOf.get(n.id);
+          if (!pt) continue;
+          let valText = "source";
+          let numVal = null;
+          if (n.state_idx != null && xk[n.state_idx] != null) {
+            numVal = Number(xk[n.state_idx]);
+            valText = `${numVal.toFixed(3)}${n.unit ? " " + n.unit : ""}`;
+          } else if (n.input_idx != null && uk[n.input_idx] != null) {
+            numVal = Number(uk[n.input_idx]);
+            valText = `${numVal.toFixed(3)}${n.unit ? " " + n.unit : ""}`;
+          } else if (n.unit) {
+            valText = n.unit;
+          }
+
+          let stroke = n.kind === "source" ? cssVar("--c2") : (n.kind === "sink" ? cssVar("--c3") : cssVar("--c0"));
+          let boundNote = n.subtitle || "";
+          const bnds = Array.isArray(n.bounds) && n.bounds.length === 2 ? n.bounds :
+            (n.state_idx != null && d.xLb && d.xUb && d.xLb[n.state_idx] != null ? [d.xLb[n.state_idx], d.xUb[n.state_idx]] : null);
+          if (numVal != null && bnds) {
+            const span = Math.max(1e-6, Math.abs(bnds[1] - bnds[0]));
+            if (numVal <= bnds[0] + 0.03 * span || numVal >= bnds[1] - 0.03 * span) {
+              stroke = cssVar("--err-fg");
+              boundNote = `near [${bnds[0]}, ${bnds[1]}]`;
+            } else if (!boundNote) {
+              boundNote = `[${bnds[0]}..${bnds[1]}]`;
+            }
+          }
+
+          const g = svgNode("g", { transform: `translate(${pt.x.toFixed(1)},${pt.y.toFixed(1)})` });
+          g.appendChild(svgNode("rect", {
+            x: -nodeW / 2, y: -nodeH / 2, width: nodeW, height: nodeH, rx: "8",
+            fill: cssVar("--bg-2"), stroke, "stroke-width": "2",
+          }));
+          g.appendChild(svgNode("text", {
+            x: "0", y: "-12", fill: cssVar("--fg-2"), "font-size": "11", "text-anchor": "middle",
+          }, n.label));
+          g.appendChild(svgNode("text", {
+            x: "0", y: "6", fill: cssVar("--fg-1"), "font-size": "12",
+            "font-family": "ui-monospace, monospace", "font-weight": "700", "text-anchor": "middle",
+          }, valText));
+          if (boundNote) {
+            g.appendChild(svgNode("text", {
+              x: "0", y: "21", fill: cssVar("--fg-3"), "font-size": "10", "text-anchor": "middle",
+            }, boundNote));
+          }
+          nodesLayer.appendChild(g);
+        }
+
+        const panel = el("div", { class: "panel" });
+        const scrub = el("input", {
+          type: "range", min: "0", max: String(nT - 1), value: String(kIdx), style: "flex:1",
+          oninput: (e) => { stopTrajPlayback(); state.play.idx = Number(e.target.value); renderTrajectoryView(); },
+        });
+        panel.appendChild(el("div", { class: "panel-head" }, [
+          el("div", { class: "panel-title" }, "Compartment & Flow Graph (viz_spec)"),
+          el("div", { style: "display:flex;gap:6px;align-items:center" }, [
+            el("button", {
+              class: "btn btn-sm btn-primary",
+              onclick: () => {
+                if (state.play.running) { stopTrajPlayback(); renderTrajectoryView(); }
+                else {
+                  state.play.running = true;
+                  state.play.timer = setInterval(() => {
+                    state.play.idx = (state.play.idx + 1) % nT;
+                    renderTrajectoryView();
+                  }, Math.max(40, Math.min(220, Math.round(d.dt * 200))));
+                }
+              },
+            }, state.play.running ? "Pause" : "Play"),
+            el("span", { class: "mono muted-text" }, `k=${kIdx}/${nT - 1} · t=${(kIdx * d.dt).toFixed(2)}s`),
+          ]),
+        ]));
+        panel.appendChild(el("div", { class: "canvas-box", style: "padding:8px;" }, svg));
+        panel.appendChild(el("div", { class: "actions-row" }, [scrub]));
+        return panel;
+      }
+
       function renderTrajectoryView() {
         const container = document.getElementById("view-trajectory");
         container.textContent = "";
@@ -1038,25 +1275,38 @@
           requestAnimationFrame(drawPlayFrame);
         }
 
+        const hasVizGraph = Boolean(d.vizSpec && Array.isArray(d.vizSpec.nodes) && d.vizSpec.nodes.length > 0 && d.xTraj.length > 0);
+        if (hasVizGraph) {
+          container.appendChild(buildVizGraphPanel(d));
+        }
+
         const nx = d.xTraj[0] ? d.xTraj[0].length : 0;
         const nu = d.uTraj[0] ? d.uTraj[0].length : 0;
-        const xLabels = Array.from({ length: nx }, (_, i) => (d.kind === "lqoc" ? `dx[${i}]` : `x[${i}]`));
-        const uLabels = Array.from({ length: nu }, (_, i) => (d.kind === "lqoc" ? `du[${i}]` : `u[${i}]`));
+        const sLbls = (d.vizSpec && Array.isArray(d.vizSpec.state_labels)) ? d.vizSpec.state_labels : [];
+        const uLbls = (d.vizSpec && Array.isArray(d.vizSpec.input_labels)) ? d.vizSpec.input_labels : [];
+        const xLabels = Array.from({ length: nx }, (_, i) => sLbls[i] || (d.kind === "lqoc" ? `dx[${i}]` : `x[${i}]`));
+        const uLabels = Array.from({ length: nu }, (_, i) => uLbls[i] || (d.kind === "lqoc" ? `du[${i}]` : `u[${i}]`));
+        const showCursor = Boolean(d.kinematics || hasVizGraph);
 
         container.appendChild(el("div", { class: "charts-grid two-col" }, [
           buildSeriesChart({
             title: d.kind === "lqoc" ? "State Trajectory dx(k)" : "State Trajectory x(t)",
             seriesData: d.xTraj, labels: xLabels, dt: d.dt, lb: d.xLb, ub: d.xUb, stepHold: false,
             mutedSet: state.mutedX, onToggleMute: (i) => state.mutedX.has(i) ? state.mutedX.delete(i) : state.mutedX.add(i),
-            activeStep: d.kinematics ? state.play.idx : null,
+            activeStep: showCursor ? state.play.idx : null,
           }),
           buildSeriesChart({
             title: d.kind === "lqoc" ? "Control Input du(k)" : "Control Input u(t)",
             seriesData: d.uTraj, labels: uLabels, dt: d.dt, lb: d.uLb, ub: d.uUb, stepHold: true,
             mutedSet: state.mutedU, onToggleMute: (i) => state.mutedU.has(i) ? state.mutedU.delete(i) : state.mutedU.add(i),
-            activeStep: d.kinematics ? Math.min(d.uTraj.length - 1, state.play.idx) : null,
+            activeStep: showCursor && d.uTraj.length > 0 ? Math.min(d.uTraj.length - 1, state.play.idx) : null,
           }),
         ]));
+
+        if (!d.vizSpec && !d.kinematics && nx >= 3) {
+          container.appendChild(el("div", { class: "muted-text", style: "font-size:11px;padding:2px 2px 0;" },
+            "Tip: pass viz_spec (state_labels/input_labels or nodes/ports) on ct_solve_gnms / ct_solve_dms to label plots and render a synchronized flow graph."));
+        }
 
         if (d.solveArgs && (state.hostCaps.serverTools || !state.connected)) {
           const tweaker = el("div", { class: "panel" });
