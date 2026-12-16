@@ -1226,17 +1226,11 @@
             el("div", { class: "vp-hud" }, `Playback k=${kIdx}/${nF - 1} · t=${(kIdx * d.dt).toFixed(2)}s`),
           ]);
 
-          // Simple orbit drag on playback canvas
-          let drag = false, lx = 0, ly = 0;
-          pbBox.addEventListener("mousedown", (e) => { drag = true; lx = e.clientX; ly = e.clientY; });
-          window.addEventListener("mousemove", (e) => {
-            if (!drag) return;
-            state.play.cam.yaw -= (e.clientX - lx) * 0.008;
-            state.play.cam.pitch = Math.max(-0.2, Math.min(1.4, state.play.cam.pitch + (e.clientY - ly) * 0.008));
-            lx = e.clientX; ly = e.clientY;
-            drawPlayFrame();
+          // Orbit drag tracked via single persistent window listener
+          pbBox.addEventListener("mousedown", (e) => {
+            playDrag.active = true; playDrag.lx = e.clientX; playDrag.ly = e.clientY;
+            playDrag.draw = drawPlayFrame;
           });
-          window.addEventListener("mouseup", () => { drag = false; });
 
           const scrub = el("input", {
             type: "range", min: "0", max: String(nF - 1), value: String(kIdx), style: "flex:1",
@@ -1505,7 +1499,7 @@
             if (patch.preset && snap.weights) {
               L.weights = Object.assign({}, snap.weights);
               L.preset = patch.preset;
-              render();
+              syncLabSliders();
             }
             L.history.push(snap);
             if (L.history.length > 220) L.history.shift();
@@ -1525,7 +1519,56 @@
         state.lab.running = false;
       }
 
-      let labVpCanvas = null, labScCanvas = null, labHud = null, labStats = null;
+      let labVpCanvas = null, labScCanvas = null, labHud = null, labVpBox = null;
+      let labSliderRefs = {};
+      const playDrag = { active: false, lx: 0, ly: 0, draw: null };
+
+      function syncLabSliders() {
+        const L = state.lab;
+        for (const [key, ref] of Object.entries(labSliderRefs)) {
+          const val = L.weights[key];
+          if (val != null && ref && ref.input && ref.span) {
+            ref.input.value = String(val);
+            ref.span.textContent = fmtNum(val);
+          }
+        }
+      }
+
+      window.addEventListener("mousemove", (e) => {
+        if (playDrag.active) {
+          state.play.cam.yaw -= (e.clientX - playDrag.lx) * 0.008;
+          state.play.cam.pitch = Math.max(-0.2, Math.min(1.4, state.play.cam.pitch + (e.clientY - playDrag.ly) * 0.008));
+          playDrag.lx = e.clientX; playDrag.ly = e.clientY;
+          if (playDrag.draw) playDrag.draw();
+        }
+        const L = state.lab;
+        if (!labVpBox || !labVpBox.isConnected) return;
+        const r = labVpBox.getBoundingClientRect();
+        if (L.pointer.orbiting) {
+          L.cam.yaw -= (e.clientX - L.pointer.lastX) * 0.008;
+          L.cam.pitch = Math.max(-0.2, Math.min(1.4, L.cam.pitch + (e.clientY - L.pointer.lastY) * 0.008));
+          L.pointer.lastX = e.clientX; L.pointer.lastY = e.clientY;
+          drawLabFrame();
+          return;
+        }
+        const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+        if (L.pointer.dragging || (L.targetMode === "follow" && inside)) {
+          if (e.shiftKey && L.pointer.dragging) {
+            if (L.pointer.shiftZRefY == null) { L.pointer.shiftZRefY = e.clientY; L.pointer.shiftZBase = L.target[2]; }
+            L.target[2] = Math.max(0.05, Math.min(1.2, L.pointer.shiftZBase - (e.clientY - L.pointer.shiftZRefY) * 0.004));
+          } else {
+            const cam = getCamBasis(L.cam, r.width, r.height);
+            const hit = intersectZPlane(e.clientX - r.left, e.clientY - r.top, L.target[2], cam);
+            if (hit) L.target = hit;
+          }
+        }
+      });
+      window.addEventListener("mouseup", () => {
+        playDrag.active = false;
+        state.lab.pointer.orbiting = false;
+        state.lab.pointer.dragging = false;
+      });
+
       function renderLabMeta() {
         if (labHud && state.statusMsg) labHud.textContent = state.statusMsg;
       }
@@ -1676,6 +1719,7 @@
         labVpCanvas = el("canvas");
         labHud = el("div", { class: "vp-hud" }, "Initializing...");
         const vpBox = el("div", { class: "canvas-box vp-3d" }, [labVpCanvas, labHud]);
+        labVpBox = vpBox;
 
         vpBox.addEventListener("contextmenu", (e) => e.preventDefault());
         vpBox.addEventListener("mousedown", (e) => {
@@ -1691,27 +1735,6 @@
             if (hit) L.target = hit;
           }
         });
-        window.addEventListener("mousemove", (e) => {
-          const r = vpBox.getBoundingClientRect();
-          if (L.pointer.orbiting) {
-            L.cam.yaw -= (e.clientX - L.pointer.lastX) * 0.008;
-            L.cam.pitch = Math.max(-0.2, Math.min(1.4, L.cam.pitch + (e.clientY - L.pointer.lastY) * 0.008));
-            L.pointer.lastX = e.clientX; L.pointer.lastY = e.clientY;
-            drawLabFrame(); return;
-          }
-          const inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-          if (L.pointer.dragging || (L.targetMode === "follow" && inside)) {
-            if (e.shiftKey && L.pointer.dragging) {
-              if (L.pointer.shiftZRefY == null) { L.pointer.shiftZRefY = e.clientY; L.pointer.shiftZBase = L.target[2]; }
-              L.target[2] = Math.max(0.05, Math.min(1.2, L.pointer.shiftZBase - (e.clientY - L.pointer.shiftZRefY) * 0.004));
-            } else {
-              const cam = getCamBasis(L.cam, r.width, r.height);
-              const hit = intersectZPlane(e.clientX - r.left, e.clientY - r.top, L.target[2], cam);
-              if (hit) L.target = hit;
-            }
-          }
-        });
-        window.addEventListener("mouseup", () => { L.pointer.orbiting = false; L.pointer.dragging = false; });
         vpBox.addEventListener("wheel", (e) => {
           e.preventDefault();
           L.cam.dist = Math.max(0.7, Math.min(4.0, L.cam.dist * (1 + e.deltaY * 0.001)));
@@ -1795,19 +1818,22 @@
           { key: "qf_scale", label: "Terminal Scale (Q_f)", min: 1.0, max: 6.0, step: 0.1 },
         ];
         const sGrid = el("div", { class: "sliders-grid" });
+        labSliderRefs = {};
         for (const sd of sliderDefs) {
           const cur = L.weights[sd.key] != null ? L.weights[sd.key] : sd.min;
           const vSpan = el("span", { class: "slider-val" }, fmtNum(cur));
+          const rIn = el("input", {
+            type: "range", min: String(sd.min), max: String(sd.max), step: String(sd.step), value: String(cur),
+            oninput: (e) => {
+              const v = Number(e.target.value);
+              L.weights[sd.key] = v; vSpan.textContent = fmtNum(v);
+              L.pendingPatch = Object.assign(L.pendingPatch || {}, { weights: Object.assign({}, L.weights) });
+            },
+          });
+          labSliderRefs[sd.key] = { input: rIn, span: vSpan };
           sGrid.appendChild(el("div", { class: "slider-card" }, [
             el("div", { class: "slider-top" }, [el("span", null, sd.label), vSpan]),
-            el("input", {
-              type: "range", min: String(sd.min), max: String(sd.max), step: String(sd.step), value: String(cur),
-              oninput: (e) => {
-                const v = Number(e.target.value);
-                L.weights[sd.key] = v; vSpan.textContent = fmtNum(v);
-                L.pendingPatch = Object.assign(L.pendingPatch || {}, { weights: Object.assign({}, L.weights) });
-              },
-            }),
+            rIn,
           ]));
         }
         container.appendChild(el("div", { class: "panel" }, [
