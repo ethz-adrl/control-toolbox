@@ -18,8 +18,9 @@ An Antigravity plugin bundling **Control Toolbox v4 (`ct`)** domain skills and a
   - `ct_solve_lqr`: Runs continuous `lqr` or discrete `dlqr` via `ct-solve` (or `ct.lqr`/`ct.dlqr` fallback).
   - `ct_solve_lqoc`: Solves bounded finite-horizon `lqoc` problems via `ct-solve` (or `ct.LQOCSolver` fallback).
   - `ct_validate_ode`: Compiles `ct.compile_ode(..., auto_jacobian=True)` and validates dual-number Jacobians against centered finite differences.
-  - `ct_solve_gnms`: Solves finite-horizon nonlinear OCPs via `ct.compile_ode` + `ct.GNMS` with optional state/input bounds.
-  - `ct_solve_dms`: Solves finite-horizon nonlinear OCPs via `ct.compile_ode` + IPOPT `ct.DmsSolver` when `HAS_IPOPT` is true.
+  - `ct_solve_gnms`: Solves finite-horizon nonlinear OCPs via `ct.compile_ode` + `ct.GNMS` with optional state/input bounds and `viz_spec`.
+  - `ct_solve_ilqr`: Solves finite-horizon nonlinear OCPs via `ct.compile_ode` + `ct.ILQR` with optional state/input bounds and `viz_spec`.
+  - `ct_solve_dms`: Solves finite-horizon nonlinear OCPs via `ct.compile_ode` + IPOPT `ct.DmsSolver` with optional state/input bounds and `viz_spec` when `HAS_IPOPT` is true.
   - `ct_solve_robot`: Solves finite-horizon OCP or closed-loop MPC (`ilqr_mpc`, `gnms_mpc`, `ilqr`, `gnms`) on `panda`, `humanoid_dual_arm`, `double_pendulum`, `pendulum`, or `point_mass` with 3D/2D link kinematics.
   - `ct_run_estimation`: Runs `ExtendedKalmanFilter` (`ekf_diff_drive`) or `DisturbanceObserver` (`dob_stiction`) experiments with interactive noise/covariance tuning.
   - `ct_codegen_template`: Emits starter zero-GIL Python (`pendulum`, `cartpole`, `double_pendulum`, `panda_mpc`, `ekf_diff_drive`, `dob_stiction`) or C++20 `ct::MakeAutoDiffOde` templates.

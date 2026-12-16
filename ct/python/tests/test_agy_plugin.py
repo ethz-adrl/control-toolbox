@@ -120,6 +120,7 @@ def test_mcp_handshake_and_offline_tools() -> None:
         "ct_solve_lqoc",
         "ct_validate_ode",
         "ct_solve_gnms",
+        "ct_solve_ilqr",
         "ct_solve_dms",
         "ct_codegen_template",
         "ct_solve_robot",
@@ -133,6 +134,7 @@ def test_mcp_handshake_and_offline_tools() -> None:
         "ct_list_models",
         "ct_solve_lqoc",
         "ct_solve_gnms",
+        "ct_solve_ilqr",
         "ct_solve_dms",
         "ct_solve_robot",
         "ct_run_estimation",
@@ -697,6 +699,29 @@ def test_mcp_viz_spec_port_flows_and_safety() -> None:
                     },
                 },
             },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": {
+                    "name": "ct_solve_ilqr",
+                    "arguments": {
+                        "nx": 2,
+                        "nu": 1,
+                        "body": "dx[0] = (0.3 - 0.5*(x[0] - x[1])) * 0.1; dx[1] = (0.5*(x[0] - x[1]) - u[0]) * 0.1;",
+                        "horizon": 10,
+                        "dt": 0.2,
+                        "x0": [4.5, 1.0],
+                        "Q": [[4.0, 0.0], [0.0, 0.5]],
+                        "R": [[0.2]],
+                        "x_ref": [3.2, 2.6],
+                        "u_ref": [0.3],
+                        "u_lb": [0.0],
+                        "u_ub": [2.0],
+                        "viz_spec": viz,
+                    },
+                },
+            },
         ],
         entrypoint=LAUNCH_PY,
     )
@@ -710,3 +735,11 @@ def test_mcp_viz_spec_port_flows_and_safety() -> None:
 
     assert by_id[3]["result"]["isError"] is True
     assert by_id[4]["result"]["structuredContent"]["viz_spec_attached"] is False
+
+    sc5 = by_id[5]["result"]["structuredContent"]
+    assert sc5["kind"] == "ilqr"
+    assert sc5["converged"] is True
+    assert sc5["viz_spec_attached"] is True
+    assert len(sc5["x_trajectory"]) == 11
+    assert len(sc5["u_trajectory"]) == 10
+    assert len(sc5["port_flows"]["Q_aw"]) == 11

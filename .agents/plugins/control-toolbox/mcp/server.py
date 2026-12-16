@@ -470,12 +470,12 @@ def _tool_validate_ode(args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
-    """Solve a nonlinear optimal control problem using compile_ode + ct.GNMS."""
-    _require_ct_python("ct_solve_gnms")
+def _setup_compiled_ocp(args: dict[str, Any], tool_name: str) -> tuple[Any, ...]:
+    """Validate nonlinear ODE OCP arguments, compile dynamics, and construct CostModel + bounds."""
+    _require_ct_python(tool_name)
     assert _ct is not None and _np is not None
 
-    nx, nu, body, integrator, substeps, dt, ode_kw = _compile_ode_kwargs(args)
+    nx, nu, body, _integrator, substeps, dt, ode_kw = _compile_ode_kwargs(args)
     horizon = int(args["horizon"])
     if not (1 <= horizon <= 2000):
         raise ValueError("horizon must be an integer in [1, 2000]")
@@ -496,6 +496,45 @@ def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
     if x_ref.shape != (nx,) or u_ref.shape != (nu,):
         raise ValueError("x_ref / u_ref shapes must match (nx,) / (nu,)")
 
+    ode = _ct.compile_ode(nx=nx, nu=nu, body=body, auto_jacobian=True, **ode_kw)
+    dyn = ode.as_discrete_dynamics(dt=dt, substeps=substeps)
+    cost = _ct.CostModel.quadratic(Q, R, Qf, x_ref, u_ref)
+
+    has_u_bnds = "u_lb" in args or "u_ub" in args
+    ul = _np.asarray(args.get("u_lb", _np.full(nu, -1e12)), dtype=float) if has_u_bnds else _np.full(nu, -1e12)
+    uu = _np.asarray(args.get("u_ub", _np.full(nu, 1e12)), dtype=float) if has_u_bnds else _np.full(nu, 1e12)
+    has_x_bnds = "x_lb" in args or "x_ub" in args
+    xl = _np.asarray(args.get("x_lb", _np.full(nx, -1e12)), dtype=float) if has_x_bnds else _np.full(nx, -1e12)
+    xu = _np.asarray(args.get("x_ub", _np.full(nx, 1e12)), dtype=float) if has_x_bnds else _np.full(nx, 1e12)
+
+    return horizon, dt, dyn, cost, x0, u_ref, ul, uu, xl, xu, has_u_bnds, has_x_bnds
+
+
+def _rollout_initial_guess(
+    dyn: Any, x0: Any, u_init: Any, horizon: int, dt: float, xl: Any, xu: Any
+) -> tuple[list[Any], list[Any]]:
+    """Generate a defect-free forward rollout warm start, falling back cleanly on divergence."""
+    assert _np is not None
+    u_guess = [u_init.copy() for _ in range(horizon)]
+    x_guess = [x0.copy()]
+    xk = x0.copy()
+    for k in range(horizon):
+        try:
+            xk = _np.asarray(dyn.evaluate(k * dt, xk, u_init), dtype=float)
+            if not _np.all(_np.isfinite(xk)) or float(_np.linalg.norm(xk)) > 1e5:
+                raise ValueError("diverged")
+            x_guess.append(_np.clip(xk, xl, xu))
+        except Exception:
+            x_clipped = _np.clip(x0.copy(), xl, xu)
+            return [x0.copy()] + [x_clipped.copy() for _ in range(horizon)], u_guess
+    return x_guess, u_guess
+
+
+def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
+    """Solve a nonlinear optimal control problem using compile_ode + ct.GNMS."""
+    horizon, dt, dyn, cost, x0, u_ref, ul, uu, xl, xu, has_u, has_x = _setup_compiled_ocp(args, "ct_solve_gnms")
+    assert _ct is not None and _np is not None
+
     mode = str(args.get("mode", "offline")).lower()
     if mode == "offline":
         opts = _ct.GNMSOptions.offline()
@@ -510,42 +549,14 @@ def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
         opts.max_iterations = int(args["max_iterations"])
     opts.num_threads = int(args.get("num_threads", 1))
 
-    ode = _ct.compile_ode(nx=nx, nu=nu, body=body, auto_jacobian=True, **ode_kw)
-    dyn = ode.as_discrete_dynamics(dt=dt, substeps=substeps)
-    cost = _ct.CostModel.quadratic(Q, R, Qf, x_ref, u_ref)
     gnms = _ct.GNMS(dyn, cost, horizon, dt, opts)
-
-    if "u_lb" in args or "u_ub" in args:
-        ul = _np.asarray(args.get("u_lb", _np.full(nu, -1e12)), dtype=float)
-        uu = _np.asarray(args.get("u_ub", _np.full(nu, 1e12)), dtype=float)
+    if has_u:
         gnms.set_input_bounds(ul, uu)
-    else:
-        ul, uu = _np.full(nu, -1e12), _np.full(nu, 1e12)
-    if "x_lb" in args or "x_ub" in args:
-        xl = _np.asarray(args.get("x_lb", _np.full(nx, -1e12)), dtype=float)
-        xu = _np.asarray(args.get("x_ub", _np.full(nx, 1e12)), dtype=float)
+    if has_x:
         gnms.set_state_bounds(xl, xu)
-    else:
-        xl, xu = _np.full(nx, -1e12), _np.full(nx, 1e12)
 
     u_init = _np.clip(u_ref.copy(), ul, uu)
-    u_guess = [u_init.copy() for _ in range(horizon)]
-    x_guess = [x0.copy()]
-    xk = x0.copy()
-    rollout_ok = True
-    for k in range(horizon):
-        try:
-            xk = _np.asarray(dyn.evaluate(k * dt, xk, u_init), dtype=float)
-            if not _np.all(_np.isfinite(xk)) or float(_np.linalg.norm(xk)) > 1e5:
-                rollout_ok = False
-                break
-            x_guess.append(_np.clip(xk, xl, xu))
-        except Exception:
-            rollout_ok = False
-            break
-    if not rollout_ok:
-        x_clipped = _np.clip(x0.copy(), xl, xu)
-        x_guess = [x0.copy()] + [x_clipped.copy() for _ in range(horizon)]
+    x_guess, u_guess = _rollout_initial_guess(dyn, x0, u_init, horizon, dt, xl, xu)
     gnms.set_initial_guess(x_guess, u_guess)
 
     t0 = time.perf_counter()
@@ -568,33 +579,48 @@ def _tool_solve_gnms(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _tool_solve_ilqr(args: dict[str, Any]) -> dict[str, Any]:
+    """Solve a nonlinear optimal control problem using compile_ode + ct.ILQR."""
+    horizon, dt, dyn, cost, x0, u_ref, ul, uu, xl, xu, has_u, has_x = _setup_compiled_ocp(args, "ct_solve_ilqr")
+    assert _ct is not None and _np is not None
+
+    opts = _ct.ILQROptions()
+    if "max_iterations" in args and args["max_iterations"] is not None:
+        opts.max_iterations = int(args["max_iterations"])
+
+    ilqr = _ct.ILQR(dyn, cost, horizon, dt, opts)
+    if has_u:
+        ilqr.set_input_bounds(ul, uu)
+    if has_x:
+        ilqr.set_state_bounds(xl, xu)
+
+    u_init = _np.clip(u_ref.copy(), ul, uu)
+    ilqr.set_initial_guess([u_init.copy() for _ in range(horizon)])
+
+    t0 = time.perf_counter()
+    res, _pol = ilqr.solve(x0)
+    solve_ms = (time.perf_counter() - t0) * 1000.0
+
+    return {
+        "backend": "ct.python",
+        "converged": bool(res.converged),
+        "iterations": int(res.iterations),
+        "initial_cost": float(res.initial_cost),
+        "final_cost": float(res.final_cost),
+        "final_step_norm": float(res.final_step_norm),
+        "max_constraint_violation": float(res.max_constraint_violation),
+        "solve_time_ms": round(solve_ms, 3),
+        "x_trajectory": [_np.asarray(v).tolist() for v in ilqr.x_trajectory],
+        "u_trajectory": [_np.asarray(v).tolist() for v in ilqr.u_trajectory],
+    }
+
+
 def _tool_solve_dms(args: dict[str, Any]) -> dict[str, Any]:
     """Solve a nonlinear finite-horizon OCP with compile_ode + IPOPT DmsSolver."""
-    _require_ct_python("ct_solve_dms")
+    horizon, dt, dyn, cost, x0, _u_ref, ul, uu, xl, xu, has_u, has_x = _setup_compiled_ocp(args, "ct_solve_dms")
     assert _ct is not None and _np is not None
     if not getattr(_ct, "HAS_IPOPT", False):
         raise RuntimeError("Python ct module was built without IPOPT (HAS_IPOPT=False).")
-
-    nx, nu, body, integrator, substeps, dt, ode_kw = _compile_ode_kwargs(args)
-    horizon = int(args["horizon"])
-    if not (1 <= horizon <= 2000):
-        raise ValueError("horizon must be an integer in [1, 2000]")
-
-    x0 = _np.asarray(args["x0"], dtype=float)
-    Q = _np.asarray(args["Q"], dtype=float)
-    R = _np.asarray(args["R"], dtype=float)
-    Qf = _np.asarray(args.get("Qf", Q), dtype=float)
-    x_ref = _np.asarray(args.get("x_ref", _np.zeros(nx)), dtype=float)
-    u_ref = _np.asarray(args.get("u_ref", _np.zeros(nu)), dtype=float)
-
-    if x0.shape != (nx,):
-        raise ValueError(f"x0 must have shape ({nx},)")
-    if Q.shape != (nx, nx) or Qf.shape != (nx, nx):
-        raise ValueError(f"Q and Qf must have shape ({nx}, {nx})")
-    if R.shape != (nu, nu):
-        raise ValueError(f"R must have shape ({nu}, {nu})")
-    if x_ref.shape != (nx,) or u_ref.shape != (nu,):
-        raise ValueError("x_ref / u_ref shapes must match (nx,) / (nu,)")
 
     opts = _ct.DmsOptions()
     opts.print_level = 0
@@ -608,18 +634,10 @@ def _tool_solve_dms(args: dict[str, Any]) -> dict[str, Any]:
     else:
         raise ValueError("hessian_mode must be 'exact' or 'lbfgs'")
 
-    ode = _ct.compile_ode(nx=nx, nu=nu, body=body, auto_jacobian=True, **ode_kw)
-    dyn = ode.as_discrete_dynamics(dt=dt, substeps=substeps)
-    cost = _ct.CostModel.quadratic(Q, R, Qf, x_ref, u_ref)
     dms = _ct.DmsSolver(dyn, cost, horizon, dt, opts)
-
-    if "u_lb" in args or "u_ub" in args:
-        ul = _np.asarray(args.get("u_lb", _np.full(nu, -1e12)), dtype=float)
-        uu = _np.asarray(args.get("u_ub", _np.full(nu, 1e12)), dtype=float)
+    if has_u:
         dms.set_input_bounds(ul, uu)
-    if "x_lb" in args or "x_ub" in args:
-        xl = _np.asarray(args.get("x_lb", _np.full(nx, -1e12)), dtype=float)
-        xu = _np.asarray(args.get("x_ub", _np.full(nx, 1e12)), dtype=float)
+    if has_x:
         dms.set_state_bounds(xl, xu)
 
     t0 = time.perf_counter()
@@ -978,6 +996,56 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "ct_solve_ilqr",
+        "description": "Solve a nonlinear finite-horizon optimal control problem with ct.compile_ode + ct.ILQR (single-shooting DDP) and optional state/input box bounds.",
+        "inputSchema": {
+            "type": "object",
+            "required": ["nx", "nu", "body", "horizon", "dt", "x0", "Q", "R"],
+            "properties": {
+                "nx": {"type": "integer", "minimum": 1, "maximum": 64},
+                "nu": {"type": "integer", "minimum": 1, "maximum": 64},
+                "body": {"type": "string"},
+                "integrator": {
+                    "type": "string",
+                    "enum": ["rk4", "semi_implicit", "implicit", "ode45"],
+                    "default": "rk4",
+                },
+                "substeps": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1},
+                "preamble": {"type": "string", "default": ""},
+                "nq": {"type": "integer", "minimum": 1},
+                "velocity_is_qdot": {"type": "boolean", "default": False},
+                "horizon": {"type": "integer", "minimum": 1, "maximum": 2000},
+                "dt": {"type": "number"},
+                "x0": {"type": "array", "items": {"type": "number"}},
+                "Q": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "R": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "Qf": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}},
+                "x_ref": {"type": "array", "items": {"type": "number"}},
+                "u_ref": {"type": "array", "items": {"type": "number"}},
+                "u_lb": {"type": "array", "items": {"type": "number"}},
+                "u_ub": {"type": "array", "items": {"type": "number"}},
+                "x_lb": {"type": "array", "items": {"type": "number"}},
+                "x_ub": {"type": "array", "items": {"type": "number"}},
+                "max_iterations": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "viz_spec": {
+                    "type": "object",
+                    "description": (
+                        "Optional UI labeling & flow-graph spec for non-robot ODEs: "
+                        "{title?, state_labels?: string[], input_labels?: string[], "
+                        "nodes?: [{id, label, kind?: 'source'|'storage'|'sink', state_idx?, input_idx?, unit?, bounds?: [min,max], subtitle?}], "
+                        "ports?: [{id?, from, to, expr, unit?, label?}]}. "
+                        "Port expr uses x[i], u[i], arithmetic, and pure math functions."
+                    ),
+                    "additionalProperties": True,
+                },
+            },
+            "additionalProperties": False,
+        },
+        "_meta": {
+            "ui": {"resourceUri": VIEWER_URI, "visibility": ["model", "app"]},
+        },
+    },
+    {
         "name": "ct_solve_dms",
         "description": "Solve a nonlinear finite-horizon optimal control problem with ct.compile_ode + IPOPT DmsSolver and optional state/input box bounds.",
         "inputSchema": {
@@ -1185,6 +1253,7 @@ HANDLERS = {
     "ct_solve_lqoc": _tool_solve_lqoc,
     "ct_validate_ode": _tool_validate_ode,
     "ct_solve_gnms": _tool_solve_gnms,
+    "ct_solve_ilqr": _tool_solve_ilqr,
     "ct_solve_dms": _tool_solve_dms,
     "ct_codegen_template": _tool_codegen_template,
     "ct_solve_robot": _tool_solve_robot,
@@ -1207,8 +1276,11 @@ def _structured_content(name: str, data: dict[str, Any], args: dict[str, Any]) -
         return {"kind": "models", **data}
     if name in ("ct_solve_robot", "ct_run_estimation"):
         return data
-    if name in ("ct_solve_lqoc", "ct_solve_gnms", "ct_solve_dms"):
-        kind = "lqoc" if name == "ct_solve_lqoc" else ("dms" if name == "ct_solve_dms" else "gnms")
+    if name in ("ct_solve_lqoc", "ct_solve_gnms", "ct_solve_ilqr", "ct_solve_dms"):
+        kind = (
+            "lqoc" if name == "ct_solve_lqoc"
+            else ("dms" if name == "ct_solve_dms" else ("ilqr" if name == "ct_solve_ilqr" else "gnms"))
+        )
         out: dict[str, Any] = {
             "kind": kind,
             **data,

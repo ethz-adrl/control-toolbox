@@ -432,7 +432,7 @@
           state.estData = payload;
           state.activeTab = "estimation";
         }
-        if (payload.kind === "gnms" || payload.kind === "lqoc" || payload.kind === "dms" ||
+        if (payload.kind === "gnms" || payload.kind === "ilqr" || payload.kind === "lqoc" || payload.kind === "dms" ||
             payload.kind === "robot" || Array.isArray(payload.x_trajectory) || Array.isArray(payload.dx)) {
           state.trajData = normalizeTrajectory(payload);
           state.mutedX.clear();
@@ -450,8 +450,9 @@
       function normalizeTrajectory(raw) {
         const isLqoc = raw.kind === "lqoc" || (Array.isArray(raw.dx) && !Array.isArray(raw.x_trajectory));
         const isDms = raw.kind === "dms";
+        const isIlqr = raw.kind === "ilqr";
         const isRobot = raw.kind === "robot";
-        const kind = isLqoc ? "lqoc" : (isDms ? "dms" : (isRobot ? "robot" : "gnms"));
+        const kind = isLqoc ? "lqoc" : (isDms ? "dms" : (isIlqr ? "ilqr" : (isRobot ? "robot" : "gnms")));
         const xTraj = isLqoc ? (raw.dx || []) : (raw.x_trajectory || []);
         const uTraj = isLqoc ? (raw.du || []) : (raw.u_trajectory || []);
         const dt = typeof raw.dt === "number" && raw.dt > 0 ? raw.dt : 0.02;
@@ -462,7 +463,7 @@
             ? "LQOCSolver Trajectory"
             : (isRobot
               ? `${raw.display || raw.robot} (${raw.solver || "MPC"})`
-              : (isDms ? `DMS (${raw.hessian_mode || "exact"} IPOPT) Trajectory` : `GNMS (${raw.mode || "offline"}) Trajectory`))),
+              : (isDms ? `DMS (${raw.hessian_mode || "exact"} IPOPT) Trajectory` : (isIlqr ? "ILQR Trajectory" : `GNMS (${raw.mode || "offline"}) Trajectory`)))),
           backend: raw.backend || "ct",
           converged: Boolean(raw.converged),
           iterations: raw.iterations != null ? raw.iterations : null,
@@ -944,7 +945,7 @@
         const d = state.trajData;
         if (!d || !d.solveArgs || state.busy) return;
         const toolName = d.kind === "lqoc" ? "ct_solve_lqoc"
-          : (d.kind === "dms" ? "ct_solve_dms" : (d.kind === "robot" ? "ct_solve_robot" : "ct_solve_gnms"));
+          : (d.kind === "dms" ? "ct_solve_dms" : (d.kind === "ilqr" ? "ct_solve_ilqr" : (d.kind === "robot" ? "ct_solve_robot" : "ct_solve_gnms")));
         const nextArgs = Object.assign({}, d.solveArgs, argsPatch);
         state.busy = true; state.statusMsg = "Running " + toolName + "..."; render();
         try {
@@ -1197,7 +1198,7 @@
         if (!d) {
           container.appendChild(el("div", { class: "panel empty" }, [
             el("div", { style: "font-weight:600;margin-bottom:6px;" }, "No trajectory loaded yet"),
-            el("div", null, "Ask the agent to run ct_solve_robot / ct_solve_gnms / ct_solve_dms, or open MPC Lab (3D) to run live."),
+            el("div", null, "Ask the agent to run ct_solve_robot / ct_solve_gnms / ct_solve_ilqr / ct_solve_dms, or open MPC Lab (3D) to run live."),
           ]));
           return;
         }
@@ -1305,7 +1306,7 @@
 
         if (!d.vizSpec && !d.kinematics && nx >= 3) {
           container.appendChild(el("div", { class: "muted-text", style: "font-size:11px;padding:2px 2px 0;" },
-            "Tip: pass viz_spec (state_labels/input_labels or nodes/ports) on ct_solve_gnms / ct_solve_dms to label plots and render a synchronized flow graph."));
+            "Tip: pass viz_spec (state_labels/input_labels or nodes/ports) on ct_solve_gnms / ct_solve_ilqr / ct_solve_dms to label plots and render a synchronized flow graph."));
         }
 
         if (d.solveArgs && (state.hostCaps.serverTools || !state.connected)) {
