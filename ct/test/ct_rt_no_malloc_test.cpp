@@ -777,9 +777,10 @@ TEST(RealtimeNoMallocTest, TaskSpacePoseZeroAlloc) {
   {
     RealtimeNoMallocGuard guard;
     for (int i = 0; i < 10; ++i) {
-      volatile double v = cost.EvaluateStage(i, 0.1 * i, x, u);
-      v += cost.EvaluateTerminal(0.1 * i, x);
-      (void)v;
+      const double v = cost.EvaluateStage(i, 0.1 * i, x, u) +
+                       cost.EvaluateTerminal(0.1 * i, x);
+      volatile double sink = v;
+      (void)sink;
       cost.QuadraticizeStage(i, 0.1 * i, x, u, MatrixRef(Q), MatrixRef(R),
                              MatrixRef(P), VectorRef(q), VectorRef(r));
       cost.QuadraticizeTerminal(0.1 * i, x, MatrixRef(Qf), VectorRef(qf));

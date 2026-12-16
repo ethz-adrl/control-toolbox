@@ -6,7 +6,6 @@ on:
       - master
       - main
       - v4*
-      - macos-support
   pull_request:
   workflow_dispatch:
 
