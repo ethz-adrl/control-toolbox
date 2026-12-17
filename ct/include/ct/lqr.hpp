@@ -22,7 +22,8 @@ struct LqrResult {
 ///   A^T P + P A - (P B + N) R^-1 (B^T P + N^T) + Q = 0
 ///   K = R^-1 (B^T P + N^T), u = -K * x.
 /// Uses Hamiltonian Matrix Sign iteration with pre-allocated workspaces so
-/// Solve() performs zero heap allocations once Resize(nx, nu) has been called.
+/// steady-state solves perform zero heap allocations once Resize(nx, nu) has
+/// been called (Schur fallback may allocate on borderline cases).
 class CARE {
  public:
   struct Options {
@@ -37,6 +38,7 @@ class CARE {
   void Resize(int nx, int nu);
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] int last_iterations() const { return last_iterations_; }
 
   bool Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
              const ConstMatrixRef& Q, const ConstMatrixRef& R, MatrixRef K,
@@ -65,10 +67,12 @@ class CARE {
 
   mutable int nx_ = 0;
   mutable int nu_ = 0;
+  mutable int last_iterations_ = 0;
 
   mutable Matrix A_eff_;
   mutable Matrix Q_eff_;
   mutable Matrix Q_sym_;
+  mutable Matrix R_sym_;
   mutable Matrix R_inv_B_T_;
   mutable Matrix R_inv_N_T_;
   mutable Matrix S_;
@@ -116,6 +120,7 @@ class DARE {
   void Resize(int nx, int nu);
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
+  [[nodiscard]] int last_iterations() const { return last_iterations_; }
 
   bool Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
              const ConstMatrixRef& Q, const ConstMatrixRef& R, MatrixRef K,
@@ -149,12 +154,14 @@ class DARE {
                            const ConstMatrixRef& Q, const ConstMatrixRef& R,
                            const ConstMatrixRef* N, MatrixRef K, MatrixRef P,
                            const Options& opts) const;
-  void ComputeGainFromP(const ConstMatrixRef& A, const ConstMatrixRef& B,
-                        const ConstMatrixRef& R, const ConstMatrixRef* N,
-                        const ConstMatrixRef& P, MatrixRef K, double reg) const;
+  bool ComputeGainFromP(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                        const ConstMatrixRef& R_reg, const ConstMatrixRef* N,
+                        const ConstMatrixRef& P, MatrixRef K) const;
 
   mutable int nx_ = 0;
   mutable int nu_ = 0;
+  mutable int last_iterations_ = 0;
+  mutable Matrix R_reg_;
 
   // Value-iteration + gain scratch
   mutable Matrix A_cl_;
@@ -174,11 +181,9 @@ class DARE {
   mutable Matrix Gk_next_;
   mutable Matrix Hk_next_;
   mutable Matrix W1_;
-  mutable Matrix W2_;
   mutable Matrix LU_W1_;
   mutable Matrix invW1_Ak_;
   mutable Matrix invW1_Gk_;
-  mutable Matrix W2_solve_;
   mutable Matrix R_inv_B_T_;
   mutable Matrix R_inv_N_T_;
   mutable Matrix A_eff_;

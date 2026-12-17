@@ -2206,5 +2206,182 @@ TEST(Issue226BatchBTest, DynamicsIntegratorsFiltersAndGeometryFixes) {
   EXPECT_NO_THROW((void)PlaneEstimator::Estimate(tiny_pts));
 }
 
+TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
+  // #20: CostTerm::Custom with nu == 0 must work without Eigen size assertion.
+  CostTerm x_only = CostTerm::Custom(
+      2, 0, [](double, const ConstVectorRef& x, const ConstVectorRef&) {
+        return 0.5 * x.squaredNorm();
+      });
+  CostModel cm_comp = CostModel::Composite(2, 1);
+  cm_comp.AddStageTerm(x_only);
+  cm_comp.Resize(2, 1, 2);
+  Matrix Q2(2, 2), R1(1, 1), P12(1, 2);
+  Vector q2(2), r1(1);
+  cm_comp.QuadraticizeStage(0, 0.0, Vector::Ones(2), Vector::Ones(1), Q2, R1,
+                            P12, q2, r1);
+  EXPECT_NEAR(q2(0), 1.0, 1e-4);
+
+  // #54: Asymmetric 3x3 TaskSpacePosition weight symmetrization.
+  Matrix W_asym(3, 3);
+  W_asym << 2.0, 4.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0;
+  CostTerm ts_asym = CostTerm::TaskSpacePosition(
+      3, 1,
+      [](const ConstVectorRef& x, VectorRef p, MatrixRef J) {
+        p = x;
+        J.setIdentity();
+      },
+      W_asym, Vector::Zero(3));
+  Matrix Q3(3, 3), R3(1, 1), P3(1, 3);
+  Vector q3(3), r3(1);
+  Vector x3(3);
+  x3 << 1.0, 2.0, 0.0;
+  ts_asym.QuadraticizeStage(0.0, x3, Vector::Zero(1), Q3, R3, P3, q3, r3);
+  EXPECT_DOUBLE_EQ(Q3(0, 1), 2.0);
+  EXPECT_DOUBLE_EQ(Q3(1, 0), 2.0);
+
+  // #85: TimeActivation::Periodic duty=1.0 never returns inactive_weight.
+  TimeActivation per_full = TimeActivation::Periodic(1.0, 1.0, 0.0, 1.0, 0.0);
+  EXPECT_DOUBLE_EQ(per_full.Eval(-1e-17), 1.0);
+  EXPECT_DOUBLE_EQ(per_full.Eval(1.0), 1.0);
+
+  // #52: ConstraintSet AL equality Gauss-Newton Hessian when lam + rho*(g-b)==0.
+  ConstraintSet cs_eq;
+  cs_eq.AddPathConstraint(
+      1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef g) {
+        g(0) = x(0);
+      },
+      Vector::Zero(1), Vector::Zero(1),
+      [](double, const ConstVectorRef&, const ConstVectorRef&, MatrixRef C,
+         MatrixRef D) {
+        C(0, 0) = 1.0;
+        D.setZero();
+      });
+  cs_eq.Resize(1, 1, 2);
+  Matrix Q_eq = Matrix::Zero(1, 1), R_eq = Matrix::Zero(1, 1),
+         P_eq = Matrix::Zero(1, 1);
+  Vector q_eq = Vector::Zero(1), r_eq = Vector::Zero(1);
+  cs_eq.AddAugmentedLagrangianStageQuad(0, 0.0, 10.0, Vector::Zero(1),
+                                       Vector::Zero(1), Q_eq, R_eq, P_eq,
+                                       q_eq, r_eq);
+  EXPECT_DOUBLE_EQ(Q_eq(0, 0), 10.0);
+
+  // #53: CARE unsymmetrized R uses symmetric part.
+  Matrix A_c = Matrix::Zero(1, 1), B_c = Matrix::Ones(1, 1),
+         Q_c = Matrix::Ones(1, 1);
+  Matrix R_c_asym(2, 2);
+  R_c_asym << 2.0, 2.0, 0.0, 2.0;  // sym = [[2,1],[1,2]] (SPD!), lower = [[2,0],[0,2]]
+  Matrix B2_c(1, 2);
+  B2_c << 1.0, 0.0;
+  Matrix K2_c(2, 1), P1_c(1, 1);
+  CARE care(1, 2);
+  ASSERT_TRUE(care.Solve(A_c, B2_c, Q_c, R_c_asym, K2_c, P1_c));
+  Matrix R_c_sym = 0.5 * (R_c_asym + R_c_asym.transpose());
+  Matrix K2_ref(2, 1), P1_ref(1, 1);
+  ASSERT_TRUE(care.Solve(A_c, B2_c, Q_c, R_c_sym, K2_ref, P1_ref));
+  EXPECT_LT((K2_c - K2_ref).cwiseAbs().maxCoeff(), 1e-10);
+
+  // #25: DARE r_regularization consistent in Doubling & ValueIteration even
+  // with R = 0.
+  DARE dare(1, 1);
+  DARE::Options d_opts;
+  d_opts.r_regularization = 0.25;
+  Matrix Kd_doub(1, 1), Pd_doub(1, 1), Kd_vi(1, 1), Pd_vi(1, 1);
+  ASSERT_TRUE(dare.Solve(Matrix::Ones(1, 1), Matrix::Ones(1, 1),
+                         Matrix::Ones(1, 1), Matrix::Zero(1, 1), Kd_doub,
+                         Pd_doub, d_opts));
+  d_opts.method = DARE::Method::kValueIteration;
+  ASSERT_TRUE(dare.Solve(Matrix::Ones(1, 1), Matrix::Ones(1, 1),
+                         Matrix::Ones(1, 1), Matrix::Zero(1, 1), Kd_vi, Pd_vi,
+                         d_opts));
+  EXPECT_NEAR(Pd_doub(0, 0), Pd_vi(0, 0), 1e-8);
+  EXPECT_NEAR(Kd_doub(0, 0), Kd_vi(0, 0), 1e-8);
+
+  // #21-#24, #55, #57: LQOC & HPIPM fixes.
+  if (LQOCSolver::HasHpipmSupport()) {
+    LQOCProblem prob;
+    prob.Resize(1, 1, 2, 0);
+    for (int k = 0; k <= 2; ++k) {
+      prob.Q[k] << 1.0;
+      prob.q[k] << 0.0;
+    }
+    for (int k = 0; k < 2; ++k) {
+      prob.A[k] << 1.0;
+      prob.B[k] << 1.0;
+      prob.b[k] << 0.0;
+      prob.R[k] << 1.0;
+      prob.r[k] << 1.0;
+    }
+    LQOCSolver ric_s, hp_s;
+    LQOCSolver::Options o_r, o_h;
+    o_r.backend = LQOCSolver::Backend::kRiccati;
+    o_h.backend = LQOCSolver::Backend::kHpipm;
+    o_r.regularization = 10.0;
+    o_h.regularization = 10.0;
+    ric_s.SetOptions(o_r);
+    hp_s.SetOptions(o_h);
+    LQOCProblem::Solution s_r, s_h;
+    s_r.Resize(1, 1, 2);
+    s_h.Resize(1, 1, 2);
+    ASSERT_TRUE(ric_s.Solve(prob, s_r));
+    ASSERT_TRUE(hp_s.Solve(prob, s_h));
+    // #21: regularization adds only to R[k].
+    EXPECT_NEAR(s_h.du[0](0), s_r.du[0](0), 1e-5);
+    // #23: lam[0] matches Riccati lam[0].
+    EXPECT_NEAR(s_h.lam[0](0), s_r.lam[0](0), 1e-5);
+
+    // #22: freeze_allocations survives has_general_constraints toggling.
+    LQOCProblem p_gen;
+    p_gen.Resize(1, 1, 2, 1);
+    for (int k = 0; k <= 2; ++k) {
+      p_gen.Q[k] << 1.0;
+      p_gen.C[k] << 1.0;
+      p_gen.d_lb[k] << -5.0;
+      p_gen.d_ub[k] << 5.0;
+    }
+    for (int k = 0; k < 2; ++k) {
+      p_gen.A[k] << 1.0;
+      p_gen.B[k] << 1.0;
+      p_gen.R[k] << 1.0;
+      p_gen.D[k] << 1.0;
+    }
+    p_gen.has_general_constraints = true;
+    LQOCSolver hp_freeze;
+    LQOCSolver::Options o_f;
+    o_f.backend = LQOCSolver::Backend::kHpipm;
+    o_f.freeze_allocations = true;
+    hp_freeze.SetOptions(o_f);
+    hp_freeze.Resize(1, 1, 2, 1);
+    LQOCProblem::Solution s_f;
+    s_f.Resize(1, 1, 2);
+    EXPECT_TRUE(hp_freeze.Solve(p_gen, s_f));
+    p_gen.has_general_constraints = false;
+    EXPECT_TRUE(hp_freeze.Solve(p_gen, s_f));
+    p_gen.has_general_constraints = true;
+    EXPECT_TRUE(hp_freeze.Solve(p_gen, s_f));
+
+    // #24: N == 1 with active terminal state bound yields accurate L[0].
+    LQOCProblem p1;
+    p1.Resize(1, 1, 1, 0);
+    p1.Q[0] << 1.0;
+    p1.Q[1] << 0.0;
+    p1.A[0] << 1.0;
+    p1.B[0] << 1.0;
+    p1.b[0] << 1.0;
+    p1.R[0] << 1.0;
+    p1.has_x_bounds = true;
+    p1.dx_lb[1] << -0.5;
+    p1.dx_ub[1] << 0.0;  // active upper bound at x_1 = 0 => dx_1 = -dx_0
+    LQOCSolver s1;
+    LQOCSolver::Options o1;
+    o1.backend = LQOCSolver::Backend::kHpipm;
+    s1.SetOptions(o1);
+    LQOCProblem::Solution sol1;
+    sol1.Resize(1, 1, 1);
+    ASSERT_TRUE(s1.Solve(p1, sol1));
+    EXPECT_NEAR(sol1.L[0](0, 0), -1.0, 1e-4);
+  }
+}
+
 }  // namespace
 }  // namespace ct

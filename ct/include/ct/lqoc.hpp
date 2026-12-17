@@ -166,6 +166,7 @@ class LQOCSolver {
   std::vector<std::vector<std::int8_t>> box_act_;
   std::vector<Vector> box_lb_;
   std::vector<Vector> box_ub_;
+  std::vector<Vector> box_local_reg_;
   std::vector<Vector> box_delta_lb_;
   std::vector<Vector> box_delta_ub_;
   Vector box_delta_x_;
