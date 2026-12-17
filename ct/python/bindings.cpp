@@ -320,9 +320,11 @@ NB_MODULE(_ct, m) {
            "Update PID gains and saturation limits.")
       .def("set_setpoint", &ct::PID::SetSetpoint, "state"_a,
            "derivative"_a = 0.0, "Set desired target state and velocity.")
-      .def("reset", &ct::PID::Reset, "initial_state"_a = 0.0,
-           "initial_integral"_a = 0.0,
+      .def("reset", nb::overload_cast<>(&ct::PID::Reset),
            "Reset integrator and finite-difference state.")
+      .def("reset", nb::overload_cast<double, double>(&ct::PID::Reset),
+           "initial_state"_a, "initial_integral"_a = 0.0,
+           "Reset integrator and finite-difference state with initial values.")
       .def("compute", &ct::PID::Compute, "state"_a, "derivative"_a,
            "dt"_a = -1.0, "Compute control from measured state and derivative.")
       .def("compute_from_state", &ct::PID::ComputeFromState, "state"_a,

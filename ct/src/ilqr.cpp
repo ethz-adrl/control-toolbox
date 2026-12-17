@@ -9,7 +9,7 @@ namespace ct {
 
 namespace {
 
-void SymmetrizeHessian(MatrixRef H) { H = 0.5 * (H + H.transpose()); }
+void SymmetrizeHessian(MatrixRef H) { detail::SymmetrizeInPlace(H); }
 
 }  // namespace
 

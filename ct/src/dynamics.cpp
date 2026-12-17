@@ -37,8 +37,9 @@ void FiniteDiffLinearizer::Resize(int nx, int nu, int ny) {
 }
 
 void FiniteDiffLinearizer::set_eps(double eps) {
-  if (eps <= 0.0) {
-    throw std::invalid_argument("FiniteDiffLinearizer eps must be > 0");
+  if (!std::isfinite(eps) || eps <= 0.0) {
+    throw std::invalid_argument(
+        "FiniteDiffLinearizer eps must be finite and > 0");
   }
   eps_ = eps;
 }
@@ -494,6 +495,9 @@ std::pair<ContinuousOdeFn, LinearizeFn> LoadCOdeAndJacobian(
 }
 
 bool FactorizeLUInPlace(Matrix& m, std::vector<int>& piv) {
+  if (!m.allFinite()) {
+    return false;
+  }
   const int n = static_cast<int>(m.rows());
   for (int k = 0; k < n; ++k) {
     int pivot_row = k;
@@ -902,12 +906,13 @@ void ImplicitEulerIntegrator::SetOptions(const Options& opts) {
     throw std::invalid_argument(
         "ImplicitEulerIntegrator max_newton_iters must be > 0");
   }
-  if (opts.newton_tol <= 0.0) {
+  if (!std::isfinite(opts.newton_tol) || opts.newton_tol <= 0.0) {
     throw std::invalid_argument(
-        "ImplicitEulerIntegrator newton_tol must be > 0");
+        "ImplicitEulerIntegrator newton_tol must be finite and > 0");
   }
-  if (opts.fd_eps <= 0.0) {
-    throw std::invalid_argument("ImplicitEulerIntegrator fd_eps must be > 0");
+  if (!std::isfinite(opts.fd_eps) || opts.fd_eps <= 0.0) {
+    throw std::invalid_argument(
+        "ImplicitEulerIntegrator fd_eps must be finite and > 0");
   }
   opts_ = opts;
   fd_.set_eps(opts_.fd_eps);
@@ -964,7 +969,7 @@ void ImplicitEulerIntegrator::SolveSubstep(double t_cur, double h,
       alpha *= 0.5;
     }
     if (!accepted) {
-      x_next_.noalias() -= 0.1 * delta_;
+      break;
     }
   }
   x_io = x_next_;
@@ -1026,12 +1031,14 @@ void ImplicitEulerIntegrator::LinearizeStep(double t, double dt,
     //   (I - h A_c) * Phi_x^{+} = Phi_x
     //   (I - h A_c) * Phi_u^{+} = Phi_u + h * B_c
     lu_mat_.noalias() = eye_ - h * ac_;
-    if (FactorizeLUInPlace(lu_mat_, piv_)) {
-      rhs_u_.noalias() = phi_u_ + h * bc_;
-      SolveLUInPlace(lu_mat_, piv_, MatrixRef(phi_x_));
-      SolveLUInPlace(lu_mat_, piv_, MatrixRef(rhs_u_));
-      phi_u_ = rhs_u_;
+    if (!FactorizeLUInPlace(lu_mat_, piv_)) {
+      throw std::runtime_error(
+          "ImplicitEulerIntegrator singular Jacobian (I - h * A_c)");
     }
+    rhs_u_.noalias() = phi_u_ + h * bc_;
+    SolveLUInPlace(lu_mat_, piv_, MatrixRef(phi_x_));
+    SolveLUInPlace(lu_mat_, piv_, MatrixRef(rhs_u_));
+    phi_u_ = rhs_u_;
     t_cur = t_next;
   }
 
@@ -1087,6 +1094,8 @@ LtiDiscretization ExactDiscretize(const ConstMatrixRef& A_c,
   detail::CheckPositive(nu, "nu");
   detail::CheckShape(A_c, nx, nx, "A_c");
   detail::CheckShape(B_c, nx, nu, "B_c");
+  detail::CheckFinite(A_c, "A_c");
+  detail::CheckFinite(B_c, "B_c");
   if (!std::isfinite(dt) || dt < 0.0) {
     throw std::invalid_argument("ExactDiscretize requires dt >= 0");
   }
@@ -1103,9 +1112,13 @@ LtiDiscretization ExactDiscretize(const ConstMatrixRef& A_c,
   Matrix M = Matrix::Zero(n, n);
   M.topLeftCorner(nx, nx) = A_c * dt;
   M.topRightCorner(nx, nu) = B_c * dt;
+  detail::CheckFinite(M, "ExactDiscretize scaled system matrix");
 
   // Scaling and squaring with Padé [6/6] approximant.
   const double norm1 = M.cwiseAbs().colwise().sum().maxCoeff();
+  if (!std::isfinite(norm1)) {
+    throw std::overflow_error("ExactDiscretize norm overflow");
+  }
   int squarings = 0;
   if (norm1 > 0.25) {
     squarings = static_cast<int>(std::ceil(std::log2(norm1 / 0.25)));
@@ -1132,6 +1145,9 @@ LtiDiscretization ExactDiscretize(const ConstMatrixRef& A_c,
 
   for (int s = 0; s < squarings; ++s) {
     E = E * E;
+  }
+  if (!E.allFinite()) {
+    throw std::overflow_error("ExactDiscretize matrix exponential overflow");
   }
 
   return LtiDiscretization{.A_d = E.topLeftCorner(nx, nx),
@@ -1184,11 +1200,24 @@ DiscreteDynamics DiscreteDynamics::FromLTI(const ConstMatrixRef& A_d,
 
   Matrix A_copy = A_d;
   Matrix B_copy = B_d;
+  Vector x_tmp = Vector::Zero(nx);
   return {
       nx, nu,
-      [A_copy, B_copy](double /*t*/, const ConstVectorRef& x,
-                       const ConstVectorRef& u, VectorRef x_next) {
-        x_next.noalias() = A_copy * x + B_copy * u;
+      [A_copy, B_copy, x_tmp, nx](double /*t*/, const ConstVectorRef& x,
+                                  const ConstVectorRef& u,
+                                  VectorRef x_next) mutable {
+        const double* x_lo = x.data();
+        const double* x_hi =
+            x_lo + (nx > 0 ? (nx - 1) * x.innerStride() + 1 : 0);
+        const double* o_lo = x_next.data();
+        const double* o_hi =
+            o_lo + (nx > 0 ? (nx - 1) * x_next.innerStride() + 1 : 0);
+        if (o_lo < x_hi && x_lo < o_hi) {
+          x_tmp.noalias() = A_copy * x + B_copy * u;
+          x_next = x_tmp;
+        } else {
+          x_next.noalias() = A_copy * x + B_copy * u;
+        }
       },
       [A_copy, B_copy](double /*t*/, const ConstVectorRef& /*x*/,
                        const ConstVectorRef& /*u*/, MatrixRef A, MatrixRef B) {
@@ -1248,7 +1277,7 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
           "PhaseSequence references out-of-range mode index");
     }
   };
-  validate_mode(schedule.ModeAt(-1e300));
+  validate_mode(schedule.initial_mode());
   for (const auto& sw : schedule.switches()) {
     validate_mode(sw.mode);
   }
@@ -1260,14 +1289,30 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
   }
 
   return {nx, nu,
-          [modes, schedule](double t, const ConstVectorRef& x,
-                            const ConstVectorRef& u, VectorRef x_next) {
+          [modes, schedule, num_modes](double t, const ConstVectorRef& x,
+                                       const ConstVectorRef& u,
+                                       VectorRef x_next) {
+            if (!std::isfinite(t)) {
+              throw std::invalid_argument(
+                  "Switched DiscreteDynamics time t must be finite");
+            }
             const int idx = schedule.ModeAt(t);
+            if (idx < 0 || idx >= num_modes) {
+              throw std::out_of_range("Switched mode index out of range");
+            }
             modes[static_cast<std::size_t>(idx)].Evaluate(t, x, u, x_next);
           },
-          [modes, schedule](double t, const ConstVectorRef& x,
-                            const ConstVectorRef& u, MatrixRef A, MatrixRef B) {
+          [modes, schedule, num_modes](double t, const ConstVectorRef& x,
+                                       const ConstVectorRef& u, MatrixRef A,
+                                       MatrixRef B) {
+            if (!std::isfinite(t)) {
+              throw std::invalid_argument(
+                  "Switched DiscreteDynamics time t must be finite");
+            }
             const int idx = schedule.ModeAt(t);
+            if (idx < 0 || idx >= num_modes) {
+              throw std::out_of_range("Switched mode index out of range");
+            }
             modes[static_cast<std::size_t>(idx)].Linearize(t, x, u, A, B);
           }};
 }
@@ -1427,36 +1472,81 @@ void ODE45Integrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
   x_next_.resize(nx_);
   x_tmp_.resize(nx_);
   err_vec_.resize(nx_);
+
+  ac_.resize(nx_, nx_);
+  bc_.resize(nx_, nu_);
+  phi_x_.resize(nx_, nx_);
+  phi_u_.resize(nx_, nu_);
+  s1x_.resize(nx_, nx_);
+  s2x_.resize(nx_, nx_);
+  s3x_.resize(nx_, nx_);
+  s4x_.resize(nx_, nx_);
+  s5x_.resize(nx_, nx_);
+  s6x_.resize(nx_, nx_);
+  s1u_.resize(nx_, nu_);
+  s2u_.resize(nx_, nu_);
+  s3u_.resize(nx_, nu_);
+  s4u_.resize(nx_, nu_);
+  s5u_.resize(nx_, nu_);
+  s6u_.resize(nx_, nu_);
+  tmp_xx_.resize(nx_, nx_);
+  tmp_xu_.resize(nx_, nu_);
 }
 
 void ODE45Integrator::SetOptions(const Options& opts) {
-  if (opts.abs_tol <= 0.0 || opts.rel_tol <= 0.0 || opts.dt_init <= 0.0 ||
-      opts.min_dt <= 0.0 || opts.max_steps <= 0) {
+  if (!std::isfinite(opts.abs_tol) || opts.abs_tol <= 0.0 ||
+      !std::isfinite(opts.rel_tol) || opts.rel_tol <= 0.0 ||
+      !std::isfinite(opts.dt_init) || opts.dt_init <= 0.0 ||
+      !std::isfinite(opts.min_dt) || opts.min_dt <= 0.0 ||
+      opts.max_steps <= 0) {
     throw std::invalid_argument(
-        "ODE45Integrator tolerances, step sizes, and max_steps must be > 0");
+        "ODE45Integrator tolerances, step sizes, and max_steps must be "
+        "finite and > 0");
   }
   opts_ = opts;
 }
 
-bool ODE45Integrator::Integrate(double t0, double t1, const ConstVectorRef& x,
-                                const ConstVectorRef& u, VectorRef x_out,
-                                const StepObserverFn& observer) const {
+bool ODE45Integrator::IntegrateImpl(double t0, double t1,
+                                    const ConstVectorRef& x,
+                                    const ConstVectorRef& u, VectorRef x_out,
+                                    const StepObserverFn& observer,
+                                    Matrix* A_out, Matrix* B_out) const {
   if (!ode_fn_) {
     throw std::runtime_error("ODE45Integrator is unconfigured");
+  }
+  if (!std::isfinite(t0) || !std::isfinite(t1)) {
+    throw std::invalid_argument("ODE45Integrator requires finite t0 and t1");
   }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
   detail::CheckSize(x_out, nx_, "x_out");
+  const bool track_jac = (A_out != nullptr && B_out != nullptr);
+  if (track_jac) {
+    if (!jacobian_fn_) {
+      throw std::runtime_error(
+          "ODE45Integrator LinearizeStep requires jacobian_fn");
+    }
+    phi_x_.setIdentity();
+    phi_u_.setZero();
+  }
 
   x_cur_ = x;
   if (observer && !observer(t0, x_cur_)) {
     x_out = x_cur_;
+    if (track_jac) {
+      *A_out = phi_x_;
+      *B_out = phi_u_;
+    }
     return false;
   }
 
   const double span = t1 - t0;
   if (span == 0.0) {
     x_out = x_cur_;
+    if (track_jac) {
+      *A_out = phi_x_;
+      *B_out = phi_u_;
+    }
     return true;
   }
 
@@ -1544,19 +1634,83 @@ bool ODE45Integrator::Integrate(double t0, double t1, const ConstVectorRef& x,
       continue;
     }
 
-    if (err_norm <= 1.0 || h_mag <= opts_.min_dt) {
+    if (err_norm <= 1.0) {
+      if (track_jac) {
+        // Stage 1 Jacobian at (t_cur, x_cur_)
+        jacobian_fn_(t_cur, x_cur_, u, ac_, bc_);
+        s1x_.noalias() = ac_ * phi_x_;
+        s1u_.noalias() = ac_ * phi_u_ + bc_;
+        // Stage 2
+        x_tmp_.noalias() = x_cur_ + (h * a21) * k1_;
+        jacobian_fn_(t_cur + c2 * h, x_tmp_, u, ac_, bc_);
+        tmp_xx_.noalias() = phi_x_ + (h * a21) * s1x_;
+        tmp_xu_.noalias() = phi_u_ + (h * a21) * s1u_;
+        s2x_.noalias() = ac_ * tmp_xx_;
+        s2u_.noalias() = ac_ * tmp_xu_ + bc_;
+        // Stage 3
+        x_tmp_.noalias() = x_cur_ + h * (a31 * k1_ + a32 * k2_);
+        jacobian_fn_(t_cur + c3 * h, x_tmp_, u, ac_, bc_);
+        tmp_xx_.noalias() = phi_x_ + h * (a31 * s1x_ + a32 * s2x_);
+        tmp_xu_.noalias() = phi_u_ + h * (a31 * s1u_ + a32 * s2u_);
+        s3x_.noalias() = ac_ * tmp_xx_;
+        s3u_.noalias() = ac_ * tmp_xu_ + bc_;
+        // Stage 4
+        x_tmp_.noalias() = x_cur_ + h * (a41 * k1_ + a42 * k2_ + a43 * k3_);
+        jacobian_fn_(t_cur + c4 * h, x_tmp_, u, ac_, bc_);
+        tmp_xx_.noalias() =
+            phi_x_ + h * (a41 * s1x_ + a42 * s2x_ + a43 * s3x_);
+        tmp_xu_.noalias() =
+            phi_u_ + h * (a41 * s1u_ + a42 * s2u_ + a43 * s3u_);
+        s4x_.noalias() = ac_ * tmp_xx_;
+        s4u_.noalias() = ac_ * tmp_xu_ + bc_;
+        // Stage 5
+        x_tmp_.noalias() =
+            x_cur_ + h * (a51 * k1_ + a52 * k2_ + a53 * k3_ + a54 * k4_);
+        jacobian_fn_(t_cur + c5 * h, x_tmp_, u, ac_, bc_);
+        tmp_xx_.noalias() =
+            phi_x_ + h * (a51 * s1x_ + a52 * s2x_ + a53 * s3x_ + a54 * s4x_);
+        tmp_xu_.noalias() =
+            phi_u_ + h * (a51 * s1u_ + a52 * s2u_ + a53 * s3u_ + a54 * s4u_);
+        s5x_.noalias() = ac_ * tmp_xx_;
+        s5u_.noalias() = ac_ * tmp_xu_ + bc_;
+        // Stage 6
+        x_tmp_.noalias() =
+            x_cur_ +
+            h * (a61 * k1_ + a62 * k2_ + a63 * k3_ + a64 * k4_ + a65 * k5_);
+        jacobian_fn_(t_cur + h, x_tmp_, u, ac_, bc_);
+        tmp_xx_.noalias() =
+            phi_x_ +
+            h * (a61 * s1x_ + a62 * s2x_ + a63 * s3x_ + a64 * s4x_ + a65 * s5x_);
+        tmp_xu_.noalias() =
+            phi_u_ +
+            h * (a61 * s1u_ + a62 * s2u_ + a63 * s3u_ + a64 * s4u_ + a65 * s5u_);
+        s6x_.noalias() = ac_ * tmp_xx_;
+        s6u_.noalias() = ac_ * tmp_xu_ + bc_;
+
+        phi_x_.noalias() +=
+            h * (b1 * s1x_ + b3 * s3x_ + b4 * s4x_ + b5 * s5x_ + b6 * s6x_);
+        phi_u_.noalias() +=
+            h * (b1 * s1u_ + b3 * s3u_ + b4 * s4u_ + b5 * s5u_ + b6 * s6u_);
+      }
       t_cur += h;
       x_cur_ = x_next_;
       k1_ = k7_;  // FSAL reuse
       ++steps;
       if (observer && !observer(t_cur, x_cur_)) {
         x_out = x_cur_;
+        if (track_jac) {
+          *A_out = phi_x_;
+          *B_out = phi_u_;
+        }
         return false;
       }
       const double factor = (err_norm > 1e-16)
                                 ? std::min(5.0, 0.9 * std::pow(err_norm, -0.2))
                                 : 5.0;
       h_mag = std::max(opts_.min_dt, h_mag * std::max(0.2, factor));
+    } else if (h_mag <= opts_.min_dt) {
+      throw std::runtime_error(
+          "ODE45Integrator exceeded error tolerance at min_dt");
     } else {
       const double factor = std::max(0.2, 0.9 * std::pow(err_norm, -0.25));
       h_mag = std::max(opts_.min_dt, h_mag * factor);
@@ -1565,12 +1719,34 @@ bool ODE45Integrator::Integrate(double t0, double t1, const ConstVectorRef& x,
   }
 
   x_out = x_cur_;
+  if (track_jac) {
+    *A_out = phi_x_;
+    *B_out = phi_u_;
+  }
   return true;
+}
+
+bool ODE45Integrator::Integrate(double t0, double t1, const ConstVectorRef& x,
+                                const ConstVectorRef& u, VectorRef x_out,
+                                const StepObserverFn& observer) const {
+  return IntegrateImpl(t0, t1, x, u, x_out, observer, nullptr, nullptr);
 }
 
 void ODE45Integrator::Step(double t, double dt, const ConstVectorRef& x,
                            const ConstVectorRef& u, VectorRef x_next) const {
-  Integrate(t, t + dt, x, u, x_next, nullptr);
+  IntegrateImpl(t, t + dt, x, u, x_next, nullptr, nullptr, nullptr);
+}
+
+void ODE45Integrator::LinearizeStep(double t, double dt, const ConstVectorRef& x,
+                                    const ConstVectorRef& u, MatrixRef A,
+                                    MatrixRef B) const {
+  detail::CheckShape(A, nx_, nx_, "A");
+  detail::CheckShape(B, nx_, nu_, "B");
+  Matrix A_tmp(nx_, nx_);
+  Matrix B_tmp(nx_, nu_);
+  IntegrateImpl(t, t + dt, x, u, VectorRef(err_vec_), nullptr, &A_tmp, &B_tmp);
+  A = A_tmp;
+  B = B_tmp;
 }
 
 DiscreteDynamics ODE45Integrator::AsDiscreteDynamics(
@@ -1579,12 +1755,19 @@ DiscreteDynamics ODE45Integrator::AsDiscreteDynamics(
     throw std::runtime_error("ODE45Integrator is unconfigured");
   }
   ODE45Integrator integr = *this;
+  LinearizeFn lin_fn = nullptr;
+  if (integr.jacobian_fn_) {
+    lin_fn = [integr, dt](double t, const ConstVectorRef& x,
+                          const ConstVectorRef& u, MatrixRef A, MatrixRef B) {
+      integr.LinearizeStep(t, dt, x, u, A, B);
+    };
+  }
   return {
       nx_,
       nu_,
       [integr, dt](double t, const ConstVectorRef& x, const ConstVectorRef& u,
                    VectorRef x_next) { integr.Step(t, dt, x, u, x_next); },
-      nullptr,
+      std::move(lin_fn),
       fd_eps,
       fd_scheme};
 }

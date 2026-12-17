@@ -82,5 +82,16 @@ inline void CheckBounds(const ConstVectorRef& lb, const ConstVectorRef& ub,
   }
 }
 
+inline void SymmetrizeInPlace(MatrixRef mat) {
+  const Eigen::Index n = mat.rows();
+  for (Eigen::Index j = 0; j < n; ++j) {
+    for (Eigen::Index i = j + 1; i < n; ++i) {
+      const double avg = 0.5 * (mat(i, j) + mat(j, i));
+      mat(i, j) = avg;
+      mat(j, i) = avg;
+    }
+  }
+}
+
 }  // namespace detail
 }  // namespace ct

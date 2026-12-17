@@ -1,8 +1,10 @@
 #include "ct/io.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 #include <sstream>
 #include <stdexcept>
 
@@ -21,6 +23,12 @@ std::string EscapeJson(const std::string& s) {
       case '\\':
         out += "\\\\";
         break;
+      case '\b':
+        out += "\\b";
+        break;
+      case '\f':
+        out += "\\f";
+        break;
       case '\n':
         out += "\\n";
         break;
@@ -30,9 +38,17 @@ std::string EscapeJson(const std::string& s) {
       case '\t':
         out += "\\t";
         break;
-      default:
-        out += ch;
+      default: {
+        const auto uch = static_cast<unsigned char>(ch);
+        if (uch < 0x20) {
+          char buf[7];
+          std::snprintf(buf, sizeof(buf), "\\u%04x", uch);
+          out += buf;
+        } else {
+          out += ch;
+        }
         break;
+      }
     }
   }
   return out;
@@ -58,6 +74,22 @@ void ValidateRecord(const TrajectoryRecord& traj) {
     throw std::invalid_argument(
         "TrajectoryRecord u size must equal x size or x.size() - 1");
   }
+  const Eigen::Index nx = traj.x[0].size();
+  for (std::size_t k = 0; k < traj.x.size(); ++k) {
+    if (traj.x[k].size() != nx) {
+      throw std::invalid_argument(
+          "TrajectoryRecord x[k] dimensions must be uniform");
+    }
+  }
+  if (!traj.u.empty()) {
+    const Eigen::Index nu = traj.u[0].size();
+    for (std::size_t k = 0; k < traj.u.size(); ++k) {
+      if (traj.u[k].size() != nu) {
+        throw std::invalid_argument(
+            "TrajectoryRecord u[k] dimensions must be uniform");
+      }
+    }
+  }
 }
 
 }  // namespace
@@ -68,6 +100,7 @@ std::string TrajectoryToCsv(const TrajectoryRecord& traj) {
   const int nu = traj.u.empty() ? 0 : static_cast<int>(traj.u[0].size());
 
   std::ostringstream os;
+  os.imbue(std::locale::classic());
   os << std::setprecision(10);
   os << "t";
   for (int i = 0; i < nx; ++i) {
@@ -102,12 +135,21 @@ void WriteTrajectoryCsv(const std::string& path, const TrajectoryRecord& traj) {
     throw std::runtime_error("Failed to open CSV output file: " + path);
   }
   out << csv;
+  out.flush();
+  if (!out) {
+    throw std::runtime_error("Failed to write CSV output file: " + path);
+  }
+  out.close();
+  if (!out) {
+    throw std::runtime_error("Failed to close CSV output file: " + path);
+  }
 }
 
 std::string TrajectoryToJson(const TrajectoryRecord& traj,
                              const DiagnosticsRecord* diagnostics) {
   ValidateRecord(traj);
   std::ostringstream os;
+  os.imbue(std::locale::classic());
   os << std::setprecision(10);
   os << "{\n";
 
@@ -178,6 +220,14 @@ void WriteTrajectoryJson(const std::string& path, const TrajectoryRecord& traj,
     throw std::runtime_error("Failed to open JSON output file: " + path);
   }
   out << json;
+  out.flush();
+  if (!out) {
+    throw std::runtime_error("Failed to write JSON output file: " + path);
+  }
+  out.close();
+  if (!out) {
+    throw std::runtime_error("Failed to close JSON output file: " + path);
+  }
 }
 
 }  // namespace ct::io

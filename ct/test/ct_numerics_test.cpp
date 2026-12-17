@@ -2036,5 +2036,175 @@ TEST(Issue226CriticalTest, GnmsMpcPrepareFeedbackClosesLoopWithMeasurement) {
   EXPECT_GT(mpc.solver().x_trajectory().front()(0), 2.5);
 }
 
+TEST(Issue226BatchBTest, SymmetrizeAndAdAndMathFixes) {
+  // #11: Asymmetric matrix symmetrization without aliasing corruption.
+  Matrix M(2, 2);
+  M << 1.0, 10.0, 0.0, 1.0;
+  detail::SymmetrizeInPlace(M);
+  EXPECT_DOUBLE_EQ(M(0, 1), 5.0);
+  EXPECT_DOUBLE_EQ(M(1, 0), 5.0);
+
+  // #15, #68, #86: AD edge cases, division scaling, and mixed types.
+  using D2 = Dual<2>;
+  const D2 x0 = D2::Seed(0.0, 0);
+  const D2 neg2 = D2::Seed(-2.0, 0);
+  const D2 exp2(2.0);
+  EXPECT_DOUBLE_EQ(ad::pow(neg2, exp2).grad[0], -4.0);
+  EXPECT_DOUBLE_EQ(ad::pow(neg2, exp2).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::pow(x0, exp2).grad[0], 0.0);
+  EXPECT_DOUBLE_EQ(ad::pow(x0, exp2).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::pow(x0, 0.0).grad[0], 0.0);
+  EXPECT_DOUBLE_EQ(ad::sqrt(x0).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::atan2(x0, D2::Seed(0.0, 1)).grad[0], 0.0);
+  EXPECT_DOUBLE_EQ(ad::atan2(x0, D2::Seed(0.0, 1)).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::atan2(1.0, D2::Seed(1.0, 0)).grad[0], -0.5);
+  EXPECT_DOUBLE_EQ(ad::atan2(D2::Seed(1.0, 0), 1.0).grad[0], 0.5);
+  EXPECT_NEAR(ad::pow(2.0, D2::Seed(3.0, 1)).grad[1], 8.0 * std::log(2.0),
+              1e-12);
+  // #68: Dual /= under extreme denominator scales.
+  const D2 big = D2::Seed(1e200, 0);
+  const D2 big_d = D2::Seed(2e200, 1);
+  const D2 q_big = big / big_d;
+  EXPECT_DOUBLE_EQ(q_big.val, 0.5);
+  EXPECT_TRUE(std::isfinite(q_big.grad[0]));
+}
+
+TEST(Issue226BatchBTest, PidControlPolicyAndIoFixes) {
+  // #16: Negative ki anti-windup.
+  PID::Parameters pp;
+  pp.kp = 0.0;
+  pp.ki = -10.0;
+  pp.u_min = -1.0;
+  pp.u_max = 1.0;
+  pp.dt = 0.1;
+  PID pid(pp);
+  pid.SetSetpoint(0.0);
+  // error = -5 -> raw_u = +5 > u_max; ki * error = +50 > 0 -> freezes integral.
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_DOUBLE_EQ(pid.Compute(5.0, 0.0, 0.1), 1.0);
+  }
+  EXPECT_LE(std::abs(pid.integral_error()), 0.6);
+
+  // #65, #66: Default Reset() has no derivative kick; dt=0/NaN throws.
+  PID::Parameters pp2;
+  pp2.kd = 1.0;
+  pp2.dt = 0.1;
+  PID pid2(pp2);
+  pid2.Reset();
+  EXPECT_DOUBLE_EQ(pid2.ComputeFromState(10.0, 0.1), 0.0);
+  EXPECT_THROW((void)pid2.Compute(0.0, 0.0, 0.0), std::invalid_argument);
+  EXPECT_THROW((void)pid2.Compute(0.0, 0.0,
+                                  std::numeric_limits<double>::quiet_NaN()),
+               std::invalid_argument);
+
+  // #12: Policy NaN rejection.
+  StateFeedbackPolicy pol(1, 1, 2, InterpolationType::kLinear);
+  pol.SetTimeStep(0, 0.0, Vector::Zero(1), Vector::Zero(1), Matrix::Zero(1, 1));
+  pol.SetTimeStep(1, 1.0, Vector::Zero(1), Vector::Zero(1), Matrix::Zero(1, 1));
+  Vector u_out(1);
+  EXPECT_THROW(pol.Evaluate(std::numeric_limits<double>::quiet_NaN(),
+                            Vector::Zero(1), u_out),
+               std::invalid_argument);
+
+  // #17, #73: IO validation and JSON control char escaping.
+  io::TrajectoryRecord bad_rec;
+  bad_rec.x = {Vector::Zero(2), Vector::Zero(1)};
+  bad_rec.u = {Vector::Zero(1)};
+  EXPECT_THROW((void)io::TrajectoryToCsv(bad_rec), std::invalid_argument);
+  io::TrajectoryRecord good_rec;
+  good_rec.x = {Vector::Zero(2)};
+  io::DiagnosticsRecord diag;
+  diag.solver = std::string("s\b\f\x01");
+  const std::string json_s = io::TrajectoryToJson(good_rec, &diag);
+  EXPECT_NE(json_s.find("\\b\\f\\u0001"), std::string::npos);
+}
+
+TEST(Issue226BatchBTest, DynamicsIntegratorsFiltersAndGeometryFixes) {
+  // #13: FromSwitched validates initial_mode even when early switch <= -1e300.
+  DiscreteDynamics m0 =
+      DiscreteDynamics::FromLTI(Matrix::Identity(2, 2), Matrix::Ones(2, 1));
+  PhaseSequence bad_seq(99);
+  bad_seq.AddSwitch(-1e308, 0);
+  EXPECT_THROW((void)DiscreteDynamics::FromSwitched(2, 1, {m0}, bad_seq),
+               std::out_of_range);
+
+  // #14: FromLTI in-place Evaluate(t, x, u, x) with swap matrix.
+  Matrix A_swap(2, 2);
+  A_swap << 0.0, 1.0, 1.0, 0.0;
+  DiscreteDynamics swap_dyn =
+      DiscreteDynamics::FromLTI(A_swap, Matrix::Zero(2, 1));
+  Vector x_inplace(2);
+  x_inplace << 1.0, 2.0;
+  swap_dyn.Evaluate(0.0, x_inplace, Vector::Zero(1), x_inplace);
+  EXPECT_DOUBLE_EQ(x_inplace(0), 2.0);
+  EXPECT_DOUBLE_EQ(x_inplace(1), 1.0);
+
+  // #18: ExactDiscretize rejects non-finite A_c / B_c.
+  Matrix A_inf = Matrix::Constant(2, 2, std::numeric_limits<double>::infinity());
+  EXPECT_THROW((void)ExactDiscretize(A_inf, Matrix::Zero(2, 1), 0.1),
+               std::invalid_argument);
+
+  // #19: ODE45 analytic Jacobian propagation + non-finite t1 + stiff min_dt.
+  ODE45Integrator ode45(
+      1, 1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+         VectorRef dx) { dx(0) = -x(0) + u(0); },
+      [](double, const ConstVectorRef&, const ConstVectorRef&, MatrixRef A,
+         MatrixRef B) {
+        A(0, 0) = -1.0;
+        B(0, 0) = 1.0;
+      });
+  DiscreteDynamics d45 = ode45.AsDiscreteDynamics(0.1);
+  EXPECT_TRUE(d45.has_analytic_jacobian());
+  Matrix A45(1, 1), B45(1, 1);
+  d45.Linearize(0.0, Vector::Constant(1, 1.0), Vector::Constant(1, 0.5), A45,
+                B45);
+  EXPECT_NEAR(A45(0, 0), std::exp(-0.1), 1e-6);
+  EXPECT_NEAR(B45(0, 0), 1.0 - std::exp(-0.1), 1e-6);
+  Vector x45_out(1);
+  EXPECT_THROW((void)ode45.Integrate(0.0, std::numeric_limits<double>::infinity(),
+                                     Vector::Zero(1), Vector::Zero(1), x45_out),
+               std::invalid_argument);
+
+  // #64, #69, #70, #72, #71: Filters & Geometry.
+  DisturbanceObserver dob;
+  dob.ConfigureLinear(Matrix::Identity(1, 1), Matrix::Identity(1, 1),
+                      Matrix::Identity(1, 1), Matrix::Identity(1, 1) * 0.01,
+                      Matrix::Identity(1, 1) * 0.1,
+                      Matrix::Identity(1, 1) * 0.01, Vector::Zero(1),
+                      Vector::Zero(1), Matrix::Identity(2, 2));
+  DisturbanceObserver dob_copy = dob;
+  dob_copy.Predict(0.0, Vector::Constant(1, 1.0));
+  dob_copy.Update(0.0, Vector::Constant(1, 1.5));
+  EXPECT_DOUBLE_EQ(dob.state()(0), 0.0);
+
+  UnscentedKalmanFilter::Options uopts;
+  uopts.alpha = 1e-9;
+  UnscentedKalmanFilter ukf;
+  EXPECT_NO_THROW(ukf.Configure(
+      m0, 1, [](double, const ConstVectorRef& x, VectorRef y) { y = x.head(1); },
+      Matrix::Identity(2, 2), Matrix::Identity(1, 1), Vector::Zero(2),
+      Matrix::Identity(2, 2), uopts));
+
+  SteadyStateKalmanFilter sskf;
+  EXPECT_TRUE(sskf.Configure(Matrix::Identity(1, 1), Matrix::Identity(1, 1),
+                             Matrix::Identity(1, 1), Matrix::Identity(1, 1),
+                             Matrix::Identity(1, 1), Vector::Zero(1)));
+  EXPECT_FALSE(sskf.Configure(Matrix::Identity(1, 1) * 2.0,
+                              Matrix::Identity(1, 1), Matrix::Zero(1, 1),
+                              Matrix::Identity(1, 1), Matrix::Identity(1, 1),
+                              Vector::Zero(1)));
+  EXPECT_NO_THROW((void)sskf.Update(Vector::Constant(1, 0.5)));
+
+  QuantizationNoise qn(0.1);
+  EXPECT_THROW((void)qn.Apply(std::numeric_limits<double>::quiet_NaN(), 0),
+               std::invalid_argument);
+  EXPECT_TRUE(std::isfinite(qn.Apply(0.15, 0)));
+
+  Matrix tiny_pts(3, 3);
+  tiny_pts << 0.0, 0.0, 0.0, 1e-8, 0.0, 1e-8, 0.0, 1e-8, 2e-8;
+  EXPECT_NO_THROW((void)PlaneEstimator::Estimate(tiny_pts));
+}
+
 }  // namespace
 }  // namespace ct
