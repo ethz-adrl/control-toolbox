@@ -2,12 +2,29 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 
 namespace ct {
+
+namespace {
+
+struct ThreadJoinGuard {
+  std::vector<std::thread>& threads;
+  ~ThreadJoinGuard() {
+    for (auto& w : threads) {
+      if (w.joinable()) {
+        w.join();
+      }
+    }
+  }
+};
+
+}  // namespace
 
 GNMS::GNMS(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt)
     : GNMS(std::move(dynamics), std::move(cost), horizon, dt, Options{}) {}
@@ -32,6 +49,9 @@ void GNMS::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   horizon_ = horizon;
   dt_ = dt;
   opts_ = opts;
+  constraints_.Clear();
+  has_u_bounds_ = false;
+  has_x_bounds_ = false;
   AllocateWorkspace();
 }
 
@@ -54,16 +74,62 @@ void GNMS::SetOptions(const Options& opts) {
     lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
     lq_solver_.SetOptions(lq_opts);
     if (threads_changed) {
-      AllocateWorkspace();
+      RebuildWorkers();
     }
   }
 }
 
+void GNMS::RebuildWorkers() {
+  worker_dynamics_.clear();
+  worker_costs_.clear();
+  if (opts_.num_threads > 1) {
+    worker_dynamics_.reserve(static_cast<std::size_t>(opts_.num_threads));
+    worker_costs_.reserve(static_cast<std::size_t>(opts_.num_threads));
+    for (int t = 0; t < opts_.num_threads; ++t) {
+      worker_dynamics_.push_back(dynamics_);
+      CostModel wc = cost_;
+      wc.Resize(nx_, nu_, horizon_);
+      worker_costs_.push_back(std::move(wc));
+    }
+  }
+}
+
+void GNMS::SyncWorkerCosts() {
+  if (opts_.num_threads <= 1) {
+    return;
+  }
+  if (static_cast<int>(worker_costs_.size()) != opts_.num_threads) {
+    RebuildWorkers();
+    return;
+  }
+  for (auto& wc : worker_costs_) {
+    wc = cost_;
+    wc.Resize(nx_, nu_, horizon_);
+  }
+}
+
+void GNMS::ResizeConstraintWorkspace() {
+  if (horizon_ <= 0) {
+    return;
+  }
+  if (nx_ > 0 && nu_ > 0) {
+    constraints_.Resize(nx_, nu_, horizon_);
+  }
+  const int max_ng = constraints_.max_ng();
+  lq_prob_.Resize(nx_, nu_, horizon_, max_ng);
+  lq_solver_.Resize(nx_, nu_, horizon_, max_ng);
+  b_soc_saved_.assign(static_cast<std::size_t>(horizon_), Vector::Zero(nx_));
+  d_lb_soc_saved_.assign(static_cast<std::size_t>(horizon_) + 1,
+                         Vector::Zero(max_ng));
+  d_ub_soc_saved_.assign(static_cast<std::size_t>(horizon_) + 1,
+                         Vector::Zero(max_ng));
+  lq_solver_.ResetWarmStart();
+}
+
 void GNMS::AllocateWorkspace() {
-  cost_.Resize(nx_ > 0 ? nx_ : dynamics_.nx(), nu_ > 0 ? nu_ : dynamics_.nu(),
-               horizon_);
   nx_ = dynamics_.nx();
   nu_ = dynamics_.nu();
+  cost_.Resize(nx_, nu_, horizon_);
   if (horizon_ > 0 && nx_ > 0 && nu_ > 0) {
     constraints_.Resize(nx_, nu_, horizon_);
   }
@@ -95,18 +161,12 @@ void GNMS::AllocateWorkspace() {
   defects_try_.assign(static_cast<std::size_t>(horizon_), Vector::Zero(nx_));
   stage_costs_.assign(static_cast<std::size_t>(horizon_), 0.0);
 
-  worker_dynamics_.clear();
-  worker_costs_.clear();
-  if (opts_.num_threads > 1) {
-    worker_dynamics_.reserve(static_cast<std::size_t>(opts_.num_threads));
-    worker_costs_.reserve(static_cast<std::size_t>(opts_.num_threads));
-    for (int t = 0; t < opts_.num_threads; ++t) {
-      worker_dynamics_.push_back(dynamics_);
-      CostModel wc = cost_;
-      wc.Resize(nx_, nu_, horizon_);
-      worker_costs_.push_back(std::move(wc));
-    }
-  }
+  u_lb_ = Vector::Constant(nu_, -std::numeric_limits<double>::infinity());
+  u_ub_ = Vector::Constant(nu_, std::numeric_limits<double>::infinity());
+  x_lb_ = Vector::Constant(nx_, -std::numeric_limits<double>::infinity());
+  x_ub_ = Vector::Constant(nx_, std::numeric_limits<double>::infinity());
+
+  RebuildWorkers();
 }
 
 void GNMS::SetInputBounds(const ConstVectorRef& u_lb,
@@ -137,9 +197,7 @@ void GNMS::AddPathConstraint(int ng, StageConstraintFn eval_fn,
                              StageConstraintJacFn jac_fn, double fd_eps) {
   constraints_.AddPathConstraint(ng, std::move(eval_fn), lb, ub,
                                  std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void GNMS::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
@@ -149,16 +207,12 @@ void GNMS::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
                                  double fd_eps) {
   constraints_.AddTerminalConstraint(ng, std::move(eval_fn), lb, ub,
                                      std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void GNMS::ClearConstraints() {
   constraints_.Clear();
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void GNMS::SetInitialGuess(const std::vector<Vector>& x_init,
@@ -301,16 +355,31 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
   if (n_threads <= 1) {
     run_range(0, 0, horizon_);
   } else {
+    std::exception_ptr first_exc;
+    std::mutex exc_mtx;
     std::vector<std::thread> workers;
     workers.reserve(static_cast<std::size_t>(n_threads) - 1);
-    for (int tid = 1; tid < n_threads; ++tid) {
-      const int k_begin = (tid * horizon_) / n_threads;
-      const int k_end = ((tid + 1) * horizon_) / n_threads;
-      workers.emplace_back(run_range, tid, k_begin, k_end);
+    {
+      ThreadJoinGuard join_guard{workers};
+      auto run_safe = [&](int tid, int k_begin, int k_end) {
+        try {
+          run_range(tid, k_begin, k_end);
+        } catch (...) {
+          std::lock_guard<std::mutex> lock(exc_mtx);
+          if (!first_exc) {
+            first_exc = std::current_exception();
+          }
+        }
+      };
+      for (int tid = 1; tid < n_threads; ++tid) {
+        const int k_begin = (tid * horizon_) / n_threads;
+        const int k_end = ((tid + 1) * horizon_) / n_threads;
+        workers.emplace_back(run_safe, tid, k_begin, k_end);
+      }
+      run_safe(0, 0, horizon_ / n_threads);
     }
-    run_range(0, 0, horizon_ / n_threads);
-    for (auto& w : workers) {
-      w.join();
+    if (first_exc) {
+      std::rethrow_exception(first_exc);
     }
   }
 
@@ -421,16 +490,31 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
   if (n_threads <= 1) {
     run_range(0, 0, horizon_);
   } else {
+    std::exception_ptr first_exc;
+    std::mutex exc_mtx;
     std::vector<std::thread> workers;
     workers.reserve(static_cast<std::size_t>(n_threads) - 1);
-    for (int tid = 1; tid < n_threads; ++tid) {
-      const int k_begin = (tid * horizon_) / n_threads;
-      const int k_end = ((tid + 1) * horizon_) / n_threads;
-      workers.emplace_back(run_range, tid, k_begin, k_end);
+    {
+      ThreadJoinGuard join_guard{workers};
+      auto run_safe = [&](int tid, int k_begin, int k_end) {
+        try {
+          run_range(tid, k_begin, k_end);
+        } catch (...) {
+          std::lock_guard<std::mutex> lock(exc_mtx);
+          if (!first_exc) {
+            first_exc = std::current_exception();
+          }
+        }
+      };
+      for (int tid = 1; tid < n_threads; ++tid) {
+        const int k_begin = (tid * horizon_) / n_threads;
+        const int k_end = ((tid + 1) * horizon_) / n_threads;
+        workers.emplace_back(run_safe, tid, k_begin, k_end);
+      }
+      run_safe(0, 0, horizon_ / n_threads);
     }
-    run_range(0, 0, horizon_ / n_threads);
-    for (auto& w : workers) {
-      w.join();
+    if (first_exc) {
+      std::rethrow_exception(first_exc);
     }
   }
 
@@ -492,6 +576,7 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     throw std::runtime_error("GNMS is unconfigured");
   }
   detail::CheckSize(x0, nx_, "x0");
+  SyncWorkerCosts();
 
   if (policy.nx() != nx_ || policy.nu() != nu_ ||
       policy.num_steps() != horizon_) {

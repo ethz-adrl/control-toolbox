@@ -129,6 +129,7 @@ class GNMS {
 
   CostModel& cost_model() { return cost_; }
   [[nodiscard]] const CostModel& cost_model() const { return cost_; }
+  [[nodiscard]] const DiscreteDynamics& dynamics() const { return dynamics_; }
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
@@ -154,6 +155,9 @@ class GNMS {
 
  private:
   void AllocateWorkspace();
+  void ResizeConstraintWorkspace();
+  void RebuildWorkers();
+  void SyncWorkerCosts();
   void EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
                             const std::vector<Vector>& u_traj,
                             std::vector<Vector>& x_shoot_out,

@@ -101,6 +101,26 @@ CostModel CostModel::Composite(int nx, int nu) {
   return m;
 }
 
+void CostModel::UpgradeQuadraticToComposite() {
+  if (!x_ref_traj_.empty() || !u_ref_traj_.empty()) {
+    throw std::logic_error(
+        "Cannot upgrade CostModel with SetTrajectoryReference() to Composite; "
+        "use CostTerm::QuadraticTimeVarying");
+  }
+  const Matrix P_opt = has_cross_term_ ? P_mat_ : Matrix();
+  CostTerm stage_base = CostTerm::Quadratic(
+      Q_mat_, R_mat_, x_ref_default_, u_ref_default_, P_opt, Matrix());
+  CostTerm term_base = CostTerm::Quadratic(
+      Q_mat_, R_mat_, x_ref_terminal_, u_ref_default_, P_opt, Qf_mat_);
+  is_quadratic_ = false;
+  is_composite_ = true;
+  Resize(nx_, nu_, 0);
+  stage_terms_.push_back(ActiveTerm{
+      .term = std::move(stage_base), .activation = TimeActivation::Constant()});
+  terminal_terms_.push_back(ActiveTerm{
+      .term = std::move(term_base), .activation = TimeActivation::Constant()});
+}
+
 void CostModel::AddStageTerm(CostTerm term, TimeActivation activation) {
   if (!is_composite_) {
     if (nx_ <= 0 || nu_ <= 0) {
@@ -109,19 +129,7 @@ void CostModel::AddStageTerm(CostTerm term, TimeActivation activation) {
           "AddStageTerm");
     }
     if (is_quadratic_) {
-      CostTerm base_term =
-          CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_default_, u_ref_default_,
-                              has_cross_term_ ? P_mat_ : Matrix(), Qf_mat_);
-      is_quadratic_ = false;
-      is_composite_ = true;
-      Resize(nx_, nu_, 0);
-      stage_terms_.push_back(ActiveTerm{
-          .term = base_term, .activation = TimeActivation::Constant()});
-      stage_terms_.push_back(ActiveTerm{
-          .term = base_term, .activation = TimeActivation::Constant()});
-      terminal_terms_.push_back(
-          ActiveTerm{.term = std::move(base_term),
-                     .activation = TimeActivation::Constant()});
+      UpgradeQuadraticToComposite();
     } else {
       throw std::runtime_error(
           "Cannot add composite terms to CostModel::Custom");
@@ -145,15 +153,7 @@ void CostModel::AddTerminalTerm(CostTerm term, TimeActivation activation) {
           "AddTerminalTerm");
     }
     if (is_quadratic_) {
-      CostTerm base_term =
-          CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_default_, u_ref_default_,
-                              has_cross_term_ ? P_mat_ : Matrix(), Qf_mat_);
-      is_quadratic_ = false;
-      is_composite_ = true;
-      Resize(nx_, nu_, 0);
-      terminal_terms_.push_back(
-          ActiveTerm{.term = std::move(base_term),
-                     .activation = TimeActivation::Constant()});
+      UpgradeQuadraticToComposite();
     } else {
       throw std::runtime_error(
           "Cannot add composite terms to CostModel::Custom");
@@ -565,7 +565,21 @@ void ILQR::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   nx_ = dynamics_.nx();
   nu_ = dynamics_.nu();
   opts_ = opts;
+  constraints_.Clear();
   AllocateWorkspace();
+}
+
+void ILQR::ResizeConstraintWorkspace() {
+  if (horizon_ <= 0) {
+    return;
+  }
+  const int max_ng = constraints_.max_ng();
+  if (nx_ > 0 && nu_ > 0) {
+    constraints_.Resize(nx_, nu_, horizon_);
+  }
+  lq_prob_.Resize(nx_, nu_, horizon_, max_ng);
+  lq_solver_.Resize(nx_, nu_, horizon_, max_ng);
+  lq_solver_.ResetWarmStart();
 }
 
 void ILQR::AllocateWorkspace() {
@@ -639,9 +653,7 @@ void ILQR::AddPathConstraint(int ng, StageConstraintFn eval_fn,
                              StageConstraintJacFn jac_fn, double fd_eps) {
   constraints_.AddPathConstraint(ng, std::move(eval_fn), lb, ub,
                                  std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void ILQR::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
@@ -651,16 +663,12 @@ void ILQR::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
                                  double fd_eps) {
   constraints_.AddTerminalConstraint(ng, std::move(eval_fn), lb, ub,
                                      std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void ILQR::ClearConstraints() {
   constraints_.Clear();
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {

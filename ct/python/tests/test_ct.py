@@ -665,3 +665,58 @@ def test_bundled_ct_solve_cli():
     out = json.loads(proc.stdout)
     assert out["converged"] is True
     assert len(out["K"]) == 1 and len(out["K"][0]) == 2
+
+
+def test_issue226_critical_python_keepalive_options_and_mt_exceptions():
+    import gc
+
+    dyn = ct.DiscreteDynamics.from_second_order(1, wn=1.0, zeta=0.1, dt=0.05)
+    cost = ct.CostModel.quadratic(np.eye(2), np.array([[0.1]]), np.eye(2))
+    mpc = ct.GnmsMPC(dyn, cost, 10, 0.05)
+
+    # 8: Callbacks registered through reference_internal solver/cost_model must
+    # stay alive after temporary wrapper GC.
+    mpc.solver.add_path_constraint(
+        1, lambda t, x, u: np.array([x[0]]), np.array([-5.0]), np.array([5.0])
+    )
+    mpc.solver.cost_model.add_stage_term(
+        ct.CostTerm.quadratic_time_varying(
+            np.eye(2) * 0.1,
+            np.array([[0.01]]),
+            lambda t: (np.zeros(2), np.zeros(1)),
+        )
+    )
+    gc.collect()
+    u0, res = mpc.step(0.0, np.array([0.5, 0.0]))
+    assert np.all(np.isfinite(u0))
+
+    # 91: clear_constraints / clear_terms drop tagged keepalive entries.
+    assert len(mpc._ct_keepalive) >= 2
+    mpc.solver.clear_constraints()
+    mpc.solver.cost_model.clear_terms()
+    gc.collect()
+    assert len(mpc._ct_keepalive) == 0
+
+    # 10: solver.options returns a copy so mutating it cannot bypass set_options.
+    gnms = ct.GNMS(dyn, cost, 10, 0.05)
+    gnms.options.num_threads = 4
+    assert gnms.options.num_threads == 1
+    gnms.solve(np.array([0.5, 0.0]))
+
+    # 9: Exception inside multi-threaded GNMS worker propagates cleanly (no SIGABRT).
+    def failing_step(t, x, u):
+        if x[0] > 100.0:
+            raise ValueError("worker_boom")
+        return x
+
+    bad_dyn = ct.DiscreteDynamics.from_callable(
+        2, 1, failing_step,
+        linearize_fn=lambda t, x, u: (np.eye(2), np.zeros((2, 1))),
+    )
+    opts = ct.GNMSOptions()
+    opts.num_threads = 3
+    gnms_mt = ct.GNMS(bad_dyn, cost, 8, 0.05, opts)
+    x_init = [np.array([200.0 if k == 6 else 0.0, 0.0]) for k in range(9)]
+    gnms_mt.set_initial_guess(x_init, [np.zeros(1) for _ in range(8)])
+    with pytest.raises(ValueError, match="worker_boom"):
+        gnms_mt.solve(np.zeros(2))

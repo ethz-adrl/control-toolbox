@@ -1875,5 +1875,166 @@ TEST(GeometryAndNoiseTest, EllipsoidLevelSetGradientAndGnmsObstacleAvoidance) {
   }
 }
 
+TEST(Issue226CriticalTest, FhdtlqrPolicyIsStabilizingNegativeFeedback) {
+  Matrix A = Matrix::Zero(1, 1);
+  Matrix B = Matrix::Ones(1, 1);
+  Matrix Q = Matrix::Ones(1, 1);
+  Matrix R = Matrix::Ones(1, 1);
+  Matrix Qf = Matrix::Ones(1, 1);
+  FHDTLQR fh(1, 1);
+  const auto res = fh.Solve(A, B, Q, R, Qf, 0.0, 1.0, 20);
+  ASSERT_TRUE(res.converged);
+  Vector x = Vector::Constant(1, 1.0);
+  Vector u = Vector::Zero(1);
+  res.policy.Evaluate(0.0, x, u);
+  EXPECT_LT(u(0), -0.5);
+  EXPECT_NEAR(u(0), -res.K.front()(0, 0) * x(0), 1e-12);
+}
+
+TEST(Issue226CriticalTest, CostModelUpgradePreservesStageAndTerminalTerms) {
+  Matrix Q = Matrix::Identity(2, 2);
+  Matrix R = Matrix::Identity(1, 1) * 0.5;
+  Matrix Qf = Matrix::Identity(2, 2) * 3.0;
+  Vector x_ref(2), u_ref(1), x_term(2);
+  x_ref << 1.0, 0.0;
+  u_ref << 0.5;
+  x_term << 2.0, -1.0;
+
+  Vector x(2), u(1);
+  x << 3.0, 1.0;
+  u << 2.5;
+
+  CostModel c1 = CostModel::Quadratic(Q, R, Qf, x_ref, u_ref);
+  c1.SetTerminalReference(x_term);
+  const double s0 = c1.EvaluateStage(0, 0.0, x, u);
+  const double t0 = c1.EvaluateTerminal(1.0, x);
+  Vector q_lin = Vector::Zero(2), r_lin = Vector::Zero(1);
+  c1.AddStageTerm(CostTerm::Linear(q_lin, r_lin));
+  EXPECT_NEAR(c1.EvaluateStage(0, 0.0, x, u), s0, 1e-12);
+  EXPECT_NEAR(c1.EvaluateTerminal(1.0, x), t0, 1e-12);
+
+  CostModel c2 = CostModel::Quadratic(Q, R, Qf, x_ref, u_ref);
+  c2.SetTerminalReference(x_term);
+  c2.AddTerminalTerm(CostTerm::Linear(q_lin));
+  EXPECT_NEAR(c2.EvaluateStage(0, 0.0, x, u), s0, 1e-12);
+  EXPECT_NEAR(c2.EvaluateTerminal(1.0, x), t0, 1e-12);
+}
+
+TEST(Issue226CriticalTest, IlqrConstraintEditsPreserveBoundsAndInitialGuess) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.05);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2),
+                                        Matrix::Identity(1, 1) * 0.1,
+                                        Matrix::Identity(2, 2));
+  ILQR ilqr(lti, cost, 8, 0.05);
+  ilqr.SetInputBounds(Vector::Constant(1, -0.5), Vector::Constant(1, 0.5));
+  ilqr.SetConstantInitialGuess(Vector::Constant(1, 0.3));
+  ilqr.AddPathConstraint(
+      1, [](double, const ConstVectorRef& x, const ConstVectorRef&,
+            VectorRef g) { g(0) = x(0); },
+      Vector::Constant(1, -10.0), Vector::Constant(1, 10.0));
+  EXPECT_NEAR(ilqr.u_trajectory().front()(0), 0.3, 1e-12);
+  StateFeedbackPolicy pol;
+  (void)ilqr.Solve((Vector(2) << 2.0, 0.0).finished(), pol);
+  for (const auto& u : ilqr.u_trajectory()) {
+    EXPECT_GE(u(0), -0.5 - 1e-8);
+    EXPECT_LE(u(0), 0.5 + 1e-8);
+  }
+  ilqr.ClearConstraints();
+  EXPECT_EQ(ilqr.num_path_constraints(), 0);
+  // Configure must clear constraints from previous setup.
+  ilqr.AddPathConstraint(
+      1, [](double, const ConstVectorRef& x, const ConstVectorRef&,
+            VectorRef g) { g(0) = x(0); },
+      Vector::Constant(1, -10.0), Vector::Constant(1, 10.0));
+  ilqr.Configure(lti, cost, 8, 0.05, ILQR::Options{});
+  EXPECT_EQ(ilqr.num_path_constraints(), 0);
+}
+
+TEST(Issue226CriticalTest, GnmsMultiThreadSyncsCostAndReconfiguresCleanly) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.05);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2),
+                                        Matrix::Identity(1, 1) * 0.05,
+                                        Matrix::Identity(2, 2) * 2.0);
+  GNMS::Options opts1;
+  opts1.num_threads = 1;
+  GNMS g1(lti, cost, 8, 0.05, opts1);
+  GNMS::Options opts2;
+  opts2.num_threads = 3;
+  GNMS g2(lti, cost, 8, 0.05, opts2);
+
+  Vector x_ref(2), u_ref(1);
+  x_ref << 0.8, 0.0;
+  u_ref << 0.0;
+  g1.cost_model().SetReference(x_ref, u_ref);
+  g2.cost_model().SetReference(x_ref, u_ref);
+
+  StateFeedbackPolicy p1, p2;
+  const auto r1 = g1.Solve(Vector::Zero(2), p1);
+  const auto r2 = g2.Solve(Vector::Zero(2), p2);
+  EXPECT_TRUE(r1.converged);
+  EXPECT_TRUE(r2.converged);
+  EXPECT_NEAR(g1.u_trajectory().front()(0), g2.u_trajectory().front()(0), 1e-6);
+
+  // Re-configure across dimension changes (2,1) -> (4,2) must resize cost and
+  // clear stale bounds/constraints.
+  g2.SetInputBounds(Vector::Constant(1, -1.0), Vector::Constant(1, 1.0));
+  DiscreteDynamics dyn4 =
+      DiscreteDynamics::FromLTI(Matrix::Identity(4, 4),
+                                Matrix::Identity(4, 2) * 0.1);
+  CostModel cost4 = CostModel::Quadratic(Matrix::Identity(4, 4),
+                                         Matrix::Identity(2, 2),
+                                         Matrix::Identity(4, 4));
+  g2.Configure(dyn4, cost4, 6, 0.05, opts2);
+  EXPECT_EQ(g2.nx(), 4);
+  EXPECT_EQ(g2.nu(), 2);
+  EXPECT_EQ(g2.cost_model().nx(), 4);
+  EXPECT_EQ(g2.cost_model().nu(), 2);
+  EXPECT_FALSE(g2.has_u_bounds());
+}
+
+TEST(Issue226CriticalTest, GnmsMultiThreadPropagatesExceptionsSafely) {
+  DiscreteDynamics bad_dyn(
+      2, 1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef xn) {
+        xn = x;
+        if (x(0) > 100.0) {
+          throw std::runtime_error("boom");
+        }
+      },
+      [](double, const ConstVectorRef&, const ConstVectorRef&, MatrixRef A,
+         MatrixRef B) {
+        A.setIdentity();
+        B.setZero();
+      });
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2),
+                                        Matrix::Identity(1, 1),
+                                        Matrix::Identity(2, 2));
+  GNMS::Options opts;
+  opts.num_threads = 3;
+  GNMS gnms(bad_dyn, cost, 8, 0.05, opts);
+  std::vector<Vector> x_bad(9, Vector::Zero(2));
+  x_bad[6](0) = 200.0;  // Triggers inside worker thread (not thread 0).
+  gnms.SetInitialGuess(x_bad, std::vector<Vector>(8, Vector::Zero(1)));
+  StateFeedbackPolicy pol;
+  EXPECT_THROW((void)gnms.Solve(Vector::Zero(2), pol), std::runtime_error);
+}
+
+TEST(Issue226CriticalTest, GnmsMpcPrepareFeedbackClosesLoopWithMeasurement) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.1);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2) * 2.0,
+                                        Matrix::Identity(1, 1) * 0.05,
+                                        Matrix::Identity(2, 2) * 5.0);
+  GnmsMPC mpc(lti, cost, 10, 0.1, GnmsMPC::DefaultRtiOptions());
+  Vector u(1);
+  (void)mpc.Prepare(0.0);
+  Vector x_meas(2);
+  x_meas << 4.0, 0.0;
+  mpc.Feedback(x_meas, u);
+  (void)mpc.Prepare(0.1);
+  // x_nom[0] at t=0.1 must be propagated from measured x_meas (near 4.0),
+  // NOT stuck near 0.0.
+  EXPECT_GT(mpc.solver().x_trajectory().front()(0), 2.5);
+}
+
 }  // namespace
 }  // namespace ct

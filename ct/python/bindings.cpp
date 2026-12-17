@@ -48,8 +48,28 @@ nb::list EnsureKeepaliveList(nb::handle owner) {
   return nb::cast<nb::list>(nb::getattr(owner, kKeepaliveAttr));
 }
 
+void ClearKeepaliveTag(nb::handle owner, const char* tag) {
+  if (!owner || owner.is_none() || !nb::hasattr(owner, kKeepaliveAttr)) {
+    return;
+  }
+  nb::list items = nb::cast<nb::list>(nb::getattr(owner, kKeepaliveAttr));
+  nb::list kept;
+  const std::string tag_str(tag);
+  for (nb::handle item : items) {
+    nb::tuple entry = nb::cast<nb::tuple>(item);
+    if (nb::cast<std::string>(entry[0]) != tag_str) {
+      kept.append(item);
+    }
+  }
+  items.clear();
+  for (nb::handle item : kept) {
+    items.append(item);
+  }
+}
+
 std::shared_ptr<PyCallbackSlot> AttachPyCallable(nb::handle owner,
-                                                 nb::object fn) {
+                                                 nb::object fn,
+                                                 const char* tag = "other") {
   if (!PyCallable_Check(fn.ptr())) {
     throw std::invalid_argument("Expected a callable Python object");
   }
@@ -66,11 +86,13 @@ std::shared_ptr<PyCallbackSlot> AttachPyCallable(nb::handle owner,
   });
 
   nb::list items = EnsureKeepaliveList(owner);
-  items.append(nb::make_tuple(std::move(fn), std::move(guard)));
+  nb::tuple payload = nb::make_tuple(std::move(fn), std::move(guard));
+  items.append(nb::make_tuple(nb::str(tag), std::move(payload)));
   return slot;
 }
 
-void InheritKeepalive(nb::handle dst, nb::handle src) {
+void InheritKeepalive(nb::handle dst, nb::handle src,
+                      const char* override_tag = nullptr) {
   if (!src || src.is_none() || !nb::hasattr(src, kKeepaliveAttr)) {
     return;
   }
@@ -80,8 +102,23 @@ void InheritKeepalive(nb::handle dst, nb::handle src) {
   }
   nb::list dst_items = EnsureKeepaliveList(dst);
   for (nb::handle item : src_items) {
-    dst_items.append(item);
+    if (override_tag != nullptr) {
+      nb::tuple entry = nb::cast<nb::tuple>(item);
+      dst_items.append(nb::make_tuple(nb::str(override_tag), entry[1]));
+    } else {
+      dst_items.append(item);
+    }
   }
+}
+
+template <typename Parent, typename Child, Child& (Parent::*Getter)()>
+nb::object GetRefWithSharedKeepalive(nb::handle self_h) {
+  nb::list shared = EnsureKeepaliveList(self_h);
+  Child& child_ref = (nb::cast<Parent&>(self_h).*Getter)();
+  nb::object child =
+      nb::cast(child_ref, nb::rv_policy::reference_internal, self_h);
+  nb::setattr(child, kKeepaliveAttr, shared);
+  return child;
 }
 
 nb::handle BorrowCallable(const std::shared_ptr<PyCallbackSlot>& slot,
@@ -191,7 +228,7 @@ void BindNonlinearConstraints(nb::handle_t<Solver> self_h, int ng,
   auto& self = nb::cast<Solver&>(self_h);
   const int nx = self.nx();
   const int nu = self.nu();
-  auto e_slot = AttachPyCallable(self_h, nb::object(eval_fn));
+  auto e_slot = AttachPyCallable(self_h, nb::object(eval_fn), "constraint");
   ct::StageConstraintFn e_cpp = [ng, e_slot = std::move(e_slot)](
                                     double t, const ct::ConstVectorRef& x,
                                     const ct::ConstVectorRef& u,
@@ -205,7 +242,7 @@ void BindNonlinearConstraints(nb::handle_t<Solver> self_h, int ng,
   };
   ct::StageConstraintJacFn j_cpp;
   if (!jac_fn.is_none()) {
-    auto j_slot = AttachPyCallable(self_h, jac_fn);
+    auto j_slot = AttachPyCallable(self_h, jac_fn, "constraint");
     j_cpp = [nx, nu, ng, j_slot = std::move(j_slot)](
                 double t, const ct::ConstVectorRef& x,
                 const ct::ConstVectorRef& u, ct::MatrixRef C, ct::MatrixRef D) {
@@ -230,7 +267,7 @@ void BindTerminalConstraints(nb::handle_t<Solver> self_h, int ng,
                              double fd_eps) {
   auto& self = nb::cast<Solver&>(self_h);
   const int nx = self.nx();
-  auto e_slot = AttachPyCallable(self_h, nb::object(eval_fn));
+  auto e_slot = AttachPyCallable(self_h, nb::object(eval_fn), "constraint");
   ct::TerminalConstraintFn e_cpp = [ng, e_slot = std::move(e_slot)](
                                        double t, const ct::ConstVectorRef& x,
                                        ct::VectorRef g) {
@@ -243,7 +280,7 @@ void BindTerminalConstraints(nb::handle_t<Solver> self_h, int ng,
   };
   ct::TerminalConstraintJacFn j_cpp;
   if (!jac_fn.is_none()) {
-    auto j_slot = AttachPyCallable(self_h, jac_fn);
+    auto j_slot = AttachPyCallable(self_h, jac_fn, "constraint");
     j_cpp = [nx, ng, j_slot = std::move(j_slot)](
                 double t, const ct::ConstVectorRef& x, ct::MatrixRef C) {
       nb::gil_scoped_acquire gil;
@@ -639,7 +676,8 @@ NB_MODULE(_ct, m) {
                   "nx"_a, "nu"_a, "library_path"_a, "ode_symbol"_a = "ct_ode",
                   "lin_symbol"_a = "")
       .def("set_options", &ct::ImplicitEulerIntegrator::SetOptions, "opts"_a)
-      .def_prop_ro("options", &ct::ImplicitEulerIntegrator::options)
+      .def_prop_ro("options", &ct::ImplicitEulerIntegrator::options,
+                   nb::rv_policy::copy)
       .def_prop_ro("nx", &ct::ImplicitEulerIntegrator::nx)
       .def_prop_ro("nu", &ct::ImplicitEulerIntegrator::nu)
       .def_prop_ro("has_analytic_jacobian",
@@ -874,7 +912,8 @@ NB_MODULE(_ct, m) {
                   "nu"_a, "library_path"_a, "ode_symbol"_a = "ct_ode",
                   "lin_symbol"_a = "")
       .def("set_options", &ct::ODE45Integrator::SetOptions, "opts"_a)
-      .def_prop_ro("options", &ct::ODE45Integrator::options)
+      .def_prop_ro("options", &ct::ODE45Integrator::options,
+                   nb::rv_policy::copy)
       .def_prop_ro("nx", &ct::ODE45Integrator::nx)
       .def_prop_ro("nu", &ct::ODE45Integrator::nu)
       .def_prop_ro("has_analytic_jacobian",
@@ -1231,9 +1270,9 @@ NB_MODULE(_ct, m) {
                     : nb::cast<const ct::TimeActivation&>(activation);
             nb::cast<ct::CostModel&>(self).AddStageTerm(
                 nb::cast<const ct::CostTerm&>(term), act_cpp);
-            InheritKeepalive(self, term);
+            InheritKeepalive(self, term, "term");
             if (!activation.is_none()) {
-              InheritKeepalive(self, activation);
+              InheritKeepalive(self, activation, "term");
             }
           },
           "term"_a, "activation"_a = nb::none())
@@ -1247,13 +1286,17 @@ NB_MODULE(_ct, m) {
                     : nb::cast<const ct::TimeActivation&>(activation);
             nb::cast<ct::CostModel&>(self).AddTerminalTerm(
                 nb::cast<const ct::CostTerm&>(term), act_cpp);
-            InheritKeepalive(self, term);
+            InheritKeepalive(self, term, "term");
             if (!activation.is_none()) {
-              InheritKeepalive(self, activation);
+              InheritKeepalive(self, activation, "term");
             }
           },
           "term"_a, "activation"_a = nb::none())
-      .def("clear_terms", &ct::CostModel::ClearTerms)
+      .def("clear_terms",
+           [](nb::handle_t<ct::CostModel> self) {
+             nb::cast<ct::CostModel&>(self).ClearTerms();
+             ClearKeepaliveTag(self, "term");
+           })
       .def_prop_ro("num_stage_terms", &ct::CostModel::num_stage_terms)
       .def_prop_ro("num_terminal_terms", &ct::CostModel::num_terminal_terms)
       .def_prop_ro("nx", &ct::CostModel::nx)
@@ -1345,13 +1388,14 @@ NB_MODULE(_ct, m) {
            }),
            "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
       .def("set_options", &ct::ILQR::SetOptions, "options"_a)
-      .def_prop_ro("options", &ct::ILQR::options)
+      .def_prop_ro("options", &ct::ILQR::options, nb::rv_policy::copy)
       .def_prop_ro("nx", &ct::ILQR::nx)
       .def_prop_ro("nu", &ct::ILQR::nu)
       .def_prop_ro("horizon", &ct::ILQR::horizon)
       .def_prop_ro("dt", &ct::ILQR::dt)
-      .def_prop_ro("cost_model", nb::overload_cast<>(&ct::ILQR::cost_model),
-                   nb::rv_policy::reference_internal,
+      .def_prop_ro("cost_model",
+                   &GetRefWithSharedKeepalive<ct::ILQR, ct::CostModel,
+                                              &ct::ILQR::cost_model>,
                    "Mutable reference to the internal CostModel for updating "
                    "references between solves.")
       .def(
@@ -1373,7 +1417,11 @@ NB_MODULE(_ct, m) {
       .def("add_terminal_constraint", &BindTerminalConstraints<ct::ILQR>,
            "ng"_a, "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
            "fd_eps"_a = 1e-6)
-      .def("clear_constraints", &ct::ILQR::ClearConstraints)
+      .def("clear_constraints",
+           [](nb::handle_t<ct::ILQR> self) {
+             nb::cast<ct::ILQR&>(self).ClearConstraints();
+             ClearKeepaliveTag(self, "constraint");
+           })
       .def_prop_ro("num_path_constraints", &ct::ILQR::num_path_constraints)
       .def_prop_ro("num_terminal_constraints",
                    &ct::ILQR::num_terminal_constraints)
@@ -1488,13 +1536,14 @@ NB_MODULE(_ct, m) {
            }),
            "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
       .def("set_options", &ct::GNMS::SetOptions, "options"_a)
-      .def_prop_ro("options", &ct::GNMS::options)
+      .def_prop_ro("options", &ct::GNMS::options, nb::rv_policy::copy)
       .def_prop_ro("nx", &ct::GNMS::nx)
       .def_prop_ro("nu", &ct::GNMS::nu)
       .def_prop_ro("horizon", &ct::GNMS::horizon)
       .def_prop_ro("dt", &ct::GNMS::dt)
-      .def_prop_ro("cost_model", nb::overload_cast<>(&ct::GNMS::cost_model),
-                   nb::rv_policy::reference_internal)
+      .def_prop_ro("cost_model",
+                   &GetRefWithSharedKeepalive<ct::GNMS, ct::CostModel,
+                                              &ct::GNMS::cost_model>)
       .def(
           "set_input_bounds",
           [](ct::GNMS& self, const ct::Vector& lb, const ct::Vector& ub) {
@@ -1514,7 +1563,11 @@ NB_MODULE(_ct, m) {
       .def("add_terminal_constraint", &BindTerminalConstraints<ct::GNMS>,
            "ng"_a, "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
            "fd_eps"_a = 1e-6)
-      .def("clear_constraints", &ct::GNMS::ClearConstraints)
+      .def("clear_constraints",
+           [](nb::handle_t<ct::GNMS> self) {
+             nb::cast<ct::GNMS&>(self).ClearConstraints();
+             ClearKeepaliveTag(self, "constraint");
+           })
       .def("set_initial_guess", &ct::GNMS::SetInitialGuess, "x_init"_a,
            "u_init"_a)
       .def(
@@ -1603,14 +1656,14 @@ NB_MODULE(_ct, m) {
            }),
            "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
       .def("set_options", &ct::DmsSolver::SetOptions, "options"_a)
-      .def_prop_ro("options", &ct::DmsSolver::options)
+      .def_prop_ro("options", &ct::DmsSolver::options, nb::rv_policy::copy)
       .def_prop_ro("nx", &ct::DmsSolver::nx)
       .def_prop_ro("nu", &ct::DmsSolver::nu)
       .def_prop_ro("horizon", &ct::DmsSolver::horizon)
       .def_prop_ro("dt", &ct::DmsSolver::dt)
       .def_prop_ro("cost_model",
-                   nb::overload_cast<>(&ct::DmsSolver::cost_model),
-                   nb::rv_policy::reference_internal)
+                   &GetRefWithSharedKeepalive<ct::DmsSolver, ct::CostModel,
+                                              &ct::DmsSolver::cost_model>)
       .def(
           "set_input_bounds",
           [](ct::DmsSolver& self, const ct::Vector& lb, const ct::Vector& ub) {
@@ -1630,7 +1683,11 @@ NB_MODULE(_ct, m) {
       .def("add_terminal_constraint", &BindTerminalConstraints<ct::DmsSolver>,
            "ng"_a, "eval_fn"_a, "lb"_a, "ub"_a, "jac_fn"_a = nb::none(),
            "fd_eps"_a = 1e-6)
-      .def("clear_constraints", &ct::DmsSolver::ClearConstraints)
+      .def("clear_constraints",
+           [](nb::handle_t<ct::DmsSolver> self) {
+             nb::cast<ct::DmsSolver&>(self).ClearConstraints();
+             ClearKeepaliveTag(self, "constraint");
+           })
       .def("set_initial_guess", &ct::DmsSolver::SetInitialGuess, "x_init"_a,
            "u_init"_a)
       .def(
@@ -1658,7 +1715,7 @@ NB_MODULE(_ct, m) {
       m, "MPC", nb::dynamic_attr(),
       "Real-time warm-started Model Predictive Controller wrapping ILQR.")
       .def_static("default_options", &ct::MPC::DefaultOptions,
-                  "Return default MPC ILQROptions (15 max iterations).")
+                  "Return default MPC ILQROptions (10 max iterations).")
       .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
                        nb::handle_t<ct::CostModel> cost_h, int horizon,
                        double dt) {
@@ -1712,8 +1769,9 @@ NB_MODULE(_ct, m) {
           "t_now"_a, "x_now"_a,
           "Solve receding-horizon MPC at time t_now and state x_now; returns "
           "(u0, ILQRResult).")
-      .def_prop_ro("solver", nb::overload_cast<>(&ct::MPC::solver),
-                   nb::rv_policy::reference_internal)
+      .def_prop_ro("solver",
+                   &GetRefWithSharedKeepalive<ct::MPC, ct::ILQR,
+                                              &ct::MPC::solver>)
       .def_prop_ro("policy", &ct::MPC::policy,
                    nb::rv_policy::reference_internal);
 
@@ -1808,8 +1866,9 @@ NB_MODULE(_ct, m) {
             return u0;
           },
           "x_now"_a)
-      .def_prop_ro("solver", nb::overload_cast<>(&ct::GnmsMPC::solver),
-                   nb::rv_policy::reference_internal)
+      .def_prop_ro("solver",
+                   &GetRefWithSharedKeepalive<ct::GnmsMPC, ct::GNMS,
+                                              &ct::GnmsMPC::solver>)
       .def_prop_ro("policy", &ct::GnmsMPC::policy,
                    nb::rv_policy::reference_internal);
 
@@ -1924,11 +1983,12 @@ NB_MODULE(_ct, m) {
              const ct::Matrix& P0, ct::DisturbanceObserver::Mode mode,
              const ct::Matrix& Bd, nb::object dh_dx_fn,
              double forgetting_factor, double fd_eps) {
-            auto h_slot = AttachPyCallable(self, nb::object(h_fn));
+            ClearKeepaliveTag(self, "dob");
+            auto h_slot = AttachPyCallable(self, nb::object(h_fn), "dob");
             ct::MeasurementJacobianFn dh_cpp;
             if (!dh_dx_fn.is_none()) {
               const int nx = nb::cast<const ct::DiscreteDynamics&>(dyn_h).nx();
-              auto dh_slot = AttachPyCallable(self, dh_dx_fn);
+              auto dh_slot = AttachPyCallable(self, dh_dx_fn, "dob");
               dh_cpp = [nx, ny, dh_slot = std::move(dh_slot)](
                            double t, const ct::ConstVectorRef& x,
                            ct::MatrixRef H) {
@@ -1944,7 +2004,7 @@ NB_MODULE(_ct, m) {
                 nb::cast<const ct::DiscreteDynamics&>(dyn_h), ny,
                 WrapMeasSlot(ny, std::move(h_slot)), Q_x, Q_d, R, x0, d0, P0,
                 mode, Bd, std::move(dh_cpp), forgetting_factor, fd_eps);
-            InheritKeepalive(self, dyn_h);
+            InheritKeepalive(self, dyn_h, "dob");
           },
           "dynamics"_a, "ny"_a, "h_fn"_a, "Q_x"_a, "Q_d"_a, "R"_a, "x0"_a,
           "d0"_a, "P0"_a,

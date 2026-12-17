@@ -781,7 +781,11 @@ FHDTLQR::Result FHDTLQR::Solve(int nx, int nu,
                                     Vector::Zero(nx));
   const std::vector<Vector> zeros_u(static_cast<std::size_t>(num_steps) + 1,
                                     Vector::Zero(nu));
-  res.policy.SetTrajectory(res.time, zeros_x, zeros_u, res.K,
+  std::vector<Matrix> policy_K(res.K.size());
+  for (std::size_t i = 0; i < res.K.size(); ++i) {
+    policy_K[i] = -res.K[i];
+  }
+  res.policy.SetTrajectory(res.time, zeros_x, zeros_u, policy_K,
                            InterpolationType::kLinear);
   res.converged = true;
   return res;
