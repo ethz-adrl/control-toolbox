@@ -2383,5 +2383,180 @@ TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
   }
 }
 
+TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
+  auto dyn = DiscreteDynamics::FromLTI(
+      (Matrix(1, 1) << 1.0).finished(), (Matrix(1, 1) << 0.1).finished());
+  CostModel cost = CostModel::Quadratic(
+      (Matrix(1, 1) << 10.0).finished(), (Matrix(1, 1) << 0.1).finished(),
+      (Matrix(1, 1) << 20.0).finished());
+
+  // #59 / #61: Solver option & bound validation on Configure/SetOptions.
+  {
+    ILQR ilqr;
+    ILQR::Options bad_opts;
+    bad_opts.line_search_decay = 1.5;
+    EXPECT_THROW(ilqr.Configure(dyn, cost, 10, 0.1, bad_opts),
+                 std::invalid_argument);
+    ILQR::Options nan_opts;
+    nan_opts.cost_tolerance = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(ilqr.Configure(dyn, cost, 10, 0.1, nan_opts),
+                 std::invalid_argument);
+    EXPECT_THROW(ilqr.Configure(dyn, cost, 10, 0.0, ILQR::Options{}),
+                 std::invalid_argument);
+
+    ilqr.Configure(dyn, cost, 10, 0.1, ILQR::Options{});
+    Vector lb(1), ub(1);
+    lb << 2.0;
+    ub << 1.0;
+    EXPECT_THROW(ilqr.SetInputBounds(lb, ub), std::invalid_argument);
+    EXPECT_THROW(ilqr.SetStateBounds(lb, ub), std::invalid_argument);
+
+    GNMS gnms;
+    GNMS::Options bad_gnms;
+    bad_gnms.funnel_decay = 1.0;
+    EXPECT_THROW(gnms.Configure(dyn, cost, 10, 0.1, bad_gnms),
+                 std::invalid_argument);
+    bad_gnms = GNMS::Options{};
+    bad_gnms.al_rho_init = 0.0;
+    EXPECT_THROW(gnms.Configure(dyn, cost, 10, 0.1, bad_gnms),
+                 std::invalid_argument);
+    bad_gnms = GNMS::Options{};
+    bad_gnms.dx_trust_radius = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(gnms.Configure(dyn, cost, 10, 0.1, bad_gnms),
+                 std::invalid_argument);
+
+    // #61: Warm-start preservation after AddPathConstraint & ClearConstraints.
+    gnms.Configure(dyn, cost, 6, 0.1, GNMS::Options::Offline());
+    Vector x0_warm(1);
+    x0_warm << 0.5;
+    std::vector<Vector> u_guess(6, (Vector(1) << 0.42).finished());
+    gnms.SetControlInitialGuess(x0_warm, u_guess);
+    gnms.AddPathConstraint(
+        1, [](double, const ConstVectorRef&, const ConstVectorRef& u,
+              VectorRef g) { g(0) = u(0); },
+        (Vector(1) << -5.0).finished(), (Vector(1) << 5.0).finished());
+    EXPECT_NEAR(gnms.u_trajectory()[0](0), 0.42, 1e-12);
+    gnms.ClearConstraints();
+    EXPECT_NEAR(gnms.u_trajectory()[0](0), 0.42, 1e-12);
+  }
+
+  // #26 / #27 / #29 / #60: BoxRiccati with general constraints -> AL path,
+  // non-latching across Solve() calls when switching back to kAuto.
+  {
+    Vector x0(1);
+    x0 << 1.0;
+    StateFeedbackPolicy policy;
+    GNMS::Options opts = GNMS::Options::Offline();
+    opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+    opts.al_max_outer_iters = 6;
+    opts.constraint_tolerance = 1e-4;
+    GNMS gnms(dyn, cost, 12, 0.1, opts);
+    gnms.AddPathConstraint(
+        1,
+        [](double, const ConstVectorRef&, const ConstVectorRef& u,
+           VectorRef g) { g(0) = u(0); },
+        (Vector(1) << -0.5).finished(), (Vector(1) << 0.5).finished());
+    auto res_box_al = gnms.Solve(x0, policy);
+    EXPECT_LE(res_box_al.max_constraint_violation, 1e-3);
+    for (int k = 0; k < 12; ++k) {
+      EXPECT_LE(std::abs(gnms.u_trajectory()[k](0)), 0.5 + 1e-3);
+    }
+
+    // Same setup for ILQR with kBoxRiccati + general constraint (#27, #29, #60).
+    ILQR::Options iopts;
+    iopts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+    iopts.al_max_outer_iters = 6;
+    iopts.constraint_tolerance = 1e-4;
+    ILQR ilqr(dyn, cost, 12, 0.1, iopts);
+    ilqr.AddPathConstraint(
+        1,
+        [](double, const ConstVectorRef&, const ConstVectorRef& u,
+           VectorRef g) { g(0) = u(0); },
+        (Vector(1) << -0.5).finished(), (Vector(1) << 0.5).finished());
+    auto ires = ilqr.Solve(x0, policy);
+    EXPECT_LE(ires.max_constraint_violation, 1e-3);
+
+    // #26: Switching back to kAuto re-enables direct HPIPM without latching.
+    if (LQOCSolver::HasHpipmSupport()) {
+      opts.qp_backend = LQOCSolver::Backend::kAuto;
+      gnms.SetOptions(opts);
+      auto res_auto = gnms.Solve(x0, policy);
+      EXPECT_LE(res_auto.max_constraint_violation, 1e-4);
+    }
+  }
+
+  // #28 / #61: Funnel small initial threshold + multiple SOC steps on nonlinear
+  // double integrator defect reduction.
+  {
+    auto nl_dyn = DiscreteDynamics(
+        2, 1,
+        [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+           VectorRef xn) {
+          xn(0) = x(0) + 0.05 * x(1);
+          xn(1) = x(1) + 0.05 * (-std::sin(x(0)) + u(0));
+        });
+    CostModel nl_cost = CostModel::Quadratic(
+        (Matrix(2, 2) << 2.0, 0.0, 0.0, 0.2).finished(),
+        (Matrix(1, 1) << 0.05).finished(),
+        (Matrix(2, 2) << 10.0, 0.0, 0.0, 1.0).finished());
+    GNMS::Options fopts = GNMS::Options::Offline();
+    fopts.globalization = GNMS::GlobalizationMode::kFunnel;
+    fopts.funnel_theta_max_init = 1e-5;  // intentionally tiny -> scaled up
+    fopts.max_soc_steps = 2;
+    GNMS gnms(nl_dyn, nl_cost, 25, 0.05, fopts);
+    Vector x0(2);
+    x0 << 1.2, 0.0;
+    StateFeedbackPolicy policy;
+    auto res = gnms.Solve(x0, policy);
+    EXPECT_TRUE(res.converged);
+    EXPECT_LE(res.final_defect_l1, 1e-5);
+  }
+
+  // #32: High-rate MPC clock accumulation shifts properly without stalling at 0.
+  {
+    CostModel zero_cost = CostModel::Quadratic(
+        Matrix::Zero(1, 1), Matrix::Zero(1, 1), Matrix::Zero(1, 1));
+    GNMS::Options rti = GNMS::Options::MpcRti();
+    GnmsMPC mpc(dyn, zero_cost, 10, 0.1, rti);
+    Vector x0(1);
+    x0 << 0.0;
+    std::vector<Vector> u_guess(10);
+    for (int k = 0; k < 10; ++k) {
+      u_guess[k] = (Vector(1) << static_cast<double>(k + 1)).finished();
+    }
+    mpc.Reset(x0, u_guess, 0.0);
+    Vector u0(1);
+    for (int i = 1; i <= 8; ++i) {
+      mpc.Step(0.025 * static_cast<double>(i), x0, u0);
+    }
+    // t = 0.20s -> 2 full 0.1s shifts from initial guess starting at 1..10,
+    // so u_trajectory[0] shifted from 1.0 -> 3.0.
+    EXPECT_NEAR(mpc.solver().u_trajectory()[0](0), 3.0, 1e-4);
+    // Bad non-finite timestamp throws cleanly (#32).
+    EXPECT_THROW(
+        mpc.Step(std::numeric_limits<double>::quiet_NaN(), x0, u0),
+        std::invalid_argument);
+  }
+
+  // #33 / #63: Unconfigured MPC/GnmsMPC and Feedback-before-Prepare throw.
+  {
+    MPC uninit_mpc;
+    Vector x0(1), u0(1);
+    x0 << 0.0;
+    EXPECT_THROW(uninit_mpc.Reset(), std::runtime_error);
+    EXPECT_THROW(uninit_mpc.Step(0.0, x0, u0), std::runtime_error);
+
+    GnmsMPC uninit_gnms;
+    EXPECT_THROW(uninit_gnms.Reset(), std::runtime_error);
+    EXPECT_THROW(uninit_gnms.Prepare(0.0), std::runtime_error);
+    EXPECT_THROW(uninit_gnms.Feedback(x0, u0), std::runtime_error);
+
+    GnmsMPC configured(dyn, cost, 5, 0.1);
+    EXPECT_THROW(configured.Feedback(x0, u0), std::runtime_error);
+    configured.Prepare(0.0);
+    EXPECT_NO_THROW(configured.Feedback(x0, u0));
+  }
+}
+
 }  // namespace
 }  // namespace ct

@@ -35,6 +35,7 @@ class MPC {
   StateFeedbackPolicy policy_;
   bool has_last_time_ = false;
   double last_time_ = 0.0;
+  double last_shift_time_ = 0.0;
 };
 
 /// Real-time receding-horizon Model Predictive Controller wrapping GNMS with
@@ -93,6 +94,7 @@ class GnmsMPC {
   bool has_policy_ = false;
   bool has_last_time_ = false;
   double last_time_ = 0.0;
+  double last_shift_time_ = 0.0;
 };
 
 }  // namespace ct

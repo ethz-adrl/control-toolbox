@@ -9,20 +9,35 @@ namespace ct {
 
 namespace {
 
-// Maps elapsed wall/sim time (t_now - last_time) onto integer horizon
-// steps so the previous open-loop trajectory/dual warm start aligns with t_now.
+// Maps elapsed wall/sim time (t_now - last_shift_time) onto integer horizon
+// steps without dropping sub-dt remainders so high-rate controllers (dt_ctrl <
+// 0.5 * dt) still shift cleanly and avoid time drift.
 int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
-                      double dt) {
+                      double* last_shift_time, double dt, int horizon) {
+  if (!std::isfinite(t_now)) {
+    throw std::invalid_argument("MPC time t_now must be finite");
+  }
   int shift = 0;
   if (*has_last_time) {
     if (t_now < *last_time) {
       throw std::invalid_argument(
           "MPC time moved backwards; call Reset() before replaying");
     }
-    shift = static_cast<int>(std::llround((t_now - *last_time) / dt));
+    const double steps_real = (t_now - *last_shift_time) / dt;
+    if (steps_real >= static_cast<double>(horizon)) {
+      shift = horizon;
+      *last_shift_time = t_now;
+    } else if (steps_real > 0.0) {
+      const long long rounded = std::llround(steps_real);
+      shift = static_cast<int>(
+          std::clamp<long long>(rounded, 0LL, static_cast<long long>(horizon)));
+      *last_shift_time += static_cast<double>(shift) * dt;
+    }
+  } else {
+    *last_shift_time = t_now;
+    *has_last_time = true;
   }
   *last_time = t_now;
-  *has_last_time = true;
   return shift;
 }
 
@@ -55,11 +70,16 @@ void MPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   policy_.Resize(solver_.nx(), solver_.nu(), horizon);
   has_last_time_ = false;
   last_time_ = 0.0;
+  last_shift_time_ = 0.0;
 }
 
 void MPC::Reset(const ConstVectorRef& u_init) {
+  if (solver_.horizon() <= 0) {
+    throw std::runtime_error("MPC is unconfigured");
+  }
   has_last_time_ = false;
   last_time_ = 0.0;
+  last_shift_time_ = 0.0;
   if (u_init.size() > 0) {
     solver_.SetConstantInitialGuess(u_init);
   } else {
@@ -71,11 +91,15 @@ void MPC::Reset(const ConstVectorRef& u_init) {
 // from x_now at t_now, and return the first control input u0.
 ILQR::Result MPC::Step(double t_now, const ConstVectorRef& x_now,
                        VectorRef u0) {
+  if (solver_.horizon() <= 0) {
+    throw std::runtime_error("MPC is unconfigured");
+  }
   detail::CheckSize(x_now, solver_.nx(), "x_now");
   detail::CheckSize(u0, solver_.nu(), "u0");
 
-  const int shift =
-      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, solver_.dt());
+  const int shift = ComputeShiftSteps(t_now, &has_last_time_, &last_time_,
+                                      &last_shift_time_, solver_.dt(),
+                                      solver_.horizon());
   if (shift > 0) {
     solver_.ShiftWarmStart(shift);
   }
@@ -114,6 +138,7 @@ void GnmsMPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   has_policy_ = false;
   has_last_time_ = false;
   last_time_ = 0.0;
+  last_shift_time_ = 0.0;
 }
 
 void GnmsMPC::Reset(const ConstVectorRef& u_init) {
@@ -122,6 +147,7 @@ void GnmsMPC::Reset(const ConstVectorRef& u_init) {
   }
   has_last_time_ = false;
   last_time_ = 0.0;
+  last_shift_time_ = 0.0;
   has_feedback_ = false;
   has_policy_ = false;
   const Vector& u0 = (u_init.size() > 0) ? Vector(u_init) : zero_u_;
@@ -138,6 +164,7 @@ void GnmsMPC::Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
   }
   has_last_time_ = false;
   last_time_ = 0.0;
+  last_shift_time_ = 0.0;
   has_feedback_ = false;
   has_policy_ = false;
   solver_.SetControlInitialGuess(x0, u_init, t0);
@@ -150,14 +177,16 @@ void GnmsMPC::Reset(const std::vector<Vector>& x_init,
   }
   has_last_time_ = false;
   last_time_ = 0.0;
+  last_shift_time_ = 0.0;
   has_feedback_ = false;
   has_policy_ = false;
   solver_.SetInitialGuess(x_init, u_init);
 }
 
 int GnmsMPC::UpdateClockAndShift(double t_now) {
-  const int shift =
-      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, solver_.dt());
+  const int shift = ComputeShiftSteps(t_now, &has_last_time_, &last_time_,
+                                      &last_shift_time_, solver_.dt(),
+                                      solver_.horizon());
   if (shift > 0) {
     solver_.ShiftWarmStart(shift);
   }

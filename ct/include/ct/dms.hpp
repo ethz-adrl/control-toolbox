@@ -96,6 +96,7 @@ class DmsSolver {
 
  private:
   void AllocateWorkspace();
+  void ResizeConstraintWorkspace();
 
   DiscreteDynamics dynamics_;
   CostModel cost_;

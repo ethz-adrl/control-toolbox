@@ -44,27 +44,44 @@ DmsSolver::DmsSolver(DiscreteDynamics dynamics, CostModel cost, int horizon,
 void DmsSolver::Configure(DiscreteDynamics dynamics, CostModel cost,
                           int horizon, double dt, const Options& opts) {
   detail::CheckPositive(horizon, "horizon");
-  if (dt <= 0.0) {
-    throw std::invalid_argument("DmsSolver dt must be > 0");
+  if (!std::isfinite(dt) || dt <= 0.0) {
+    throw std::invalid_argument("DmsSolver dt must be finite and > 0");
   }
   if (dynamics.nx() != cost.nx() || dynamics.nu() != cost.nu()) {
     throw std::invalid_argument(
         "DmsSolver dynamics and cost dimensions do not match");
   }
+  SetOptions(opts);
   dynamics_ = std::move(dynamics);
   cost_ = std::move(cost);
   horizon_ = horizon;
   dt_ = dt;
-  opts_ = opts;
+  constraints_.Clear();
+  has_u_bounds_ = false;
+  has_x_bounds_ = false;
+  u_lb_.resize(0);
+  u_ub_.resize(0);
+  x_lb_.resize(0);
+  x_ub_.resize(0);
   AllocateWorkspace();
 }
 
 void DmsSolver::SetOptions(const Options& opts) {
-  if (opts.max_iterations <= 0 || opts.tol <= 0.0 ||
-      opts.constr_viol_tol <= 0.0) {
+  if (opts.max_iterations <= 0 ||
+      !(opts.tol > 0.0) || !std::isfinite(opts.tol) ||
+      !(opts.constr_viol_tol > 0.0) || !std::isfinite(opts.constr_viol_tol) ||
+      !(opts.acceptable_tol > 0.0) || !std::isfinite(opts.acceptable_tol) ||
+      !(opts.hessian_regularization >= 0.0) ||
+      !std::isfinite(opts.hessian_regularization)) {
     throw std::invalid_argument("Invalid DmsSolver options");
   }
   opts_ = opts;
+}
+
+void DmsSolver::ResizeConstraintWorkspace() {
+  if (horizon_ > 0 && nx_ > 0 && nu_ > 0) {
+    constraints_.Resize(nx_, nu_, horizon_);
+  }
 }
 
 void DmsSolver::AllocateWorkspace() {
@@ -105,9 +122,7 @@ void DmsSolver::AddPathConstraint(int ng, StageConstraintFn eval_fn,
                                   StageConstraintJacFn jac_fn, double fd_eps) {
   constraints_.AddPathConstraint(ng, std::move(eval_fn), lb, ub,
                                  std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void DmsSolver::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
@@ -117,16 +132,12 @@ void DmsSolver::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
                                       double fd_eps) {
   constraints_.AddTerminalConstraint(ng, std::move(eval_fn), lb, ub,
                                      std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void DmsSolver::ClearConstraints() {
   constraints_.Clear();
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void DmsSolver::SetInitialGuess(const std::vector<Vector>& x_init,
@@ -626,8 +637,13 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     }
 
     if (new_x) {
+      if (x == nullptr) {
+        return false;
+      }
       Unpack(x);
     }
+    const double reg =
+        (obj_factor == 0.0 && hess_reg_ <= 0.0) ? 1e-12 : hess_reg_;
     int pos = 0;
     for (int k = 0; k < N_; ++k) {
       const auto idx = static_cast<std::size_t>(k);
@@ -636,10 +652,13 @@ class CtDmsTNLP final : public Ipopt::TNLP {
                               MatrixRef(Q_buf_), MatrixRef(R_buf_),
                               MatrixRef(P_buf_), VectorRef(q_buf_),
                               VectorRef(r_buf_));
+      if (!Q_buf_.allFinite() || !R_buf_.allFinite() || !P_buf_.allFinite()) {
+        return false;
+      }
       for (int c = 0; c < nx_; ++c) {
         for (int r = c; r < nx_; ++r) {
           double v = obj_factor * Q_buf_(r, c);
-          if (r == c) v += hess_reg_;
+          if (r == c) v += reg;
           values[pos++] = v;
         }
       }
@@ -651,7 +670,7 @@ class CtDmsTNLP final : public Ipopt::TNLP {
       for (int c = 0; c < nu_; ++c) {
         for (int r = c; r < nu_; ++r) {
           double v = obj_factor * R_buf_(r, c);
-          if (r == c) v += hess_reg_;
+          if (r == c) v += reg;
           values[pos++] = v;
         }
       }
@@ -659,10 +678,13 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     const double t_N = t0_ + static_cast<double>(N_) * dt_;
     cost_.QuadraticizeTerminal(t_N, x_buf_.back(), MatrixRef(Q_buf_),
                                VectorRef(q_buf_));
+    if (!Q_buf_.allFinite()) {
+      return false;
+    }
     for (int c = 0; c < nx_; ++c) {
       for (int r = c; r < nx_; ++r) {
         double v = obj_factor * Q_buf_(r, c);
-        if (r == c) v += hess_reg_;
+        if (r == c) v += reg;
         values[pos++] = v;
       }
     }
@@ -679,14 +701,18 @@ class CtDmsTNLP final : public Ipopt::TNLP {
                          Ipopt::IpoptCalculatedQuantities* /*ip_cq*/) override {
     final_status_ = static_cast<int>(status);
     final_obj_ = obj_value;
-    Unpack(x);
-    x_sol_ = x_buf_;
-    u_sol_ = u_buf_;
-    double max_def = 0.0;
-    for (int i = 0; i < N_ * nx_ && i < m; ++i) {
-      max_def = std::max(max_def, std::abs(g[i]));
+    if (x != nullptr) {
+      Unpack(x);
+      x_sol_ = x_buf_;
+      u_sol_ = u_buf_;
     }
-    max_defect_ = max_def;
+    if (g != nullptr) {
+      double max_def = 0.0;
+      for (int i = 0; i < N_ * nx_ && i < m; ++i) {
+        max_def = std::max(max_def, std::abs(g[i]));
+      }
+      max_defect_ = max_def;
+    }
   }
 
   [[nodiscard]] int final_status() const { return final_status_; }
@@ -757,8 +783,8 @@ class CtDmsTNLP final : public Ipopt::TNLP {
   Vector r_buf_;
 
   int final_status_ = -1;
-  double final_obj_ = 0.0;
-  double max_defect_ = 0.0;
+  double final_obj_ = std::numeric_limits<double>::quiet_NaN();
+  double max_defect_ = std::numeric_limits<double>::quiet_NaN();
   std::vector<Vector> x_sol_;
   std::vector<Vector> u_sol_;
 };
