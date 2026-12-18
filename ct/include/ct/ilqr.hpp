@@ -145,7 +145,7 @@ class ILQR {
     double lm_factor = 10.0;
     double lm_max = 1e6;
     LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
-    int hpipm_max_iter = 50;
+    int hpipm_max_iter = 100;
     double hpipm_tol = 1e-8;
     bool hpipm_warm_start = true;
     double constraint_tolerance = 1e-4;

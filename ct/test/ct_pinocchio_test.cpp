@@ -350,6 +350,38 @@ TEST(PinocchioDynamicsTest, FloatingBaseContactDerivativesMatchCentralFD) {
   }
   CheckLinearizeMatchesCentralFD(pin, x, u, 2e-5);
 
+  // Also check GravityTorque and CreateGravityCompCost on floating-base robot!
+  Vector g_q = pin.GravityTorque(x.head(pin.nq()));
+  ASSERT_EQ(g_q.size(), pin.nu());
+  Matrix R_grav = Matrix::Identity(pin.nu(), pin.nu()) * 0.5;
+  CostTerm grav_cost = pin.CreateGravityCompCost(R_grav, true);
+  Matrix Q_g(pin.nx(), pin.nx()), R_g(pin.nu(), pin.nu()),
+      P_g(pin.nu(), pin.nx());
+  Vector q_g(pin.nx()), r_g(pin.nu());
+  grav_cost.QuadraticizeStage(0.0, x, u, MatrixRef(Q_g), MatrixRef(R_g),
+                              MatrixRef(P_g), VectorRef(q_g), VectorRef(r_g));
+  const double v_g0 = grav_cost.EvaluateStage(0.0, x, g_q);
+  EXPECT_NEAR(v_g0, 0.0, 1e-12);
+  constexpr double kGravEps = 1e-6;
+  for (int j = 0; j < pin.nq(); ++j) {
+    Vector xp = x, xm = x;
+    xp(j) += kGravEps;
+    xm(j) -= kGravEps;
+    const double grad_fd = (grav_cost.EvaluateStage(0.0, xp, u) -
+                            grav_cost.EvaluateStage(0.0, xm, u)) /
+                           (2.0 * kGravEps);
+    EXPECT_NEAR(q_g(j), grad_fd, 1e-5);
+  }
+  for (int j = 0; j < pin.nu(); ++j) {
+    Vector up = u, um = u;
+    up(j) += kGravEps;
+    um(j) -= kGravEps;
+    const double grad_fd = (grav_cost.EvaluateStage(0.0, x, up) -
+                            grav_cost.EvaluateStage(0.0, x, um)) /
+                           (2.0 * kGravEps);
+    EXPECT_NEAR(r_g(j), grad_fd, 1e-5);
+  }
+
   // Also check StateFramePoseAndJacobian vs central FD for floating base!
   const int fid = pin.FrameId("LF_FOOT");
   Vector p(3);
@@ -375,6 +407,8 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
   CostTerm ts = pin.CreateTaskSpacePoseCost(
       "LF_FOOT", Matrix::Identity(3, 3), Matrix::Identity(3, 3),
       Vector::Zero(3), Matrix::Identity(3, 3));
+  CostTerm grav =
+      pin.CreateGravityCompCost(Matrix::Identity(pin.nu(), pin.nu()), true);
 
   Vector x = pin.NeutralState();
   x(2) = 0.36;
@@ -397,6 +431,8 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
   disc.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
   ts.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R), MatrixRef(P),
                        VectorRef(qg), VectorRef(rg));
+  grav.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R), MatrixRef(P),
+                         VectorRef(qg), VectorRef(rg));
 
   {
     RealtimeNoMallocGuard guard;
@@ -409,9 +445,13 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
       disc.Evaluate(0.0, x, u, VectorRef(xn));
       disc.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
       volatile double v = ts.EvaluateStage(0.0, x, u);
+      volatile double vg = grav.EvaluateStage(0.0, x, u);
       (void)v;
+      (void)vg;
       ts.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R), MatrixRef(P),
                            VectorRef(qg), VectorRef(rg));
+      grav.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R),
+                             MatrixRef(P), VectorRef(qg), VectorRef(rg));
     }
     EXPECT_EQ(g_cpp_alloc_count, 0);
   }
