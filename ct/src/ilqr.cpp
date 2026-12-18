@@ -619,7 +619,7 @@ void ILQR::SetOptions(const Options& opts) {
       !std::isfinite(opts.step_tolerance) ||
       !(opts.line_search_min_alpha > 0.0) ||
       !std::isfinite(opts.line_search_min_alpha) ||
-      !(opts.line_search_decay > 0.0 && opts.line_search_decay < 1.0) ||
+      !(opts.line_search_decay > 0.0) || !(opts.line_search_decay < 1.0) ||
       !(opts.lm_init > 0.0) || !std::isfinite(opts.lm_init) ||
       !(opts.lm_factor > 1.0) || !std::isfinite(opts.lm_factor) ||
       !(opts.lm_max >= opts.lm_init) || !std::isfinite(opts.lm_max) ||

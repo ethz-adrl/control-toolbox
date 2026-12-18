@@ -78,11 +78,10 @@ double UpdateDualScalar(double g, double lb, double ub, double lam,
   const bool has_ub = std::isfinite(ub);
   const bool has_lb = std::isfinite(lb);
   double updated = 0.0;
-  if (has_lb && has_ub && ub <= lb) {
-    updated = lam + rho * (g - lb);
-  } else if (has_ub && lam + rho * (g - ub) > 0.0) {
+  const bool is_eq = has_lb && has_ub && ub <= lb;
+  if (!is_eq && has_ub && lam + rho * (g - ub) > 0.0) {
     updated = lam + rho * (g - ub);
-  } else if (has_lb && lam + rho * (g - lb) < 0.0) {
+  } else if (has_lb && (is_eq || lam + rho * (g - lb) < 0.0)) {
     updated = lam + rho * (g - lb);
   }
   return std::clamp(updated, -kDualClamp, kDualClamp);
