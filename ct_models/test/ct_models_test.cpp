@@ -10,6 +10,8 @@
 #include "ct/pinocchio.hpp"
 #endif
 #ifdef CT_USE_MUJOCO
+#include <mujoco/mujoco.h>
+
 #include "ct/mujoco.hpp"
 #endif
 
@@ -202,6 +204,113 @@ TEST(CtModelsTest, AllMjcfModelsLoadInMuJoCo) {
   }
 }
 #endif
+
+TEST(CtModelsTest, Issue226UrdfMjcfAndQuadrotorWithLoadConsistency) {
+  // #34 & #77: quadrotor_with_load angular acceleration at qth=0 matches
+  // quadrotor::QuadrotorOde (sth -> cth fix), and PayloadPosition matches
+  // URDF/MJCF right-hand-rule roll (+X) / pitch (+Y) signs.
+  {
+    quadrotor_with_load::Parameters p;
+    p.cable_damping = 0.0;
+    Vector x = Vector::Zero(quadrotor_with_load::kStateDim);
+    x(3) = 0.25;
+    x(4) = 0.0;
+    x(11) = 1.4;
+    x(12) = -0.8;
+    x(13) = 2.1;
+    Vector u = Vector::Zero(quadrotor_with_load::kControlDim);
+
+    Vector x_quad = Vector::Zero(quadrotor::kStateDim);
+    x_quad(3) = x(3);
+    x_quad(4) = x(4);
+    x_quad(5) = x(5);
+    x_quad(9) = x(11);
+    x_quad(10) = x(12);
+    x_quad(11) = x(13);
+    Vector dx_ql(quadrotor_with_load::kStateDim), dx_q(quadrotor::kStateDim);
+    quadrotor_with_load::Ode(0.0, x, u, VectorRef(dx_ql), p);
+    quadrotor::QuadrotorOde(0.0, x_quad, u, VectorRef(dx_q));
+    EXPECT_NEAR(dx_ql(11), dx_q(9), 1e-12);
+    EXPECT_NEAR(dx_ql(12), dx_q(10), 1e-12);
+    EXPECT_NEAR(dx_ql(13), dx_q(11), 1e-12);
+
+#ifdef CT_USE_PINOCCHIO
+    auto pin_ql = PinocchioDynamics::FromUrdf(UrdfPath("quadrotor_with_load"),
+                                              true);
+    Vector q_urdf = Vector::Zero(pin_ql.nq());
+    q_urdf(6) = 1.0;
+    q_urdf(7) = 0.2;
+    q_urdf(8) = -0.15;
+    Vector x_hpp = Vector::Zero(quadrotor_with_load::kStateDim);
+    x_hpp(6) = 0.2;
+    x_hpp(7) = -0.15;
+    const Vector p_urdf =
+        pin_ql.FramePosition(q_urdf, pin_ql.FrameId("load_center"));
+    const Eigen::Vector3d p_hpp =
+        quadrotor_with_load::PayloadPosition(x_hpp, p);
+    EXPECT_LT((p_urdf - p_hpp).norm(), 1e-6);
+#endif
+  }
+
+#ifdef CT_USE_PINOCCHIO
+  // #38: Panda URDF vs MJCF ee_frame orientation & position agreement.
+  {
+    auto panda_u = PinocchioDynamics::FromUrdf(UrdfPath("panda"), false);
+    auto panda_m = PinocchioDynamics::FromMjcf(MjcfPath("panda"), false);
+    Vector q = Vector::Zero(7);
+    q << 0.1, -0.4, 0.2, -1.8, 0.3, 1.5, -0.7;
+    Vector p_u(3), p_m(3);
+    Matrix R_u(3, 3), R_m(3, 3);
+    panda_u.FramePose(q, panda_u.FrameId("ee_frame"), VectorRef(p_u),
+                      MatrixRef(R_u));
+    panda_m.FramePose(q, panda_m.FrameId("ee_frame"), VectorRef(p_m),
+                      MatrixRef(R_m));
+    EXPECT_LT((p_u - p_m).norm(), 1e-5);
+    EXPECT_LT((R_u - R_m).norm(), 1e-5);
+  }
+
+  // #39: Humanoid Dual Arm URDF vs MJCF mass & hand placement agreement.
+  {
+    auto g1_u =
+        PinocchioDynamics::FromUrdf(UrdfPath("humanoid_dual_arm"), false);
+    auto g1_m =
+        PinocchioDynamics::FromMjcf(MjcfPath("humanoid_dual_arm"), false);
+    EXPECT_NEAR(g1_u.total_mass(), g1_m.total_mass(), 1e-3);
+    const Vector q = Vector::Zero(g1_u.nu());
+    const Vector pl_u = g1_u.FramePosition(q, g1_u.FrameId("left_rubber_hand"));
+    const Vector pl_m = g1_m.FramePosition(q, g1_m.FrameId("left_rubber_hand"));
+    EXPECT_LT((pl_u - pl_m).norm(), 1e-3);
+  }
+#endif
+
+#if defined(CT_USE_PINOCCHIO) && defined(CT_USE_MUJOCO)
+  // #40: No phantom geom masses inferred by MuJoCo in Panda / Humanoid / ANYmal.
+  auto mj_total_mass = [](const MuJoCoDynamics& mj) {
+    const mjModel* m = mj.model();
+    double sum = 0.0;
+    for (int i = 0; i < m->nbody; ++i) {
+      if (m->body_weldid[i] != 0) {
+        sum += m->body_mass[i];
+      }
+    }
+    return sum;
+  };
+  {
+    auto panda_pin = PinocchioDynamics::FromMjcf(MjcfPath("panda"), false);
+    auto panda_mj = MuJoCoDynamics::FromXmlPath(MjcfPath("panda"));
+    EXPECT_NEAR(mj_total_mass(panda_mj), panda_pin.total_mass(), 1e-4);
+
+    auto g1_pin =
+        PinocchioDynamics::FromMjcf(MjcfPath("humanoid_dual_arm"), false);
+    auto g1_mj = MuJoCoDynamics::FromXmlPath(MjcfPath("humanoid_dual_arm"));
+    EXPECT_NEAR(mj_total_mass(g1_mj), g1_pin.total_mass(), 1e-3);
+
+    auto anymal_pin = PinocchioDynamics::FromMjcf(MjcfPath("anymal_c"), true);
+    auto anymal_mj = MuJoCoDynamics::FromXmlPath(MjcfPath("anymal_c"));
+    EXPECT_NEAR(mj_total_mass(anymal_mj), anymal_pin.total_mass(), 1e-3);
+  }
+#endif
+}
 
 }  // namespace
 }  // namespace ct::models

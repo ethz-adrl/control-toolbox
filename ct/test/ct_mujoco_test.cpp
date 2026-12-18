@@ -1,6 +1,8 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
+#include <thread>
 
 #include "ct/ct.hpp"
 #include "ct/mujoco.hpp"
@@ -118,6 +120,128 @@ TEST(MuJoCoBridgeTest, BodyPositionJacobianAndMultiThreadGnms) {
   const Vector p_final =
       mj.BodyPosition(gnms.x_trajectory().back().head(2), tip_id);
   EXPECT_LT((p_final - p_goal).norm(), 0.05);
+}
+
+TEST(MuJoCoBridgeTest, Issue226SafetyRk4QueryDataZeroActuatorAndThreadGc) {
+  // #35: Step() validates x_next size cleanly instead of dereferencing null.
+  {
+    auto mj = MuJoCoDynamics::FromXmlString(kCartpoleXml);
+    Vector x = Vector::Zero(mj.nx());
+    Vector u = Vector::Zero(mj.nu());
+    Vector bad_x_next;
+    EXPECT_THROW(mj.Step(0.0, x, u, bad_x_next), std::invalid_argument);
+  }
+
+  // #36 & #74: RK4 integrator falls back cleanly without mjERROR; centered=false
+  // is honored and invalid eps is rejected.
+  {
+    const char* kRk4Xml = R"(
+      <mujoco>
+        <option timestep="0.02" integrator="RK4"/>
+        <worldbody>
+          <body name="pend" pos="0 0 0">
+            <joint name="hinge" type="hinge" axis="0 1 0"/>
+            <geom type="capsule" fromto="0 0 0 0 0 0.5" size="0.03" mass="1.0"/>
+          </body>
+        </worldbody>
+        <actuator><motor joint="hinge" gear="5"/></actuator>
+      </mujoco>
+    )";
+    auto mj = MuJoCoDynamics::FromXmlString(kRk4Xml);
+    Vector x(2), u(1);
+    x << 0.4, -0.3;
+    u << 0.5;
+    Matrix Ac(2, 2), Bc(2, 1), Af(2, 2), Bf(2, 1);
+    EXPECT_NO_THROW(mj.Linearize(0.0, x, u, Ac, Bc, 1e-6, true, 1));
+    mj.Linearize(0.0, x, u, Af, Bf, 1e-2, false, 1);
+    Matrix Ac_coarse(2, 2), Bc_coarse(2, 1);
+    mj.Linearize(0.0, x, u, Ac_coarse, Bc_coarse, 1e-2, true, 1);
+    // Forward vs central FD at coarse eps must differ measurably on nonlinear ODE.
+    EXPECT_GT((Af - Ac_coarse).cwiseAbs().maxCoeff(), 1e-5);
+    EXPECT_THROW(
+        mj.Linearize(0.0, x, u, Ac, Bc, 0.0, true, 1), std::invalid_argument);
+    EXPECT_THROW(
+        mj.Linearize(0.0, x, u, Ac, Bc,
+                     std::numeric_limits<double>::quiet_NaN(), true, 1),
+        std::invalid_argument);
+  }
+
+  // #75: Moved-from & null-copied MuJoCoDynamics zero dims & throw cleanly.
+  {
+    auto mj = MuJoCoDynamics::FromXmlString(kCartpoleXml);
+    MuJoCoDynamics moved(std::move(mj));
+    EXPECT_EQ(mj.nx(), 0);
+    EXPECT_EQ(mj.nu(), 0);
+    Vector x, u, xn;
+    EXPECT_THROW(mj.SetState(x, u), std::logic_error);
+    EXPECT_THROW(mj.GetState(x), std::logic_error);
+    EXPECT_THROW(mj.Step(0.0, x, u, xn), std::logic_error);
+    MuJoCoDynamics copied_empty = mj;
+    EXPECT_EQ(copied_empty.nx(), 0);
+    EXPECT_THROW((void)copied_empty.BodyPosition(x, 0), std::logic_error);
+  }
+
+  // #76: Const query calls do not clobber live simulation state in ws.data.
+  {
+    auto mj = MuJoCoDynamics::FromXmlString(kCartpoleXml);
+    const int tip_id = mj.BodyId("tip");
+    Vector x0(4), u0(1), x_read(4);
+    x0 << 0.15, 0.45, -0.2, 0.3;
+    u0 << 0.1;
+    mj.SetState(x0, u0);
+
+    Vector q_other(2);
+    q_other << -0.9, -1.2;
+    (void)mj.BodyPosition(q_other, tip_id);
+    Vector x_other(4), p(3);
+    x_other << -0.9, -1.2, 0.0, 0.0;
+    Matrix J(3, 4);
+    mj.BodyPositionAndJacobian(x_other, tip_id, p, J);
+    (void)mj.GravityBias(q_other);
+
+    mj.GetState(x_read);
+    EXPECT_LT((x_read - x0).norm(), 1e-12);
+  }
+
+  // #90: Unactuated nu == 0 model loads, steps, and linearizes cleanly.
+  {
+    const char* kPassiveXml = R"(
+      <mujoco>
+        <option timestep="0.01"/>
+        <worldbody>
+          <body name="pend" pos="0 0 0">
+            <joint name="hinge" type="hinge" axis="0 1 0"/>
+            <geom type="capsule" fromto="0 0 0 0 0 0.5" size="0.03" mass="1.0"/>
+          </body>
+        </worldbody>
+      </mujoco>
+    )";
+    auto mj = MuJoCoDynamics::FromXmlString(kPassiveXml);
+    EXPECT_EQ(mj.nu(), 0);
+    Vector x(2), xn(2), u(0);
+    x << 0.3, 0.1;
+    EXPECT_NO_THROW(mj.Step(0.0, x, u, xn));
+    Matrix A(2, 2), B(2, 0);
+    EXPECT_NO_THROW(mj.Linearize(0.0, x, u, A, B, 1e-6, true, 1));
+    EXPECT_TRUE(A.allFinite());
+  }
+
+  // #37: Ephemeral worker threads clean up thread workspaces without error.
+  {
+    auto mj = MuJoCoDynamics::FromXmlString(kCartpoleXml);
+    for (int iter = 0; iter < 8; ++iter) {
+      std::thread t([&mj]() {
+        Vector x = Vector::Zero(mj.nx());
+        Vector u = Vector::Zero(mj.nu());
+        Vector xn = Vector::Zero(mj.nx());
+        mj.Step(0.0, x, u, xn);
+      });
+      t.join();
+    }
+    Vector x = Vector::Zero(mj.nx()), u = Vector::Zero(mj.nu()),
+           xn = Vector::Zero(mj.nx());
+    EXPECT_NO_THROW(mj.Step(0.0, x, u, xn));
+  }
 }
 
 }  // namespace

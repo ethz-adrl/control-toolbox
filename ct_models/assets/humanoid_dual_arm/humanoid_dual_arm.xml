@@ -4,7 +4,7 @@
   <asset>
     </asset>
   <worldbody>
-    <body name="pelvis" pos="0 0 0.8">
+    <body name="pelvis" pos="0 0 0">
       <inertial pos="0 0 -0.07605" quat="1 0 -0.000399148 0" mass="3.813" diaginertia="0.010549 0.0093089 0.0079184" />
       <site name="imu_in_pelvis" size="0.01" pos="0.04525 0 -0.08339" />
       <body name="waist_yaw_link">
@@ -40,8 +40,7 @@
                           <joint name="left_wrist_yaw_joint" pos="0 0 0" axis="0 0 1" range="-1.61443 1.61443" actuatorfrcrange="-5 5" />
                           <geom type="capsule" fromto="0 0 0 0.08 0 0" size="0.03" rgba="0.85 0.86 0.88 1" contype="0" conaffinity="0" />
                           <body name="left_rubber_hand" pos="0.0415 0.003 0">
-                            <inertial pos="0.053613 -0.002959 0.002154" mass="0.17" diaginertia="0.000101 0.000281 0.000219" />
-                            <geom type="box" pos="0.04 0 0" size="0.045 0.02 0.03" rgba="0.92 0.42 0.15 1" contype="0" conaffinity="0" />
+                            <geom type="box" pos="0.04 0 0" size="0.045 0.02 0.03" density="0" rgba="0.92 0.42 0.15 1" contype="0" conaffinity="0" />
                           </body>
                         </body>
                         <geom type="capsule" fromto="0 0 0 0.08 0 0" size="0.03" rgba="0.85 0.86 0.88 1" contype="0" conaffinity="0" />
@@ -81,8 +80,7 @@
                           <joint name="right_wrist_yaw_joint" pos="0 0 0" axis="0 0 1" range="-1.61443 1.61443" actuatorfrcrange="-5 5" />
                           <geom type="capsule" fromto="0 0 0 0.08 0 0" size="0.03" rgba="0.85 0.86 0.88 1" contype="0" conaffinity="0" />
                           <body name="right_rubber_hand" pos="0.0415 -0.003 0">
-                            <inertial pos="0.053613 0.002959 0.002154" mass="0.17" diaginertia="0.000101 0.000281 0.000219" />
-                            <geom type="box" pos="0.04 0 0" size="0.045 0.02 0.03" rgba="0.92 0.42 0.15 1" contype="0" conaffinity="0" />
+                            <geom type="box" pos="0.04 0 0" size="0.045 0.02 0.03" density="0" rgba="0.92 0.42 0.15 1" contype="0" conaffinity="0" />
                           </body>
                         </body>
                         <geom type="capsule" fromto="0 0 0 0.08 0 0" size="0.03" rgba="0.85 0.86 0.88 1" contype="0" conaffinity="0" />
@@ -99,7 +97,7 @@
             </body>
             <geom type="box" pos="0 0 0.14" size="0.08 0.12 0.13" rgba="0.3 0.35 0.42 1" contype="0" conaffinity="0" />
             <body name="head_link" pos="0.0039635 0 -0.054">
-              <geom type="sphere" pos="0 0 0.42" size="0.095" rgba="0.78 0.80 0.84 1" contype="0" conaffinity="0" />
+              <geom type="sphere" pos="0 0 0.42" size="0.095" density="0" rgba="0.78 0.80 0.84 1" contype="0" conaffinity="0" />
             </body>
           </body>
         </body>

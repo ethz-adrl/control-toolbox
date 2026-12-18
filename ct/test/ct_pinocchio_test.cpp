@@ -381,7 +381,13 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
   Matrix Q(pin.nx(), pin.nx()), R(pin.nu(), pin.nu()), P(pin.nu(), pin.nx());
   Vector rg(pin.nu());
 
-  // Warm calls outside guard
+  // Warm calls outside guard (including StateFramePoseAndJacobian #89).
+  const int lf_fid = pin.FrameId("LF_FOOT");
+  Vector p_frame(3);
+  Matrix R_frame(3, 3), Jp_frame(3, pin.nx()), Jr_frame(3, pin.nx());
+  pin.StateFramePoseAndJacobian(x, lf_fid, VectorRef(p_frame),
+                                MatrixRef(R_frame), MatrixRef(Jp_frame),
+                                MatrixRef(Jr_frame));
   pin.Evaluate(0.0, x, u, VectorRef(xd));
   pin.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
   disc.Evaluate(0.0, x, u, VectorRef(xn));
@@ -392,6 +398,9 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
   {
     RealtimeNoMallocGuard guard;
     for (int i = 0; i < 5; ++i) {
+      pin.StateFramePoseAndJacobian(x, lf_fid, VectorRef(p_frame),
+                                    MatrixRef(R_frame), MatrixRef(Jp_frame),
+                                    MatrixRef(Jr_frame));
       pin.Evaluate(0.0, x, u, VectorRef(xd));
       pin.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
       disc.Evaluate(0.0, x, u, VectorRef(xn));
@@ -403,6 +412,26 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
     }
     EXPECT_EQ(g_cpp_alloc_count, 0);
   }
+}
+
+TEST(PinocchioDynamicsTest, MovedFromAndUnconfiguredThrowSafely) {
+  PinocchioDynamics uninit;
+  Vector empty;
+  Matrix empty_m;
+  EXPECT_THROW((void)uninit.NeutralState(), std::logic_error);
+  EXPECT_THROW((void)uninit.FrameId("LF_FOOT"), std::logic_error);
+  EXPECT_THROW(uninit.Evaluate(0.0, empty, empty, empty), std::logic_error);
+  EXPECT_THROW(uninit.Linearize(0.0, empty, empty, empty_m, empty_m),
+               std::logic_error);
+
+  PinocchioDynamics pin =
+      PinocchioDynamics::FromUrdfString(kQuadrupedUrdf, true);
+  PinocchioDynamics moved(std::move(pin));
+  EXPECT_EQ(pin.nx(), 0);
+  EXPECT_EQ(pin.nu(), 0);
+  EXPECT_FALSE(pin.is_floating_base());
+  EXPECT_THROW((void)pin.NeutralConfiguration(), std::logic_error);
+  EXPECT_THROW(pin.Evaluate(0.0, empty, empty, empty), std::logic_error);
 }
 
 }  // namespace

@@ -94,7 +94,7 @@
     <inertial>
       <origin rpy="0 0 0" xyz="-0.021 -0.002 0.025" />
       <mass value="0.16043" />
-      <inertia ixx="0.000637051" ixy="0.000484569" ixz="0.000424211" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
+      <inertia ixx="0.000637051" ixy="0.0" ixz="0.0" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
     </inertial>
   </link>
   <joint name="depth_camera_front_camera_to_camera_parent" type="fixed">
@@ -160,7 +160,7 @@
     <inertial>
       <origin rpy="0 0 0" xyz="-0.021 -0.002 0.025" />
       <mass value="0.16043" />
-      <inertia ixx="0.000637051" ixy="0.000484569" ixz="0.000424211" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
+      <inertia ixx="0.000637051" ixy="0.0" ixz="0.0" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
     </inertial>
   </link>
   <joint name="depth_camera_rear_camera_to_camera_parent" type="fixed">
@@ -250,7 +250,7 @@
     <inertial>
       <origin rpy="0 0 0" xyz="-0.021 -0.002 0.025" />
       <mass value="0.16043" />
-      <inertia ixx="0.000637051" ixy="0.000484569" ixz="0.000424211" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
+      <inertia ixx="0.000637051" ixy="0.0" ixz="0.0" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
     </inertial>
   </link>
   <joint name="depth_camera_left_camera_to_camera_parent" type="fixed">
@@ -286,7 +286,7 @@
     <inertial>
       <origin rpy="0 0 0" xyz="-0.021 -0.002 0.025" />
       <mass value="0.16043" />
-      <inertia ixx="0.000637051" ixy="0.000484569" ixz="0.000424211" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
+      <inertia ixx="0.000637051" ixy="0.0" ixz="0.0" iyy="0.000929402" iyz="5.138e-06" izz="0.000484569" />
     </inertial>
   </link>
   <joint name="depth_camera_right_camera_to_camera_parent" type="fixed">
@@ -930,7 +930,7 @@
     <inertial>
       <origin rpy="0 0 0" xyz="0.116 0.0 0.0758" />
       <mass value="0.142" />
-      <inertia ixx="0.001" ixy="0.001" ixz="0.001" iyy="0.001" iyz="0.001" izz="0.001" />
+      <inertia ixx="0.001" ixy="0.0" ixz="0.0" iyy="0.001" iyz="0.0" izz="0.001" />
     </inertial>
   </link>
 </robot>

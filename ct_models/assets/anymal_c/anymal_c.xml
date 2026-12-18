@@ -85,7 +85,7 @@
             <geom class="collision" size="0.0175 0.141252" pos="0.01305 -0.08795 -0.168985" quat="1 0 0 -1" group="0" />
             <geom class="foot" pos="0.01305 -0.08795 -0.31547" quat="1 0 0 -1" />
             <body name="LF_FOOT" pos="0.01305 -0.08795 -0.33797">
-              <geom type="sphere" size="0.025" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
+              <geom type="sphere" size="0.025" density="0" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
             </body>
           </body>
         </body>
@@ -108,7 +108,7 @@
             <geom class="collision" size="0.0175 0.141252" pos="0.01305 0.08795 -0.168985" quat="1 0 0 1" group="0" />
             <geom class="foot" pos="0.01305 0.08795 -0.31547" quat="1 0 0 1" />
             <body name="RF_FOOT" pos="0.01305 0.08795 -0.33797">
-              <geom type="sphere" size="0.025" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
+              <geom type="sphere" size="0.025" density="0" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
             </body>
           </body>
         </body>
@@ -131,7 +131,7 @@
             <geom class="collision" size="0.0175 0.141252" pos="0.01305 0.08795 -0.168985" quat="1 0 0 -1" group="0" />
             <geom class="foot" pos="0.01305 0.08795 -0.31547" quat="1 0 0 -1" />
             <body name="LH_FOOT" pos="0.01305 0.08795 -0.33797">
-              <geom type="sphere" size="0.025" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
+              <geom type="sphere" size="0.025" density="0" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
             </body>
           </body>
         </body>
@@ -154,7 +154,7 @@
             <geom class="collision" size="0.0175 0.141252" pos="0.01305 -0.08795 -0.168985" quat="1 0 0 1" group="0" />
             <geom class="foot" pos="0.01305 -0.08795 -0.31547" quat="1 0 0 1" />
             <body name="RH_FOOT" pos="0.01305 -0.08795 -0.33797">
-              <geom type="sphere" size="0.025" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
+              <geom type="sphere" size="0.025" density="0" rgba="0.9 0.4 0.15 1" contype="0" conaffinity="0" />
             </body>
           </body>
         </body>
