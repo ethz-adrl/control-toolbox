@@ -511,9 +511,9 @@ int main(int argc, char** argv) {
   x_nom.head(mj.nq()) = q0;
   cost.AddStageTerm(ct::CostTerm::Quadratic(Q_reg, R_reg, x_nom, u_grav));
 
-  // 3. Configure GnmsMPC with Panda torque bounds and parallel
-  // mjd_transitionFD.
-  ct::GNMS::Options opts = ct::GnmsMPC::DefaultOptions();
+  // 3. Configure GnmsMPC with Panda torque bounds, Funnel globalization, and
+  // parallel mjd_transitionFD.
+  ct::GNMS::Options opts = ct::GNMS::Options::Mpc();
   opts.max_iterations = cfg.mpc_max_iters;
   opts.num_threads = cfg.num_threads;
   opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
