@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <exception>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -353,8 +354,69 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     return true;
   }
 
-  bool eval_f(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
+  bool eval_f(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
               Ipopt::Number& obj_value) override {
+    try {
+      return EvalFImpl(n, x, new_x, obj_value);
+    } catch (...) {
+      if (!last_exception_) last_exception_ = std::current_exception();
+      return false;
+    }
+  }
+
+  bool eval_grad_f(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
+                   Ipopt::Number* grad_f) override {
+    try {
+      return EvalGradFImpl(n, x, new_x, grad_f);
+    } catch (...) {
+      if (!last_exception_) last_exception_ = std::current_exception();
+      return false;
+    }
+  }
+
+  bool eval_g(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
+              Ipopt::Index m, Ipopt::Number* g) override {
+    try {
+      return EvalGImpl(n, x, new_x, m, g);
+    } catch (...) {
+      if (!last_exception_) last_exception_ = std::current_exception();
+      return false;
+    }
+  }
+
+  bool eval_jac_g(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
+                  Ipopt::Index m, Ipopt::Index nele_jac,
+                  Ipopt::Index* iRow, Ipopt::Index* jCol,
+                  Ipopt::Number* values) override {
+    try {
+      return EvalJacGImpl(n, x, new_x, m, nele_jac, iRow, jCol, values);
+    } catch (...) {
+      if (!last_exception_) last_exception_ = std::current_exception();
+      return false;
+    }
+  }
+
+  bool eval_h(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
+              Ipopt::Number obj_factor, Ipopt::Index m,
+              const Ipopt::Number* lambda, bool new_lambda,
+              Ipopt::Index nele_hess, Ipopt::Index* iRow,
+              Ipopt::Index* jCol, Ipopt::Number* values) override {
+    try {
+      return EvalHImpl(n, x, new_x, obj_factor, m, lambda, new_lambda,
+                       nele_hess, iRow, jCol, values);
+    } catch (...) {
+      if (!last_exception_) last_exception_ = std::current_exception();
+      return false;
+    }
+  }
+
+  [[nodiscard]] std::exception_ptr take_exception() {
+    return std::exchange(last_exception_, nullptr);
+  }
+
+ private:
+  bool EvalFImpl(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
+                 Ipopt::Number& obj_value) {
     if (new_x) {
       Unpack(x);
     }
@@ -377,8 +439,8 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     return true;
   }
 
-  bool eval_grad_f(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
-                   Ipopt::Number* grad_f) override {
+  bool EvalGradFImpl(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
+                     Ipopt::Number* grad_f) {
     if (new_x) {
       Unpack(x);
     }
@@ -410,8 +472,8 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     return true;
   }
 
-  bool eval_g(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
-              Ipopt::Index /*m*/, Ipopt::Number* g) override {
+  bool EvalGImpl(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
+                 Ipopt::Index /*m*/, Ipopt::Number* g) {
     if (new_x) {
       Unpack(x);
     }
@@ -458,10 +520,10 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     return true;
   }
 
-  bool eval_jac_g(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
-                  Ipopt::Index /*m*/, Ipopt::Index /*nele_jac*/,
-                  Ipopt::Index* iRow, Ipopt::Index* jCol,
-                  Ipopt::Number* values) override {
+  bool EvalJacGImpl(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
+                    Ipopt::Index /*m*/, Ipopt::Index /*nele_jac*/,
+                    Ipopt::Index* iRow, Ipopt::Index* jCol,
+                    Ipopt::Number* values) {
     const int stride = nx_ + nu_;
     if (values == nullptr) {
       int pos = 0;
@@ -592,11 +654,11 @@ class CtDmsTNLP final : public Ipopt::TNLP {
   // Lower-triangular sparse block-diagonal Gauss-Newton Hessian of the
   // objective scaled by obj_factor: blocks Q_k (nx x nx), P_k (nu x nx cross
   // term), and R_k (nu x nu), optionally damped by hess_reg_ * I.
-  bool eval_h(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
-              Ipopt::Number obj_factor, Ipopt::Index /*m*/,
-              const Ipopt::Number* /*lambda*/, bool /*new_lambda*/,
-              Ipopt::Index /*nele_hess*/, Ipopt::Index* iRow,
-              Ipopt::Index* jCol, Ipopt::Number* values) override {
+  bool EvalHImpl(Ipopt::Index /*n*/, const Ipopt::Number* x, bool new_x,
+                 Ipopt::Number obj_factor, Ipopt::Index /*m*/,
+                 const Ipopt::Number* /*lambda*/, bool /*new_lambda*/,
+                 Ipopt::Index /*nele_hess*/, Ipopt::Index* iRow,
+                 Ipopt::Index* jCol, Ipopt::Number* values) {
     const int stride = nx_ + nu_;
     if (values == nullptr) {
       int pos = 0;
@@ -787,6 +849,7 @@ class CtDmsTNLP final : public Ipopt::TNLP {
   double max_defect_ = std::numeric_limits<double>::quiet_NaN();
   std::vector<Vector> x_sol_;
   std::vector<Vector> u_sol_;
+  std::exception_ptr last_exception_;
 };
 
 }  // namespace
@@ -847,6 +910,10 @@ DmsSolver::Result DmsSolver::Solve(const ConstVectorRef& x0,
   }
 
   const Ipopt::ApplicationReturnStatus solve_stat = app->OptimizeTNLP(nlp);
+  if (std::exception_ptr cb_err = raw_nlp->take_exception()) {
+    nlp = nullptr;
+    std::rethrow_exception(cb_err);
+  }
   x_nom_ = raw_nlp->x_sol();
   u_nom_ = raw_nlp->u_sol();
 

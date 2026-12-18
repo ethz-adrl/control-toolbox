@@ -263,9 +263,12 @@ TEST(PinocchioDynamicsTest, FixedBaseAbaDerivativesAndTaskSpaceControl) {
   EXPECT_TRUE(res.converged);
   EXPECT_LT(res.final_defect_l1, 1e-6);
 
-  const Vector p_end =
-      pin.FramePosition(gnms.x_trajectory().back().head(2), pin.FrameId("ee"));
+  Vector p_end(3);
+  Matrix R_end(3, 3);
+  pin.FramePose(gnms.x_trajectory().back().head(2), pin.FrameId("ee"),
+                VectorRef(p_end), MatrixRef(R_end));
   EXPECT_LT((p_end - p_ref).norm(), 0.08);
+  EXPECT_LT((R_end - aa.toRotationMatrix()).norm(), 0.15);
 }
 
 TEST(PinocchioDynamicsTest, FloatingBaseContactDerivativesMatchCentralFD) {

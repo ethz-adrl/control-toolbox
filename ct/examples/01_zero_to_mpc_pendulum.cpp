@@ -104,6 +104,10 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   if (!csv_path.empty()) {
     csv.open(csv_path);
+    if (!csv.is_open()) {
+      std::cerr << "Failed to open CSV output: " << csv_path << "\n";
+      return 1;
+    }
     csv << "t,q1,q2,dq1,dq2,tau1,tau2,solve_ms\n";
   }
 

@@ -1,13 +1,12 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(ct)
+find_dependency(ct HINTS "${CMAKE_CURRENT_LIST_DIR}/..")
 include("${CMAKE_CURRENT_LIST_DIR}/ct_modelsTargets.cmake")
-get_filename_component(_CT_MODELS_PREFIX "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
 if(TARGET ct::models)
   set_property(TARGET ct::models APPEND PROPERTY
     INTERFACE_COMPILE_DEFINITIONS
-      "CT_MODELS_INSTALL_ASSET_DIR=\"${_CT_MODELS_PREFIX}/@CMAKE_INSTALL_DATADIR@/ct_models/assets\""
+      "CT_MODELS_INSTALL_ASSET_DIR=\"${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_DATADIR@/ct_models/assets\""
   )
 endif()
 check_required_components(ct_models)

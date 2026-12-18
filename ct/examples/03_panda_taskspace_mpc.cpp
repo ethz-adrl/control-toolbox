@@ -131,7 +131,9 @@ int main(int argc, char** argv) {
   opts.max_iterations = cfg.mpc_max_iters;
   opts.num_threads = cfg.num_threads;
   opts.lm_init = 1e-2;
-  opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+  opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                        ? ct::LQOCSolver::Backend::kHpipm
+                        : ct::LQOCSolver::Backend::kAuto;
 
   ct::GnmsMPC mpc(dyn, cost, cfg.horizon, cfg.dt, opts);
   mpc.solver().SetInputBounds(-pin.EffortLimits(), pin.EffortLimits());
@@ -140,6 +142,10 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   if (!csv_path.empty()) {
     csv.open(csv_path);
+    if (!csv.is_open()) {
+      std::cerr << "Failed to open CSV output: " << csv_path << "\n";
+      return 1;
+    }
     WriteCsvHeader(csv);
   }
 

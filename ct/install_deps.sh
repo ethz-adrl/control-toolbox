@@ -34,8 +34,8 @@ if command -v apt-get >/dev/null 2>&1; then
     SUDO=""
   fi
 
-  DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get update
-  DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y --no-install-recommends \
+  ${SUDO:+${SUDO} env }DEBIAN_FRONTEND=noninteractive apt-get update
+  ${SUDO:+${SUDO} env }DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     build-essential \
     cmake \
     curl \
@@ -43,7 +43,7 @@ if command -v apt-get >/dev/null 2>&1; then
     libeigen3-dev
 
   if [[ "${MODE}" == "full" ]]; then
-    DEBIAN_FRONTEND=noninteractive ${SUDO} apt-get install -y --no-install-recommends \
+    ${SUDO:+${SUDO} env }DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       clang \
       coinor-libipopt-dev \
       libgtest-dev \

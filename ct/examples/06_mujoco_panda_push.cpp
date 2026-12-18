@@ -517,7 +517,9 @@ int main(int argc, char** argv) {
   ct::GNMS::Options opts = ct::GnmsMPC::DefaultOptions();
   opts.max_iterations = cfg.mpc_max_iters;
   opts.num_threads = cfg.num_threads;
-  opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+  opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                        ? ct::LQOCSolver::Backend::kHpipm
+                        : ct::LQOCSolver::Backend::kAuto;
   opts.lm_init = 1e-2;
 
   ct::GnmsMPC mpc(dyn, cost, cfg.horizon, cfg.dt, opts);
@@ -532,6 +534,10 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   if (!csv_path.empty()) {
     csv.open(csv_path);
+    if (!csv.is_open()) {
+      std::cerr << "Failed to open CSV output: " << csv_path << "\n";
+      return 1;
+    }
     WriteCsvHeader(csv);
   }
 

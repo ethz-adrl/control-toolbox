@@ -54,12 +54,53 @@ CT_NOINLINE void* operator new(std::size_t size) {
 
 void* operator new[](std::size_t size) { return ::operator new(size); }
 
+CT_NOINLINE void* operator new(std::size_t size, std::align_val_t align) {
+  if (g_forbid_cpp_alloc) {
+    ++g_cpp_alloc_count;
+  }
+  const std::size_t req = size == 0 ? 1 : size;
+  const std::size_t a = std::max<std::size_t>(
+      static_cast<std::size_t>(align), sizeof(void*));
+#if defined(_WIN32)
+  void* ptr = _aligned_malloc(req, a);
+#else
+  void* ptr = nullptr;
+  if (posix_memalign(&ptr, a, req) != 0) ptr = nullptr;
+#endif
+  if (!ptr) {
+    throw std::bad_alloc();
+  }
+  return ptr;
+}
+
+void* operator new[](std::size_t size, std::align_val_t align) {
+  return ::operator new(size, align);
+}
+
 CT_NOINLINE void operator delete(void* ptr) noexcept { std::free(ptr); }
 CT_NOINLINE void operator delete(void* ptr, std::size_t) noexcept {
   std::free(ptr);
 }
+CT_NOINLINE void operator delete(void* ptr, std::align_val_t) noexcept {
+#if defined(_WIN32)
+  _aligned_free(ptr);
+#else
+  std::free(ptr);
+#endif
+}
+CT_NOINLINE void operator delete(void* ptr, std::size_t,
+                                 std::align_val_t align) noexcept {
+  ::operator delete(ptr, align);
+}
 void operator delete[](void* ptr) noexcept { std::free(ptr); }
 void operator delete[](void* ptr, std::size_t) noexcept { std::free(ptr); }
+void operator delete[](void* ptr, std::align_val_t align) noexcept {
+  ::operator delete(ptr, align);
+}
+void operator delete[](void* ptr, std::size_t,
+                       std::align_val_t align) noexcept {
+  ::operator delete(ptr, align);
+}
 #endif
 
 namespace ct {
@@ -201,18 +242,32 @@ TEST(RealtimeNoMallocTest, LqocSolverRiccatiAndHpipmZeroMalloc) {
   }
 
 #ifdef CT_USE_HPIPM
+  // #94: Explicitly test HPIPM with state bounds so kAuto cannot bypass HPIPM.
+  LQOCSolver::Options hpipm_opts;
+  hpipm_opts.backend = LQOCSolver::Backend::kHpipm;
+  solver.SetOptions(hpipm_opts);
   prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
   for (int k = 0; k < N; ++k) {
     prob.du_lb[k].setConstant(-0.3);
     prob.du_ub[k].setConstant(0.3);
   }
+  for (int k = 1; k <= N; ++k) {
+    prob.dx_lb[k].setConstant(-0.5);
+    prob.dx_ub[k].setConstant(0.5);
+  }
+  bool hpipm_ok = true;
+  int hpipm_allocs = -1;
   {
     RealtimeNoMallocGuard guard;
     for (int i = 0; i < 3; ++i) {
-      EXPECT_TRUE(solver.Solve(prob, sol));
+      hpipm_ok = hpipm_ok && solver.Solve(prob, sol);
     }
-    EXPECT_EQ(g_cpp_alloc_count, 0);
+    hpipm_allocs = g_cpp_alloc_count;
   }
+  EXPECT_TRUE(hpipm_ok);
+  EXPECT_GT(solver.last_hpipm_iters(), 0);
+  EXPECT_EQ(hpipm_allocs, 0);
 #endif
 }
 
@@ -529,16 +584,23 @@ TEST(RealtimeNoMallocTest,
   y << 0.3, -0.1;
 
   StateFeedbackPolicy policy(2, 1, 20);
-  // Warm up once, then verify zero heap allocations in runtime loops.
+  // Warm up at initial state, then perturb x0 so Solve takes real iterations.
   (void)ilqr.Solve(x0, policy);
+  x0(0) += 0.25;
+  ILQR::Result ilqr_res;
+  bool dob_ok = false;
+  int allocs = -1;
   {
     RealtimeNoMallocGuard guard;
-    const auto res = ilqr.Solve(x0, policy);
-    EXPECT_TRUE(res.converged);
+    ilqr_res = ilqr.Solve(x0, policy);
     dob.Predict(0.0, u);
-    EXPECT_TRUE(dob.TryUpdate(0.02, y));
-    EXPECT_EQ(g_cpp_alloc_count, 0);
+    dob_ok = dob.TryUpdate(0.02, y);
+    allocs = g_cpp_alloc_count;
   }
+  EXPECT_TRUE(ilqr_res.converged);
+  EXPECT_GT(ilqr_res.iterations, 0);
+  EXPECT_TRUE(dob_ok);
+  EXPECT_EQ(allocs, 0);
 }
 
 TEST(RealtimeNoMallocTest, Phase3GnmsAndConstrainedIlqrZeroMalloc) {
@@ -577,17 +639,25 @@ TEST(RealtimeNoMallocTest, Phase3GnmsAndConstrainedIlqrZeroMalloc) {
   Vector x0(2);
   x0 << 0.4, -0.2;
 
-  // Warm up once, then assert zero heap allocations in runtime Solve().
+  // Warm up once, then perturb x0 so timed solves execute inner iterations.
   (void)gnms.Solve(x0, p_gnms);
   (void)ilqr.Solve(x0, p_ilqr);
+  x0(0) = -0.35;
+  x0(1) = 0.25;
+  GNMS::Result rg;
+  ILQR::Result ri;
+  int allocs = -1;
   {
     RealtimeNoMallocGuard guard;
-    const auto rg = gnms.Solve(x0, p_gnms);
-    const auto ri = ilqr.Solve(x0, p_ilqr);
-    EXPECT_TRUE(rg.converged);
-    EXPECT_TRUE(ri.converged);
-    EXPECT_EQ(g_cpp_alloc_count, 0);
+    rg = gnms.Solve(x0, p_gnms);
+    ri = ilqr.Solve(x0, p_ilqr);
+    allocs = g_cpp_alloc_count;
   }
+  EXPECT_TRUE(rg.converged);
+  EXPECT_TRUE(ri.converged);
+  EXPECT_GT(rg.iterations, 0);
+  EXPECT_GT(ri.iterations, 0);
+  EXPECT_EQ(allocs, 0);
 }
 
 TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
@@ -642,23 +712,30 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   Vector u0(1);
   StateFeedbackPolicy pol(2, 1, 15);
 
-  // Warm up workspaces before entering allocation guard.
+  // Warm up workspaces before entering allocation guard, then perturb x0.
   (void)gnms.Solve(x0, pol, 0.0);
   (void)mpc_ms.Step(0.0, x0, u0);
   (void)mpc_rti.Prepare(0.0);
   mpc_rti.Feedback(x0, u0);
 
+  Vector x_pert = x0;
+  x_pert(0) = 0.85;
+  x_pert(1) = -0.25;
+  GNMS::Result r1, r2, r3;
+  int allocs = -1;
   {
     RealtimeNoMallocGuard guard;
-    const auto r1 = gnms.Solve(x0, pol, 0.0);
-    const auto r2 = mpc_ms.Step(dt, x0, u0);
-    const auto r3 = mpc_rti.Prepare(dt);
-    mpc_rti.Feedback(x0, u0);
-    EXPECT_TRUE(r1.converged);
-    EXPECT_GE(r2.iterations, 0);
-    EXPECT_GE(r3.iterations, 0);
-    EXPECT_EQ(g_cpp_alloc_count, 0);
+    r1 = gnms.Solve(x_pert, pol, 0.0);
+    r2 = mpc_ms.Step(dt, x_pert, u0);
+    r3 = mpc_rti.Prepare(dt);
+    mpc_rti.Feedback(x_pert, u0);
+    allocs = g_cpp_alloc_count;
   }
+  EXPECT_TRUE(r1.converged);
+  EXPECT_GT(r1.iterations, 0);
+  EXPECT_GT(r2.iterations, 0);
+  EXPECT_GT(r3.iterations, 0);
+  EXPECT_EQ(allocs, 0);
 }
 
 TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
@@ -701,23 +778,31 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
   Vector u0(1);
   StateFeedbackPolicy pi(2, 1, 15), pg(2, 1, 15);
 
-  // Warm up BoxRiccati workspaces before entering RealtimeNoMallocGuard.
+  // Warm up BoxRiccati workspaces, then perturb x0 so Solve takes real steps.
   (void)ilqr_box.Solve(x0, pi, 0.0);
   (void)gnms_box.Solve(x0, pg, 0.0);
   (void)mpc_box.Step(0.0, x0, u0);
 
+  Vector x_pert(2);
+  x_pert << -0.5, 0.2;
+  ILQR::Result r1, r3;
+  GNMS::Result r2;
+  int allocs = -1;
   {
     RealtimeNoMallocGuard guard;
-    const auto r1 = ilqr_box.Solve(x0, pi, 0.0);
-    const auto r2 = gnms_box.Solve(x0, pg, 0.0);
+    r1 = ilqr_box.Solve(x_pert, pi, 0.0);
+    r2 = gnms_box.Solve(x_pert, pg, 0.0);
     ilqr_box.ShiftWarmStart(1);
     gnms_box.ShiftWarmStart(1);
-    const auto r3 = mpc_box.Step(dt, x0, u0);
-    EXPECT_TRUE(r1.converged);
-    EXPECT_TRUE(r2.converged);
-    EXPECT_GE(r3.iterations, 0);
-    EXPECT_EQ(g_cpp_alloc_count, 0);
+    r3 = mpc_box.Step(dt, x_pert, u0);
+    allocs = g_cpp_alloc_count;
   }
+  EXPECT_TRUE(r1.converged);
+  EXPECT_TRUE(r2.converged);
+  EXPECT_GT(r1.iterations, 0);
+  EXPECT_GT(r2.iterations, 0);
+  EXPECT_GT(r3.iterations, 0);
+  EXPECT_EQ(allocs, 0);
 
   if (LQOCSolver::HasHpipmSupport()) {
     GNMS::Options gm_hpipm_opts = GnmsMPC::DefaultOptions();
@@ -726,12 +811,15 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
     GnmsMPC mpc_hpipm(pend, cost, 15, dt, gm_hpipm_opts);
     mpc_hpipm.solver().SetInputBounds(u_lb, u_ub);
     (void)mpc_hpipm.Step(0.0, x0, u0);
+    GNMS::Result r4;
+    int hp_allocs = -1;
     {
       RealtimeNoMallocGuard guard;
-      const auto r4 = mpc_hpipm.Step(dt, x0, u0);
-      EXPECT_GE(r4.iterations, 0);
-      EXPECT_EQ(g_cpp_alloc_count, 0);
+      r4 = mpc_hpipm.Step(dt, x_pert, u0);
+      hp_allocs = g_cpp_alloc_count;
     }
+    EXPECT_GT(r4.iterations, 0);
+    EXPECT_EQ(hp_allocs, 0);
   }
 }
 

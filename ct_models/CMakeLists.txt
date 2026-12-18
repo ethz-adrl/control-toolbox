@@ -6,6 +6,10 @@ include(CMakePackageConfigHelpers)
 
 option(CT_MODELS_BUILD_TESTS "Build ct_models unit tests" ${BUILD_TESTS})
 
+if(NOT TARGET ct::ct)
+  find_package(ct REQUIRED HINTS "${CMAKE_CURRENT_LIST_DIR}/..")
+endif()
+
 add_library(ct_models INTERFACE)
 add_library(ct::models ALIAS ct_models)
 set_target_properties(ct_models PROPERTIES EXPORT_NAME models)

@@ -74,6 +74,14 @@ TEST(NumericsTest, DareHandlesSingularDelaySystemAndRandomSystems) {
   Matrix ric_res = Q + A.transpose() * res.P * A -
                    BT_P_A.transpose() * H.llt().solve(BT_P_A) - res.P;
   EXPECT_LT(ric_res.cwiseAbs().maxCoeff(), 1e-11);
+  // #99: Verify PSD symmetric P and stabilizing closed-loop eigenvalues.
+  EXPECT_LT((res.P - res.P.transpose()).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_GE(res.P.selfadjointView<Eigen::Lower>().eigenvalues().minCoeff(),
+            -1e-11);
+  const Eigen::VectorXcd d_eigs = (A - B * res.K).eigenvalues();
+  for (Eigen::Index i = 0; i < d_eigs.size(); ++i) {
+    EXPECT_LT(std::abs(d_eigs(i)), 1.0 - 1e-6);
+  }
 
   std::mt19937 rng(42);
   std::normal_distribution<double> dist(0.0, 0.4);
@@ -93,10 +101,19 @@ TEST(NumericsTest, DareHandlesSingularDelaySystemAndRandomSystems) {
   Matrix c_res = Ac.transpose() * cres.P + cres.P * Ac -
                  cres.P * Bc * Rc.llt().solve(Bc.transpose() * cres.P) + Qc;
   EXPECT_LT(c_res.cwiseAbs().maxCoeff(), 1e-8);
+  EXPECT_LT((cres.P - cres.P.transpose()).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_GE(cres.P.selfadjointView<Eigen::Lower>().eigenvalues().minCoeff(),
+            -1e-10);
+  const Eigen::VectorXcd c_eigs = (Ac - Bc * cres.K).eigenvalues();
+  for (Eigen::Index i = 0; i < c_eigs.size(); ++i) {
+    EXPECT_LT(c_eigs(i).real(), -1e-6);
+  }
 }
 
 TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
-#ifdef CT_USE_HPIPM
+#ifndef CT_USE_HPIPM
+  GTEST_SKIP() << "HPIPM backend disabled";
+#else
   const int nx = 2;
   const int nu = 1;
   const int N = 12;
@@ -141,14 +158,24 @@ TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
   LQOCProblem::Solution sol;
   ASSERT_TRUE(solver.Solve(prob, sol));
 
+  // #99: Check stages k = 0..N (including k=0, k=N) and lower/upper bounds.
+  EXPECT_LT(sol.dx[0].norm(), 1e-12);
+  const double g0 = (prob.C[0] * sol.dx[0] + prob.D[0] * sol.du[0])(0);
+  EXPECT_GE(g0, -0.25 - 1e-6);
+  EXPECT_LE(g0, 0.25 + 1e-6);
   for (int k = 1; k <= N; ++k) {
+    EXPECT_GE(sol.dx[k](0), -10.0 - 1e-6);
     EXPECT_LE(sol.dx[k](0), 0.12 + 1e-6);
     if (k < N) {
-      double g = (prob.C[k] * sol.dx[k] + prob.D[k] * sol.du[k])(0);
+      const double g = (prob.C[k] * sol.dx[k] + prob.D[k] * sol.du[k])(0);
       EXPECT_GE(g, -0.25 - 1e-6);
       EXPECT_LE(g, 0.25 + 1e-6);
-      Vector dx_next = A * sol.dx[k] + B * sol.du[k] + prob.b[k];
+      const Vector dx_next = A * sol.dx[k] + B * sol.du[k] + prob.b[k];
       EXPECT_LT((sol.dx[k + 1] - dx_next).norm(), 1e-9);
+    } else {
+      const double gN = (prob.C[N] * sol.dx[N])(0);
+      EXPECT_GE(gN, -0.25 - 1e-6);
+      EXPECT_LE(gN, 0.25 + 1e-6);
     }
   }
 #endif
@@ -796,25 +823,26 @@ TEST(Phase1ModelingTest, SwitchedDiscreteDynamicsAndPhaseSequence) {
       {DiscreteDynamics::FromLTI(A0, B0), DiscreteDynamics::FromLTI(A1, B1)},
       seq);
 
+  // #96: Use non-degenerate (x=3, u=2) so Mode 0 (5.0) != Mode 1 (5.5).
   Vector x(1), u(1), xn(1);
-  x << 2.0;
-  u << 1.0;
+  x << 3.0;
+  u << 2.0;
   Matrix A(1, 1), B(1, 1);
 
   switched.Evaluate(0.2, x, u, xn);
-  EXPECT_DOUBLE_EQ(xn(0), 3.0);
+  EXPECT_DOUBLE_EQ(xn(0), 5.0);
   switched.Linearize(0.2, x, u, A, B);
   EXPECT_DOUBLE_EQ(A(0, 0), 1.0);
   EXPECT_DOUBLE_EQ(B(0, 0), 1.0);
 
   switched.Evaluate(0.5, x, u, xn);
-  EXPECT_DOUBLE_EQ(xn(0), 3.0);  // 0.5*2 + 2*1 = 3
+  EXPECT_DOUBLE_EQ(xn(0), 5.5);  // 0.5*3 + 2*2 = 5.5
   switched.Linearize(0.5, x, u, A, B);
   EXPECT_DOUBLE_EQ(A(0, 0), 0.5);
   EXPECT_DOUBLE_EQ(B(0, 0), 2.0);
 
   switched.Evaluate(1.2, x, u, xn);
-  EXPECT_DOUBLE_EQ(xn(0), 3.0);
+  EXPECT_DOUBLE_EQ(xn(0), 5.0);
   switched.Linearize(1.2, x, u, A, B);
   EXPECT_DOUBLE_EQ(A(0, 0), 1.0);
 }
@@ -1682,9 +1710,11 @@ TEST(CostModelTest, TaskSpacePoseGradientAndOptimization) {
   const auto res = ilqr.Solve(x0, pol);
   EXPECT_TRUE(res.converged);
   Vector p_end(3);
-  pose_fn(ilqr.x_trajectory().back(), VectorRef(p_end), MatrixRef(R_reach),
+  Matrix R_end(3, 3);
+  pose_fn(ilqr.x_trajectory().back(), VectorRef(p_end), MatrixRef(R_end),
           MatrixRef(Jp_tmp), MatrixRef(Jr_tmp));
   EXPECT_LT((p_end - p_reach).norm(), 0.05);
+  EXPECT_LT((R_end - R_reach).norm(), 0.05);
 }
 
 TEST(CostModelTest, TaskSpaceTimeVarying) {
@@ -1828,6 +1858,7 @@ TEST(GeometryAndNoiseTest, EllipsoidLevelSetGradientAndGnmsObstacleAvoidance) {
         J_pos(1, 1) = 1.0;
       },
       0.05);
+  cs.Resize(4, 2, horizon);
   // Register same ellipsoid path constraint directly on GNMS.
   gnms.AddPathConstraint(
       1,
@@ -1868,6 +1899,23 @@ TEST(GeometryAndNoiseTest, EllipsoidLevelSetGradientAndGnmsObstacleAvoidance) {
   EXPECT_LT(
       cs.ComputeViolation(0.0, dt, gnms.x_trajectory(), gnms.u_trajectory()),
       1e-4);
+  // #98: Directly test Ellipsoid::AddPathConstraint's analytical Jacobian.
+  {
+    Vector x_probe(4), u_probe(2), g0(1), gp(1), gm(1);
+    x_probe << 0.7, 0.3, 0.0, 0.0;
+    u_probe.setZero();
+    Matrix C_obs(1, 4), D_obs(1, 2);
+    cs.EvalStage(0.0, x_probe, u_probe, g0, C_obs, D_obs, true);
+    for (int i = 0; i < 4; ++i) {
+      Vector xp = x_probe, xm = x_probe;
+      xp(i) += 1e-6;
+      xm(i) -= 1e-6;
+      cs.EvalStage(0.0, xp, u_probe, gp, C_obs, D_obs, false);
+      cs.EvalStage(0.0, xm, u_probe, gm, C_obs, D_obs, false);
+      EXPECT_NEAR(C_obs(0, i), (gp(0) - gm(0)) / 2e-6, 1e-6);
+    }
+    EXPECT_EQ(D_obs.cwiseAbs().maxCoeff(), 0.0);
+  }
   for (const auto& xk : gnms.x_trajectory()) {
     Vector p3(3);
     p3 << xk(0), xk(1), 0.0;

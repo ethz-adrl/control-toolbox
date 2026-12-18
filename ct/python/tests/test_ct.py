@@ -511,7 +511,11 @@ def test_gnms_funnel_control_barrier_and_gnms_mpc():
 
     for opts in (ct.GNMSOptions.mpc(), ct.GNMSOptions.mpc_rti()):
         opts.dx_trust_radius = 0.8
-        opts.qp_backend = ct.LQOCBackend.HPIPM
+        opts.qp_backend = (
+            ct.LQOCBackend.HPIPM
+            if ct.LQOCSolver.has_hpipm_support()
+            else ct.LQOCBackend.BoxRiccati
+        )
         mpc = ct.GnmsMPC(dyn, cost, 25, dt, opts)
         mpc.set_input_bounds(np.array([-12.0]), np.array([12.0]))
         x = np.array([1.1, 0.0])
@@ -542,8 +546,11 @@ def test_box_riccati_and_hpipm_warm_start_ilqr_and_gnms():
     u_lb = np.array([-7.0])
     u_ub = np.array([7.0])
 
+    backends = [ct.LQOCBackend.BoxRiccati]
+    if ct.LQOCSolver.has_hpipm_support():
+        backends.append(ct.LQOCBackend.HPIPM)
     ref_cost = None
-    for backend in (ct.LQOCBackend.BoxRiccati, ct.LQOCBackend.HPIPM):
+    for backend in backends:
         i_opts = ct.ILQROptions()
         i_opts.qp_backend = backend
         i_opts.hpipm_warm_start = True
@@ -720,3 +727,119 @@ def test_issue226_critical_python_keepalive_options_and_mt_exceptions():
     gnms_mt.set_initial_guess(x_init, [np.zeros(1) for _ in range(8)])
     with pytest.raises(ValueError, match="worker_boom"):
         gnms_mt.solve(np.zeros(2))
+
+
+def test_issue226_python_bindings_jit_filters_and_lqoc():
+    # #42: Filter getters return detached copies (cannot mutate internal buffers or alias after reconfigure).
+    dyn = ct.DiscreteDynamics.from_lti(np.eye(2), np.array([[0.1], [0.05]]))
+    ekf = ct.ExtendedKalmanFilter(
+        dyn, 1, lambda t, x: x[:1], np.eye(2) * 0.01, np.array([[0.05]]),
+        np.array([1.0, 2.0]), np.eye(2)
+    )
+    s0 = ekf.state
+    s0[0] = -999.0
+    assert ekf.state[0] == pytest.approx(1.0)
+    ekf.predict(0.0, np.array([0.0]))
+    assert ekf.state[0] == pytest.approx(1.0)
+
+    dob = ct.DisturbanceObserver()
+    dob.configure_linear(
+        np.eye(2), np.array([[0.1], [0.0]]), np.eye(2),
+        np.eye(2) * 0.01, np.array([[0.05]]), np.eye(2) * 0.01,
+        np.array([1.0, 2.0]), np.array([0.5]), np.eye(3)
+    )
+    s_dob = dob.state
+    d_dob = dob.disturbance
+    aug_dob = dob.augmented_state
+    cov_dob = dob.covariance
+    s_dob[:] = 123.0
+    assert dob.state[0] == pytest.approx(1.0)
+    # Reconfigure to larger dims -> old views stay independent and valid.
+    dob.configure_linear(
+        np.eye(3), np.array([[0.1], [0.0], [0.0]]), np.eye(3),
+        np.eye(3) * 0.01, np.array([[0.05]]), np.eye(3) * 0.01,
+        np.zeros(3), np.zeros(1), np.eye(4)
+    )
+    assert s_dob.shape == (2,)
+    assert d_dob.shape == (1,)
+    assert aug_dob.shape == (3,)
+    assert cov_dob.shape == (3, 3)
+
+    # #43: Observer truthiness ValueError (e.g. numpy array bool) propagates instead of SystemError.
+    rk4 = ct.RK4Integrator.from_continuous(2, 1, lambda t, x, u: np.array([x[1], u[0]]))
+    with pytest.raises(ValueError, match="truth value"):
+        rk4.step_with_observer(0.0, 0.1, np.array([0.5, 0.0]), np.zeros(1), 2, lambda t, x: x >= 0.0)
+
+    ode45 = ct.ODE45Integrator.from_continuous(2, 1, lambda t, x, u: np.array([x[1], u[0]]))
+    with pytest.raises(ValueError, match="truth value"):
+        ode45.integrate(0.0, 0.1, np.array([0.5, 0.0]), np.zeros(1), lambda t, x: x >= 0.0)
+
+    # #44 / #45: jit.compile_ode auto_jacobian handles mixed comparisons, pow, atan2, zero-grad without NaN.
+    from ct.jit import compile_ode
+    import os
+    import stat
+
+    jit_int = compile_ode(
+        2, 1,
+        """
+        auto s = (x[0] > 0.0) ? x[0] : 0.5 * x[0];
+        auto a = atan2(s, 1.0) + atan2(1.0, s + 2.0);
+        auto p = pow(2.0, x[1]) + pow(x[0], 0.0);
+        dx[0] = a + p;
+        dx[1] = x[0] / 1e200 + u[0];
+        """,
+        auto_jacobian=True,
+    )
+    jit_dyn = jit_int.as_discrete_dynamics(0.05)
+    A, B = jit_dyn.linearize(0.0, np.array([1.0, 0.2]), np.array([0.3]))
+    assert np.all(np.isfinite(A))
+    assert np.all(np.isfinite(B))
+    # Verify JIT cache dir uses private 0700 permissions (#45).
+    cache_env = os.environ.get("CT_JIT_CACHE_DIR")
+    cache_dir = cache_env if cache_env else os.path.join(
+        os.environ.get("XDG_CACHE_HOME", os.path.join(os.path.expanduser("~"), ".cache")),
+        "control_toolbox", "jit",
+    )
+    st = os.lstat(cache_dir)
+    assert not stat.S_ISLNK(st.st_mode)
+    assert (st.st_mode & 0o077) == 0
+
+    # #79: LQOCProblem exposes C/D/d_lb/d_ub/dims/setters and LQOCSolution.lam.
+    prob = ct.LQOCProblem()
+    prob.resize(2, 1, 2, 1)
+    assert prob.nx == 2 and prob.nu == 1 and prob.horizon == 2 and prob.ng == 1
+    for k in range(2):
+        prob.set_Q(k, np.eye(2))
+        prob.set_R(k, np.array([[1.0]]))
+        prob.set_A(k, np.eye(2))
+        prob.set_B(k, np.array([[0.1], [0.2]]))
+    prob.set_Q(2, np.eye(2))
+    prob.set_general_constraint(0, np.array([[1.0, 0.0]]), np.zeros((1, 1)), np.array([-1.0]), np.array([1.0]))
+    assert len(prob.C) == 3 and len(prob.D) == 3
+    solver = ct.LQOCSolver()
+    if ct.LQOCSolver.has_hpipm_support():
+        o = ct.LQOCOptions()
+        o.backend = ct.LQOCBackend.HPIPM
+        solver.set_options(o)
+        prob.q = [np.array([1.0, 0.0])] * 3
+        ok, sol = solver.solve(prob)
+        assert ok and len(sol.lam) == 3
+
+    # #80: ContactParams.custom_terrain works from Python and survives Pinocchio copy.
+    if ct.HAS_PINOCCHIO:
+        cp = ct.ContactParams()
+        cp.terrain = ct.TerrainKind.Custom
+        cp.custom_terrain = lambda x, y: (0.25 + 0.1 * x, 0.1, 0.0)
+        samp = cp.sample_terrain(2.0, 0.0)
+        assert samp.height == pytest.approx(0.45)
+        assert samp.slope_x == pytest.approx(0.1)
+
+    # #78: DmsSolver.solve propagates Python callback exceptions cleanly if IPOPT present.
+    if ct.DmsSolver.has_ipopt_support():
+        def bad_stage(t, x, u):
+            raise RuntimeError("py_dms_boom")
+        dms_dyn = ct.DiscreteDynamics.from_lti(np.eye(1), np.array([[0.1]]))
+        dms_cost = ct.CostModel.custom(1, 1, bad_stage, lambda t, x: float(x[0] ** 2))
+        dms = ct.DmsSolver(dms_dyn, dms_cost, 3, 0.1)
+        with pytest.raises(RuntimeError, match="py_dms_boom"):
+            dms.solve(np.array([1.0]))

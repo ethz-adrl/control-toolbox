@@ -176,6 +176,10 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   if (!csv_path.empty()) {
     csv.open(csv_path);
+    if (!csv.is_open()) {
+      std::cerr << "Failed to open CSV output: " << csv_path << "\n";
+      return 1;
+    }
     csv << "t,true_x,true_y,true_th,true_b,true_sL,true_sR,"
            "odom_x,odom_y,odom_th,"
            "ekf3_x,ekf3_y,ekf3_th,"
