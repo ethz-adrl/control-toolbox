@@ -14,10 +14,10 @@
     },
     {
       "name": "ct",
-      "displayName": "Fast ct::ct Only (Tests + Examples)",
+      "displayName": "Fast ct::ct Only (Release -O3 + Tests + Examples)",
       "binaryDir": "${sourceDir}/build/ct",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTING": "ON",
         "BUILD_TESTS": "ON",
         "BUILD_EXAMPLES": "ON"
@@ -39,10 +39,10 @@
     },
     {
       "name": "clang",
-      "displayName": "Clang (ct::ct + Tests + Examples)",
+      "displayName": "Clang (Release -O3 + Tests + Examples)",
       "binaryDir": "${sourceDir}/build/clang",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "CMAKE_BUILD_TYPE": "Release",
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
         "BUILD_TESTING": "ON",
