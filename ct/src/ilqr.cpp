@@ -108,15 +108,15 @@ void CostModel::UpgradeQuadraticToComposite() {
         "use CostTerm::QuadraticTimeVarying");
   }
   const Matrix P_opt = has_cross_term_ ? P_mat_ : Matrix();
-  CostTerm stage_base = CostTerm::Quadratic(
-      Q_mat_, R_mat_, x_ref_default_, u_ref_default_, P_opt, Matrix());
-  CostTerm term_base = CostTerm::Quadratic(
-      Q_mat_, R_mat_, x_ref_terminal_, u_ref_default_, P_opt, Qf_mat_);
+  CostTerm stage_base = CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_default_,
+                                            u_ref_default_, P_opt, Matrix());
+  CostTerm term_base = CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_terminal_,
+                                           u_ref_default_, P_opt, Qf_mat_);
   is_quadratic_ = false;
   is_composite_ = true;
   Resize(nx_, nu_, 0);
-  stage_terms_.push_back(ActiveTerm{
-      .term = std::move(stage_base), .activation = TimeActivation::Constant()});
+  stage_terms_.push_back(ActiveTerm{.term = std::move(stage_base),
+                                    .activation = TimeActivation::Constant()});
   terminal_terms_.push_back(ActiveTerm{
       .term = std::move(term_base), .activation = TimeActivation::Constant()});
 }
@@ -614,9 +614,9 @@ void ILQR::AllocateWorkspace() {
 }
 
 void ILQR::SetOptions(const Options& opts) {
-  if (opts.max_iterations <= 0 ||
-      !(opts.cost_tolerance >= 0.0) || !std::isfinite(opts.cost_tolerance) ||
-      !(opts.step_tolerance >= 0.0) || !std::isfinite(opts.step_tolerance) ||
+  if (opts.max_iterations <= 0 || !(opts.cost_tolerance >= 0.0) ||
+      !std::isfinite(opts.cost_tolerance) || !(opts.step_tolerance >= 0.0) ||
+      !std::isfinite(opts.step_tolerance) ||
       !(opts.line_search_min_alpha > 0.0) ||
       !std::isfinite(opts.line_search_min_alpha) ||
       !(opts.line_search_decay > 0.0 && opts.line_search_decay < 1.0) ||
@@ -624,13 +624,13 @@ void ILQR::SetOptions(const Options& opts) {
       !(opts.lm_factor > 1.0) || !std::isfinite(opts.lm_factor) ||
       !(opts.lm_max >= opts.lm_init) || !std::isfinite(opts.lm_max) ||
       !(opts.constraint_tolerance >= 0.0) ||
-      !std::isfinite(opts.constraint_tolerance) ||
-      !(opts.al_rho_init > 0.0) || !std::isfinite(opts.al_rho_init) ||
-      !(opts.al_rho_factor >= 1.0) || !std::isfinite(opts.al_rho_factor) ||
+      !std::isfinite(opts.constraint_tolerance) || !(opts.al_rho_init > 0.0) ||
+      !std::isfinite(opts.al_rho_init) || !(opts.al_rho_factor >= 1.0) ||
+      !std::isfinite(opts.al_rho_factor) ||
       !(opts.al_rho_max >= opts.al_rho_init) ||
       !std::isfinite(opts.al_rho_max) || opts.al_max_outer_iters <= 0 ||
-      opts.hpipm_max_iter <= 0 ||
-      !(opts.hpipm_tol > 0.0) || !std::isfinite(opts.hpipm_tol)) {
+      opts.hpipm_max_iter <= 0 || !(opts.hpipm_tol > 0.0) ||
+      !std::isfinite(opts.hpipm_tol)) {
     throw std::invalid_argument("Invalid ILQR solver options");
   }
   opts_ = opts;
@@ -972,8 +972,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       // Select acceptance criterion: exact scalar cost when
       // unconstrained/u-bounded, or L1/AL merit (cost + penalty * violation)
       // when state/path constrained.
-      const double state_penalty =
-          std::max(1e4, 1e-2 * std::abs(cost_nom));
+      const double state_penalty = std::max(1e4, 1e-2 * std::abs(cost_nom));
       const double al_nom = force_al_step
                                 ? constraints_.EvaluateAugmentedLagrangian(
                                       t0, dt_, al_rho, x_nom_, u_nom_)

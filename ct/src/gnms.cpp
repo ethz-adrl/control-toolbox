@@ -59,10 +59,9 @@ void GNMS::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
 void GNMS::SetOptions(const Options& opts) {
   const bool valid_dx_trust =
       !std::isnan(opts.dx_trust_radius) && opts.dx_trust_radius > 0.0;
-  if (opts.max_iterations <= 0 ||
-      !(opts.cost_tolerance >= 0.0) || !std::isfinite(opts.cost_tolerance) ||
-      !(opts.step_tolerance >= 0.0) || !std::isfinite(opts.step_tolerance) ||
-      !(opts.defect_tolerance >= 0.0) ||
+  if (opts.max_iterations <= 0 || !(opts.cost_tolerance >= 0.0) ||
+      !std::isfinite(opts.cost_tolerance) || !(opts.step_tolerance >= 0.0) ||
+      !std::isfinite(opts.step_tolerance) || !(opts.defect_tolerance >= 0.0) ||
       !std::isfinite(opts.defect_tolerance) ||
       !(opts.constraint_tolerance >= 0.0) ||
       !std::isfinite(opts.constraint_tolerance) ||
@@ -73,14 +72,13 @@ void GNMS::SetOptions(const Options& opts) {
       !(opts.armijo_eta >= 0.0 && opts.armijo_eta < 1.0) ||
       std::isnan(opts.funnel_theta_max_init) ||
       !(opts.funnel_decay >= 0.0 && opts.funnel_decay < 1.0) ||
-      !valid_dx_trust ||
-      !(opts.lm_init > 0.0) || !std::isfinite(opts.lm_init) ||
-      !(opts.lm_factor > 1.0) || !std::isfinite(opts.lm_factor) ||
-      !(opts.lm_max >= opts.lm_init) || !std::isfinite(opts.lm_max) ||
-      !(opts.merit_penalty_init > 0.0) ||
-      !std::isfinite(opts.merit_penalty_init) ||
-      !(opts.al_rho_init > 0.0) || !std::isfinite(opts.al_rho_init) ||
-      !(opts.al_rho_factor >= 1.0) || !std::isfinite(opts.al_rho_factor) ||
+      !valid_dx_trust || !(opts.lm_init > 0.0) ||
+      !std::isfinite(opts.lm_init) || !(opts.lm_factor > 1.0) ||
+      !std::isfinite(opts.lm_factor) || !(opts.lm_max >= opts.lm_init) ||
+      !std::isfinite(opts.lm_max) || !(opts.merit_penalty_init > 0.0) ||
+      !std::isfinite(opts.merit_penalty_init) || !(opts.al_rho_init > 0.0) ||
+      !std::isfinite(opts.al_rho_init) || !(opts.al_rho_factor >= 1.0) ||
+      !std::isfinite(opts.al_rho_factor) ||
       !(opts.al_rho_max >= opts.al_rho_init) ||
       !std::isfinite(opts.al_rho_max) || opts.al_max_outer_iters <= 0 ||
       opts.num_threads <= 0 || opts.hpipm_max_iter <= 0 ||
@@ -438,12 +436,10 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
 // Because b_k carries the shooting defect, a full unit step closes all
 // linear defects simultaneously.
 void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
-  const bool can_trust_x =
-      LQOCSolver::HasHpipmSupport() &&
-      opts_.qp_backend != LQOCSolver::Backend::kRiccati &&
-      opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati;
-  const bool use_trust_x =
-      can_trust_x && std::isfinite(opts_.dx_trust_radius);
+  const bool can_trust_x = LQOCSolver::HasHpipmSupport() &&
+                           opts_.qp_backend != LQOCSolver::Backend::kRiccati &&
+                           opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati;
+  const bool use_trust_x = can_trust_x && std::isfinite(opts_.dx_trust_radius);
   double max_def_k = 0.0;
   for (int k = 0; k < horizon_; ++k) {
     max_def_k += defects_[static_cast<std::size_t>(k)].lpNorm<1>();
@@ -769,8 +765,7 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       if (funnel_theta_max < 0.0) {
         funnel_theta_max =
             (opts_.funnel_theta_max_init > 0.0)
-                ? std::max({opts_.funnel_theta_max_init, 1.5 * theta_nom,
-                            1e-3})
+                ? std::max({opts_.funnel_theta_max_init, 1.5 * theta_nom, 1e-3})
                 : std::max(1.0, 2.0 * theta_nom);
       }
 
@@ -930,10 +925,9 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                   break;
                 }
                 const double soc_vb = ComputeStateBoundViolation(x_try_);
-                const double soc_vnl =
-                    has_nl ? constraints_.ComputeViolation(t0, dt_, x_try_,
-                                                          u_try_)
-                           : 0.0;
+                const double soc_vnl = has_nl ? constraints_.ComputeViolation(
+                                                    t0, dt_, x_try_, u_try_)
+                                              : 0.0;
                 if (!std::isfinite(soc_vnl)) {
                   break;
                 }
@@ -941,8 +935,8 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                     force_al_step ? constraints_.EvaluateAugmentedLagrangian(
                                         t0, dt_, al_rho, x_try_, u_try_)
                                   : 0.0;
-                if (accept_candidate(soc_cost, soc_def, soc_vb, soc_vnl,
-                                     soc_al, 1.0)) {
+                if (accept_candidate(soc_cost, soc_def, soc_vb, soc_vnl, soc_al,
+                                     1.0)) {
                   lq_sol_.L.swap(lq_sol_soc_.L);
                   accepted = true;
                   best_cost = soc_cost;

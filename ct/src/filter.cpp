@@ -201,8 +201,8 @@ void UnscentedKalmanFilter::Configure(
   const auto d_nx = static_cast<double>(nx_);
   const double scale_sum = d_nx + opts_.kappa;
   const double denom = opts_.alpha * opts_.alpha * scale_sum;
-  if (!std::isfinite(scale_sum) || scale_sum <= 0.0 ||
-      !std::isfinite(denom) || denom <= 0.0) {
+  if (!std::isfinite(scale_sum) || scale_sum <= 0.0 || !std::isfinite(denom) ||
+      denom <= 0.0) {
     throw std::invalid_argument("UKF scaling (nx + kappa) must be > 0");
   }
   gamma_ = opts_.alpha * std::sqrt(scale_sum);
@@ -572,10 +572,10 @@ DisturbanceObserver& DisturbanceObserver::operator=(
   const int nd = other.impl_->nd;
   const Vector xi_cur = other.ekf_.state();
   Configure(other.impl_->nom_dynamics, other.impl_->ny, other.impl_->nom_h_fn,
-            other.impl_->Q_x, other.impl_->Q_d, other.impl_->R,
-            xi_cur.head(nx), xi_cur.tail(nd), other.ekf_.covariance(),
-            other.impl_->mode, other.impl_->Bd, other.impl_->nom_dh_dx_fn,
-            other.impl_->gamma, other.impl_->fd_eps);
+            other.impl_->Q_x, other.impl_->Q_d, other.impl_->R, xi_cur.head(nx),
+            xi_cur.tail(nd), other.ekf_.covariance(), other.impl_->mode,
+            other.impl_->Bd, other.impl_->nom_dh_dx_fn, other.impl_->gamma,
+            other.impl_->fd_eps);
   return *this;
 }
 

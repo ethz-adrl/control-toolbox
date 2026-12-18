@@ -472,8 +472,8 @@ void MuJoCoDynamics::BodyPositionAndJacobian(const ConstVectorRef& x,
   p << ws.query_data->xpos[3 * body_id + 0],
       ws.query_data->xpos[3 * body_id + 1],
       ws.query_data->xpos[3 * body_id + 2];
-  mj_jacBody(impl_->model.get(), ws.query_data.get(), ws.jacp_rm.data(), nullptr,
-             body_id);
+  mj_jacBody(impl_->model.get(), ws.query_data.get(), ws.jacp_rm.data(),
+             nullptr, body_id);
   J_pos.setZero();
   J_pos.leftCols(nv_) = ws.jacp_rm;
 }

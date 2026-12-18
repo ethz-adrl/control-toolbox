@@ -1970,15 +1970,17 @@ TEST(Issue226CriticalTest, CostModelUpgradePreservesStageAndTerminalTerms) {
 
 TEST(Issue226CriticalTest, IlqrConstraintEditsPreserveBoundsAndInitialGuess) {
   DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.05);
-  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2),
-                                        Matrix::Identity(1, 1) * 0.1,
-                                        Matrix::Identity(2, 2));
+  CostModel cost =
+      CostModel::Quadratic(Matrix::Identity(2, 2), Matrix::Identity(1, 1) * 0.1,
+                           Matrix::Identity(2, 2));
   ILQR ilqr(lti, cost, 8, 0.05);
   ilqr.SetInputBounds(Vector::Constant(1, -0.5), Vector::Constant(1, 0.5));
   ilqr.SetConstantInitialGuess(Vector::Constant(1, 0.3));
   ilqr.AddPathConstraint(
-      1, [](double, const ConstVectorRef& x, const ConstVectorRef&,
-            VectorRef g) { g(0) = x(0); },
+      1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef g) {
+        g(0) = x(0);
+      },
       Vector::Constant(1, -10.0), Vector::Constant(1, 10.0));
   EXPECT_NEAR(ilqr.u_trajectory().front()(0), 0.3, 1e-12);
   StateFeedbackPolicy pol;
@@ -1991,8 +1993,10 @@ TEST(Issue226CriticalTest, IlqrConstraintEditsPreserveBoundsAndInitialGuess) {
   EXPECT_EQ(ilqr.num_path_constraints(), 0);
   // Configure must clear constraints from previous setup.
   ilqr.AddPathConstraint(
-      1, [](double, const ConstVectorRef& x, const ConstVectorRef&,
-            VectorRef g) { g(0) = x(0); },
+      1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef g) {
+        g(0) = x(0);
+      },
       Vector::Constant(1, -10.0), Vector::Constant(1, 10.0));
   ilqr.Configure(lti, cost, 8, 0.05, ILQR::Options{});
   EXPECT_EQ(ilqr.num_path_constraints(), 0);
@@ -2026,12 +2030,10 @@ TEST(Issue226CriticalTest, GnmsMultiThreadSyncsCostAndReconfiguresCleanly) {
   // Re-configure across dimension changes (2,1) -> (4,2) must resize cost and
   // clear stale bounds/constraints.
   g2.SetInputBounds(Vector::Constant(1, -1.0), Vector::Constant(1, 1.0));
-  DiscreteDynamics dyn4 =
-      DiscreteDynamics::FromLTI(Matrix::Identity(4, 4),
-                                Matrix::Identity(4, 2) * 0.1);
-  CostModel cost4 = CostModel::Quadratic(Matrix::Identity(4, 4),
-                                         Matrix::Identity(2, 2),
-                                         Matrix::Identity(4, 4));
+  DiscreteDynamics dyn4 = DiscreteDynamics::FromLTI(
+      Matrix::Identity(4, 4), Matrix::Identity(4, 2) * 0.1);
+  CostModel cost4 = CostModel::Quadratic(
+      Matrix::Identity(4, 4), Matrix::Identity(2, 2), Matrix::Identity(4, 4));
   g2.Configure(dyn4, cost4, 6, 0.05, opts2);
   EXPECT_EQ(g2.nx(), 4);
   EXPECT_EQ(g2.nu(), 2);
@@ -2054,9 +2056,8 @@ TEST(Issue226CriticalTest, GnmsMultiThreadPropagatesExceptionsSafely) {
         A.setIdentity();
         B.setZero();
       });
-  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2),
-                                        Matrix::Identity(1, 1),
-                                        Matrix::Identity(2, 2));
+  CostModel cost = CostModel::Quadratic(
+      Matrix::Identity(2, 2), Matrix::Identity(1, 1), Matrix::Identity(2, 2));
   GNMS::Options opts;
   opts.num_threads = 3;
   GNMS gnms(bad_dyn, cost, 8, 0.05, opts);
@@ -2141,9 +2142,9 @@ TEST(Issue226BatchBTest, PidControlPolicyAndIoFixes) {
   pid2.Reset();
   EXPECT_DOUBLE_EQ(pid2.ComputeFromState(10.0, 0.1), 0.0);
   EXPECT_THROW((void)pid2.Compute(0.0, 0.0, 0.0), std::invalid_argument);
-  EXPECT_THROW((void)pid2.Compute(0.0, 0.0,
-                                  std::numeric_limits<double>::quiet_NaN()),
-               std::invalid_argument);
+  EXPECT_THROW(
+      (void)pid2.Compute(0.0, 0.0, std::numeric_limits<double>::quiet_NaN()),
+      std::invalid_argument);
 
   // #12: Policy NaN rejection.
   StateFeedbackPolicy pol(1, 1, 2, InterpolationType::kLinear);
@@ -2188,7 +2189,8 @@ TEST(Issue226BatchBTest, DynamicsIntegratorsFiltersAndGeometryFixes) {
   EXPECT_DOUBLE_EQ(x_inplace(1), 1.0);
 
   // #18: ExactDiscretize rejects non-finite A_c / B_c.
-  Matrix A_inf = Matrix::Constant(2, 2, std::numeric_limits<double>::infinity());
+  Matrix A_inf =
+      Matrix::Constant(2, 2, std::numeric_limits<double>::infinity());
   EXPECT_THROW((void)ExactDiscretize(A_inf, Matrix::Zero(2, 1), 0.1),
                std::invalid_argument);
 
@@ -2210,9 +2212,10 @@ TEST(Issue226BatchBTest, DynamicsIntegratorsFiltersAndGeometryFixes) {
   EXPECT_NEAR(A45(0, 0), std::exp(-0.1), 1e-6);
   EXPECT_NEAR(B45(0, 0), 1.0 - std::exp(-0.1), 1e-6);
   Vector x45_out(1);
-  EXPECT_THROW((void)ode45.Integrate(0.0, std::numeric_limits<double>::infinity(),
-                                     Vector::Zero(1), Vector::Zero(1), x45_out),
-               std::invalid_argument);
+  EXPECT_THROW(
+      (void)ode45.Integrate(0.0, std::numeric_limits<double>::infinity(),
+                            Vector::Zero(1), Vector::Zero(1), x45_out),
+      std::invalid_argument);
 
   // #64, #69, #70, #72, #71: Filters & Geometry.
   DisturbanceObserver dob;
@@ -2230,7 +2233,8 @@ TEST(Issue226BatchBTest, DynamicsIntegratorsFiltersAndGeometryFixes) {
   uopts.alpha = 1e-9;
   UnscentedKalmanFilter ukf;
   EXPECT_NO_THROW(ukf.Configure(
-      m0, 1, [](double, const ConstVectorRef& x, VectorRef y) { y = x.head(1); },
+      m0, 1,
+      [](double, const ConstVectorRef& x, VectorRef y) { y = x.head(1); },
       Matrix::Identity(2, 2), Matrix::Identity(1, 1), Vector::Zero(2),
       Matrix::Identity(2, 2), uopts));
 
@@ -2238,10 +2242,9 @@ TEST(Issue226BatchBTest, DynamicsIntegratorsFiltersAndGeometryFixes) {
   EXPECT_TRUE(sskf.Configure(Matrix::Identity(1, 1), Matrix::Identity(1, 1),
                              Matrix::Identity(1, 1), Matrix::Identity(1, 1),
                              Matrix::Identity(1, 1), Vector::Zero(1)));
-  EXPECT_FALSE(sskf.Configure(Matrix::Identity(1, 1) * 2.0,
-                              Matrix::Identity(1, 1), Matrix::Zero(1, 1),
-                              Matrix::Identity(1, 1), Matrix::Identity(1, 1),
-                              Vector::Zero(1)));
+  EXPECT_FALSE(sskf.Configure(
+      Matrix::Identity(1, 1) * 2.0, Matrix::Identity(1, 1), Matrix::Zero(1, 1),
+      Matrix::Identity(1, 1), Matrix::Identity(1, 1), Vector::Zero(1)));
   EXPECT_NO_THROW((void)sskf.Update(Vector::Constant(1, 0.5)));
 
   QuantizationNoise qn(0.1);
@@ -2292,7 +2295,8 @@ TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
   EXPECT_DOUBLE_EQ(per_full.Eval(-1e-17), 1.0);
   EXPECT_DOUBLE_EQ(per_full.Eval(1.0), 1.0);
 
-  // #52: ConstraintSet AL equality Gauss-Newton Hessian when lam + rho*(g-b)==0.
+  // #52: ConstraintSet AL equality Gauss-Newton Hessian when lam +
+  // rho*(g-b)==0.
   ConstraintSet cs_eq;
   cs_eq.AddPathConstraint(
       1,
@@ -2310,15 +2314,16 @@ TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
          P_eq = Matrix::Zero(1, 1);
   Vector q_eq = Vector::Zero(1), r_eq = Vector::Zero(1);
   cs_eq.AddAugmentedLagrangianStageQuad(0, 0.0, 10.0, Vector::Zero(1),
-                                       Vector::Zero(1), Q_eq, R_eq, P_eq,
-                                       q_eq, r_eq);
+                                        Vector::Zero(1), Q_eq, R_eq, P_eq, q_eq,
+                                        r_eq);
   EXPECT_DOUBLE_EQ(Q_eq(0, 0), 10.0);
 
   // #53: CARE unsymmetrized R uses symmetric part.
   Matrix A_c = Matrix::Zero(1, 1), B_c = Matrix::Ones(1, 1),
          Q_c = Matrix::Ones(1, 1);
   Matrix R_c_asym(2, 2);
-  R_c_asym << 2.0, 2.0, 0.0, 2.0;  // sym = [[2,1],[1,2]] (SPD!), lower = [[2,0],[0,2]]
+  R_c_asym << 2.0, 2.0, 0.0,
+      2.0;  // sym = [[2,1],[1,2]] (SPD!), lower = [[2,0],[0,2]]
   Matrix B2_c(1, 2);
   B2_c << 1.0, 0.0;
   Matrix K2_c(2, 1), P1_c(1, 1);
@@ -2432,11 +2437,11 @@ TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
 }
 
 TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
-  auto dyn = DiscreteDynamics::FromLTI(
-      (Matrix(1, 1) << 1.0).finished(), (Matrix(1, 1) << 0.1).finished());
-  CostModel cost = CostModel::Quadratic(
-      (Matrix(1, 1) << 10.0).finished(), (Matrix(1, 1) << 0.1).finished(),
-      (Matrix(1, 1) << 20.0).finished());
+  auto dyn = DiscreteDynamics::FromLTI((Matrix(1, 1) << 1.0).finished(),
+                                       (Matrix(1, 1) << 0.1).finished());
+  CostModel cost = CostModel::Quadratic((Matrix(1, 1) << 10.0).finished(),
+                                        (Matrix(1, 1) << 0.1).finished(),
+                                        (Matrix(1, 1) << 20.0).finished());
 
   // #59 / #61: Solver option & bound validation on Configure/SetOptions.
   {
@@ -2480,8 +2485,9 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
     std::vector<Vector> u_guess(6, (Vector(1) << 0.42).finished());
     gnms.SetControlInitialGuess(x0_warm, u_guess);
     gnms.AddPathConstraint(
-        1, [](double, const ConstVectorRef&, const ConstVectorRef& u,
-              VectorRef g) { g(0) = u(0); },
+        1,
+        [](double, const ConstVectorRef&, const ConstVectorRef& u,
+           VectorRef g) { g(0) = u(0); },
         (Vector(1) << -5.0).finished(), (Vector(1) << 5.0).finished());
     EXPECT_NEAR(gnms.u_trajectory()[0](0), 0.42, 1e-12);
     gnms.ClearConstraints();
@@ -2510,7 +2516,8 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
       EXPECT_LE(std::abs(gnms.u_trajectory()[k](0)), 0.5 + 1e-3);
     }
 
-    // Same setup for ILQR with kBoxRiccati + general constraint (#27, #29, #60).
+    // Same setup for ILQR with kBoxRiccati + general constraint (#27, #29,
+    // #60).
     ILQR::Options iopts;
     iopts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
     iopts.al_max_outer_iters = 6;
@@ -2536,17 +2543,17 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
   // #28 / #61: Funnel small initial threshold + multiple SOC steps on nonlinear
   // double integrator defect reduction.
   {
-    auto nl_dyn = DiscreteDynamics(
-        2, 1,
-        [](double, const ConstVectorRef& x, const ConstVectorRef& u,
-           VectorRef xn) {
-          xn(0) = x(0) + 0.05 * x(1);
-          xn(1) = x(1) + 0.05 * (-std::sin(x(0)) + u(0));
-        });
-    CostModel nl_cost = CostModel::Quadratic(
-        (Matrix(2, 2) << 2.0, 0.0, 0.0, 0.2).finished(),
-        (Matrix(1, 1) << 0.05).finished(),
-        (Matrix(2, 2) << 10.0, 0.0, 0.0, 1.0).finished());
+    auto nl_dyn = DiscreteDynamics(2, 1,
+                                   [](double, const ConstVectorRef& x,
+                                      const ConstVectorRef& u, VectorRef xn) {
+                                     xn(0) = x(0) + 0.05 * x(1);
+                                     xn(1) =
+                                         x(1) + 0.05 * (-std::sin(x(0)) + u(0));
+                                   });
+    CostModel nl_cost =
+        CostModel::Quadratic((Matrix(2, 2) << 2.0, 0.0, 0.0, 0.2).finished(),
+                             (Matrix(1, 1) << 0.05).finished(),
+                             (Matrix(2, 2) << 10.0, 0.0, 0.0, 1.0).finished());
     GNMS::Options fopts = GNMS::Options::Offline();
     fopts.globalization = GNMS::GlobalizationMode::kFunnel;
     fopts.funnel_theta_max_init = 1e-5;  // intentionally tiny -> scaled up
@@ -2560,7 +2567,8 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
     EXPECT_LE(res.final_defect_l1, 1e-5);
   }
 
-  // #32: High-rate MPC clock accumulation shifts properly without stalling at 0.
+  // #32: High-rate MPC clock accumulation shifts properly without stalling at
+  // 0.
   {
     CostModel zero_cost = CostModel::Quadratic(
         Matrix::Zero(1, 1), Matrix::Zero(1, 1), Matrix::Zero(1, 1));
@@ -2581,9 +2589,8 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
     // so u_trajectory[0] shifted from 1.0 -> 3.0.
     EXPECT_NEAR(mpc.solver().u_trajectory()[0](0), 3.0, 1e-4);
     // Bad non-finite timestamp throws cleanly (#32).
-    EXPECT_THROW(
-        mpc.Step(std::numeric_limits<double>::quiet_NaN(), x0, u0),
-        std::invalid_argument);
+    EXPECT_THROW(mpc.Step(std::numeric_limits<double>::quiet_NaN(), x0, u0),
+                 std::invalid_argument);
   }
 
   // #33 / #63: Unconfigured MPC/GnmsMPC and Feedback-before-Prepare throw.

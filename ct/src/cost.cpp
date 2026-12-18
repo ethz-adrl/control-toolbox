@@ -339,7 +339,8 @@ Matrix NormalizeWeight3x3(const ConstMatrixRef& W, const char* name) {
 
 TimeActivation TimeActivation::Constant(double weight) {
   if (!std::isfinite(weight)) {
-    throw std::invalid_argument("TimeActivation::Constant weight must be finite");
+    throw std::invalid_argument(
+        "TimeActivation::Constant weight must be finite");
   }
   TimeActivation a;
   a.kind_ = Kind::kConstant;
@@ -366,8 +367,7 @@ TimeActivation TimeActivation::Single(double t_start, double t_end,
 TimeActivation TimeActivation::Barrier(double t_start, double t_end,
                                        double steepness, double weight) {
   if (!std::isfinite(t_start) || !std::isfinite(t_end) || t_end < t_start ||
-      !std::isfinite(steepness) || steepness <= 0.0 ||
-      !std::isfinite(weight)) {
+      !std::isfinite(steepness) || steepness <= 0.0 || !std::isfinite(weight)) {
     throw std::invalid_argument(
         "TimeActivation::Barrier requires finite t_start <= t_end, steepness "
         "> 0, and finite weight");

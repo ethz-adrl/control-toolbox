@@ -551,12 +551,11 @@ void LQOCSolver::Resize(int nx, int nu, int horizon, int max_ng) {
 LQOCSolver::Backend LQOCSolver::PrepareSolve(const LQOCProblem& problem,
                                              LQOCProblem::Solution& sol) {
   ValidateProblem(problem);
-  bool sol_shape_ok =
-      static_cast<int>(sol.dx.size()) == problem.horizon + 1 &&
-      static_cast<int>(sol.du.size()) == problem.horizon &&
-      static_cast<int>(sol.L.size()) == problem.horizon &&
-      static_cast<int>(sol.lv.size()) == problem.horizon &&
-      static_cast<int>(sol.lam.size()) == problem.horizon + 1;
+  bool sol_shape_ok = static_cast<int>(sol.dx.size()) == problem.horizon + 1 &&
+                      static_cast<int>(sol.du.size()) == problem.horizon &&
+                      static_cast<int>(sol.L.size()) == problem.horizon &&
+                      static_cast<int>(sol.lv.size()) == problem.horizon &&
+                      static_cast<int>(sol.lam.size()) == problem.horizon + 1;
   if (sol_shape_ok) {
     for (int k = 0; k <= problem.horizon; ++k) {
       const auto uk = static_cast<std::size_t>(k);

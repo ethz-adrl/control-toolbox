@@ -68,10 +68,10 @@ void DmsSolver::Configure(DiscreteDynamics dynamics, CostModel cost,
 }
 
 void DmsSolver::SetOptions(const Options& opts) {
-  if (opts.max_iterations <= 0 ||
-      !(opts.tol > 0.0) || !std::isfinite(opts.tol) ||
-      !(opts.constr_viol_tol > 0.0) || !std::isfinite(opts.constr_viol_tol) ||
-      !(opts.acceptable_tol > 0.0) || !std::isfinite(opts.acceptable_tol) ||
+  if (opts.max_iterations <= 0 || !(opts.tol > 0.0) ||
+      !std::isfinite(opts.tol) || !(opts.constr_viol_tol > 0.0) ||
+      !std::isfinite(opts.constr_viol_tol) || !(opts.acceptable_tol > 0.0) ||
+      !std::isfinite(opts.acceptable_tol) ||
       !(opts.hessian_regularization >= 0.0) ||
       !std::isfinite(opts.hessian_regularization)) {
     throw std::invalid_argument("Invalid DmsSolver options");
@@ -385,9 +385,8 @@ class CtDmsTNLP final : public Ipopt::TNLP {
   }
 
   bool eval_jac_g(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
-                  Ipopt::Index m, Ipopt::Index nele_jac,
-                  Ipopt::Index* iRow, Ipopt::Index* jCol,
-                  Ipopt::Number* values) override {
+                  Ipopt::Index m, Ipopt::Index nele_jac, Ipopt::Index* iRow,
+                  Ipopt::Index* jCol, Ipopt::Number* values) override {
     try {
       return EvalJacGImpl(n, x, new_x, m, nele_jac, iRow, jCol, values);
     } catch (...) {
@@ -399,8 +398,8 @@ class CtDmsTNLP final : public Ipopt::TNLP {
   bool eval_h(Ipopt::Index n, const Ipopt::Number* x, bool new_x,
               Ipopt::Number obj_factor, Ipopt::Index m,
               const Ipopt::Number* lambda, bool new_lambda,
-              Ipopt::Index nele_hess, Ipopt::Index* iRow,
-              Ipopt::Index* jCol, Ipopt::Number* values) override {
+              Ipopt::Index nele_hess, Ipopt::Index* iRow, Ipopt::Index* jCol,
+              Ipopt::Number* values) override {
     try {
       return EvalHImpl(n, x, new_x, obj_factor, m, lambda, new_lambda,
                        nele_hess, iRow, jCol, values);

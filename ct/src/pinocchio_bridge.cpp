@@ -24,10 +24,10 @@ void RequireConfigured(const PinocchioDynamics::Impl* impl) {
 
 void EvalFramePoseAndJacobianWithBuffers(
     const pinocchio::Model& model, pinocchio::Data& data,
-    pinocchio::FrameIndex frame_id, bool floating_base,
-    const ConstVectorRef& x, Eigen::VectorXd& q_buf, Eigen::MatrixXd& J_frame,
-    Eigen::Matrix3d& R_wb, Eigen::Matrix<double, 3, 4>& H_quat, VectorRef p,
-    MatrixRef* R, MatrixRef J_pos, MatrixRef* J_rot) {
+    pinocchio::FrameIndex frame_id, bool floating_base, const ConstVectorRef& x,
+    Eigen::VectorXd& q_buf, Eigen::MatrixXd& J_frame, Eigen::Matrix3d& R_wb,
+    Eigen::Matrix<double, 3, 4>& H_quat, VectorRef p, MatrixRef* R,
+    MatrixRef J_pos, MatrixRef* J_rot) {
   const int nq = model.nq;
   std::array<double, 4> qh = {0.0, 0.0, 0.0, 1.0};
   const double qn =
@@ -62,8 +62,7 @@ void EvalFramePoseAndJacobianWithBuffers(
   const double scale = 2.0 / qn;
   const int nj = model.nv - 6;
 
-  J_pos.leftCols<3>().noalias() =
-      J_frame.block<3, 3>(0, 0) * R_wb.transpose();
+  J_pos.leftCols<3>().noalias() = J_frame.block<3, 3>(0, 0) * R_wb.transpose();
   J_pos.block<3, 4>(0, 3).noalias() =
       J_frame.block<3, 3>(0, 3) * (scale * H_quat);
   if (nj > 0) {

@@ -543,12 +543,11 @@ NB_MODULE(_ct, m) {
              const ct::Vector& x, const ct::Vector& u, int substeps,
              nb::callable observer) {
             ct::Vector xn(self.nx());
-            ct::StepObserverFn obs_cpp = [observer](
-                                             double ts,
-                                             const ct::ConstVectorRef& xs) {
-              nb::gil_scoped_acquire gil;
-              return EvalPyBool(observer(ts, ct::Vector(xs)));
-            };
+            ct::StepObserverFn obs_cpp =
+                [observer](double ts, const ct::ConstVectorRef& xs) {
+                  nb::gil_scoped_acquire gil;
+                  return EvalPyBool(observer(ts, ct::Vector(xs)));
+                };
             bool ok = self.StepWithObserver(t, dt, x, u, xn, substeps, obs_cpp);
             return std::make_pair(xn, ok);
           },
@@ -625,12 +624,11 @@ NB_MODULE(_ct, m) {
              const ct::Vector& x, const ct::Vector& u, int substeps,
              nb::callable observer) {
             ct::Vector xn(self.nx());
-            ct::StepObserverFn obs_cpp = [observer](
-                                             double ts,
-                                             const ct::ConstVectorRef& xs) {
-              nb::gil_scoped_acquire gil;
-              return EvalPyBool(observer(ts, ct::Vector(xs)));
-            };
+            ct::StepObserverFn obs_cpp =
+                [observer](double ts, const ct::ConstVectorRef& xs) {
+                  nb::gil_scoped_acquire gil;
+                  return EvalPyBool(observer(ts, ct::Vector(xs)));
+                };
             bool ok = self.StepWithObserver(t, dt, x, u, xn, substeps, obs_cpp);
             return std::make_pair(xn, ok);
           },
@@ -707,12 +705,11 @@ NB_MODULE(_ct, m) {
              const ct::Vector& x, const ct::Vector& u, int substeps,
              nb::callable observer) {
             ct::Vector xn(self.nx());
-            ct::StepObserverFn obs_cpp = [observer](
-                                             double ts,
-                                             const ct::ConstVectorRef& xs) {
-              nb::gil_scoped_acquire gil;
-              return EvalPyBool(observer(ts, ct::Vector(xs)));
-            };
+            ct::StepObserverFn obs_cpp =
+                [observer](double ts, const ct::ConstVectorRef& xs) {
+                  nb::gil_scoped_acquire gil;
+                  return EvalPyBool(observer(ts, ct::Vector(xs)));
+                };
             bool ok = self.StepWithObserver(t, dt, x, u, xn, substeps, obs_cpp);
             return std::make_pair(xn, ok);
           },
@@ -1867,9 +1864,9 @@ NB_MODULE(_ct, m) {
           "t_now"_a, "x_now"_a,
           "Solve receding-horizon MPC at time t_now and state x_now; returns "
           "(u0, ILQRResult).")
-      .def_prop_ro("solver",
-                   &GetRefWithSharedKeepalive<ct::MPC, ct::ILQR,
-                                              &ct::MPC::solver>)
+      .def_prop_ro(
+          "solver",
+          &GetRefWithSharedKeepalive<ct::MPC, ct::ILQR, &ct::MPC::solver>)
       .def_prop_ro("policy", &ct::MPC::policy,
                    nb::rv_policy::reference_internal);
 
@@ -1964,9 +1961,8 @@ NB_MODULE(_ct, m) {
             return u0;
           },
           "x_now"_a)
-      .def_prop_ro("solver",
-                   &GetRefWithSharedKeepalive<ct::GnmsMPC, ct::GNMS,
-                                              &ct::GnmsMPC::solver>)
+      .def_prop_ro("solver", &GetRefWithSharedKeepalive<ct::GnmsMPC, ct::GNMS,
+                                                        &ct::GnmsMPC::solver>)
       .def_prop_ro("policy", &ct::GnmsMPC::policy,
                    nb::rv_policy::reference_internal);
 
@@ -2152,8 +2148,7 @@ NB_MODULE(_ct, m) {
                    nb::rv_policy::copy)
       .def_prop_ro("disturbance", &ct::DisturbanceObserver::disturbance,
                    nb::rv_policy::copy)
-      .def_prop_ro("augmented_state",
-                   &ct::DisturbanceObserver::augmented_state,
+      .def_prop_ro("augmented_state", &ct::DisturbanceObserver::augmented_state,
                    nb::rv_policy::copy)
       .def_prop_ro("covariance", &ct::DisturbanceObserver::covariance,
                    nb::rv_policy::copy);
@@ -2358,8 +2353,8 @@ NB_MODULE(_ct, m) {
                     Py_DECREF(p);
                   }
                 });
-            self.custom_terrain =
-                [safe_cb](double x, double y) -> ct::TerrainSample {
+            self.custom_terrain = [safe_cb](double x,
+                                            double y) -> ct::TerrainSample {
               nb::gil_scoped_acquire gil;
               nb::object res = nb::borrow<nb::callable>(safe_cb.get())(x, y);
               if (nb::isinstance<ct::TerrainSample>(res)) {

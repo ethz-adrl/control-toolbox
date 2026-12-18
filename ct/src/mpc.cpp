@@ -97,9 +97,9 @@ ILQR::Result MPC::Step(double t_now, const ConstVectorRef& x_now,
   detail::CheckSize(x_now, solver_.nx(), "x_now");
   detail::CheckSize(u0, solver_.nu(), "u0");
 
-  const int shift = ComputeShiftSteps(t_now, &has_last_time_, &last_time_,
-                                      &last_shift_time_, solver_.dt(),
-                                      solver_.horizon());
+  const int shift =
+      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, &last_shift_time_,
+                        solver_.dt(), solver_.horizon());
   if (shift > 0) {
     solver_.ShiftWarmStart(shift);
   }
@@ -184,9 +184,9 @@ void GnmsMPC::Reset(const std::vector<Vector>& x_init,
 }
 
 int GnmsMPC::UpdateClockAndShift(double t_now) {
-  const int shift = ComputeShiftSteps(t_now, &has_last_time_, &last_time_,
-                                      &last_shift_time_, solver_.dt(),
-                                      solver_.horizon());
+  const int shift =
+      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, &last_shift_time_,
+                        solver_.dt(), solver_.horizon());
   if (shift > 0) {
     solver_.ShiftWarmStart(shift);
   }
@@ -227,8 +227,8 @@ GNMS::Result GnmsMPC::Prepare(double t_now) {
       for (int s = 1; s < steps; ++s) {
         x_fb_ = x_pred_;
         const auto u_idx = static_cast<std::size_t>(s - 1);
-        solver_.dynamics().Evaluate(
-            t_cur, x_fb_, solver_.u_trajectory()[u_idx], x_pred_);
+        solver_.dynamics().Evaluate(t_cur, x_fb_, solver_.u_trajectory()[u_idx],
+                                    x_pred_);
         t_cur += solver_.dt();
       }
     }

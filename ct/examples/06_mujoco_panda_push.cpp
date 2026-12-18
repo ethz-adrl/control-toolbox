@@ -283,16 +283,15 @@ void WriteCsvHeader(std::ofstream& csv) {
 }
 
 void WriteCsvRow(std::ofstream& csv, const ct::MuJoCoDynamics& mj,
-                 const Config& cfg, const std::array<int, 8>& link_ids, double t,
-                 const ct::Vector& x, const ct::Vector& ref,
+                 const Config& cfg, const std::array<int, 8>& link_ids,
+                 double t, const ct::Vector& x, const ct::Vector& ref,
                  const ct::Vector& p_ee, bool pushing, bool ob_hit,
                  double grad_norm, double solve_ms) {
   const ct::Vector q = x.head(mj.nq());
   csv << std::setprecision(7) << t << "," << (cfg.crate_x0 + q(7)) << ","
       << (cfg.crate_y0 + q(8)) << "," << ref(0) << "," << ref(1) << ","
-      << p_ee(0) << "," << p_ee(1) << "," << p_ee(2) << ","
-      << (pushing ? 1 : 0) << "," << (ob_hit ? 1 : 0) << "," << grad_norm << ","
-      << solve_ms;
+      << p_ee(0) << "," << p_ee(1) << "," << p_ee(2) << "," << (pushing ? 1 : 0)
+      << "," << (ob_hit ? 1 : 0) << "," << grad_norm << "," << solve_ms;
   for (int l = 0; l <= 7; ++l) {
     const ct::Vector pl =
         mj.BodyPosition(q, link_ids[static_cast<std::size_t>(l)]);

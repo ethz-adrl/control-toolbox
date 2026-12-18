@@ -1288,33 +1288,33 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
     }
   }
 
-  return {nx, nu,
-          [modes, schedule, num_modes](double t, const ConstVectorRef& x,
-                                       const ConstVectorRef& u,
-                                       VectorRef x_next) {
-            if (!std::isfinite(t)) {
-              throw std::invalid_argument(
-                  "Switched DiscreteDynamics time t must be finite");
-            }
-            const int idx = schedule.ModeAt(t);
-            if (idx < 0 || idx >= num_modes) {
-              throw std::out_of_range("Switched mode index out of range");
-            }
-            modes[static_cast<std::size_t>(idx)].Evaluate(t, x, u, x_next);
-          },
-          [modes, schedule, num_modes](double t, const ConstVectorRef& x,
-                                       const ConstVectorRef& u, MatrixRef A,
-                                       MatrixRef B) {
-            if (!std::isfinite(t)) {
-              throw std::invalid_argument(
-                  "Switched DiscreteDynamics time t must be finite");
-            }
-            const int idx = schedule.ModeAt(t);
-            if (idx < 0 || idx >= num_modes) {
-              throw std::out_of_range("Switched mode index out of range");
-            }
-            modes[static_cast<std::size_t>(idx)].Linearize(t, x, u, A, B);
-          }};
+  return {
+      nx, nu,
+      [modes, schedule, num_modes](double t, const ConstVectorRef& x,
+                                   const ConstVectorRef& u, VectorRef x_next) {
+        if (!std::isfinite(t)) {
+          throw std::invalid_argument(
+              "Switched DiscreteDynamics time t must be finite");
+        }
+        const int idx = schedule.ModeAt(t);
+        if (idx < 0 || idx >= num_modes) {
+          throw std::out_of_range("Switched mode index out of range");
+        }
+        modes[static_cast<std::size_t>(idx)].Evaluate(t, x, u, x_next);
+      },
+      [modes, schedule, num_modes](double t, const ConstVectorRef& x,
+                                   const ConstVectorRef& u, MatrixRef A,
+                                   MatrixRef B) {
+        if (!std::isfinite(t)) {
+          throw std::invalid_argument(
+              "Switched DiscreteDynamics time t must be finite");
+        }
+        const int idx = schedule.ModeAt(t);
+        if (idx < 0 || idx >= num_modes) {
+          throw std::out_of_range("Switched mode index out of range");
+        }
+        modes[static_cast<std::size_t>(idx)].Linearize(t, x, u, A, B);
+      }};
 }
 
 bool RK4Integrator::StepWithObserver(double t, double dt,
@@ -1657,10 +1657,8 @@ bool ODE45Integrator::IntegrateImpl(double t0, double t1,
         // Stage 4
         x_tmp_.noalias() = x_cur_ + h * (a41 * k1_ + a42 * k2_ + a43 * k3_);
         jacobian_fn_(t_cur + c4 * h, x_tmp_, u, ac_, bc_);
-        tmp_xx_.noalias() =
-            phi_x_ + h * (a41 * s1x_ + a42 * s2x_ + a43 * s3x_);
-        tmp_xu_.noalias() =
-            phi_u_ + h * (a41 * s1u_ + a42 * s2u_ + a43 * s3u_);
+        tmp_xx_.noalias() = phi_x_ + h * (a41 * s1x_ + a42 * s2x_ + a43 * s3x_);
+        tmp_xu_.noalias() = phi_u_ + h * (a41 * s1u_ + a42 * s2u_ + a43 * s3u_);
         s4x_.noalias() = ac_ * tmp_xx_;
         s4u_.noalias() = ac_ * tmp_xu_ + bc_;
         // Stage 5
@@ -1674,16 +1672,13 @@ bool ODE45Integrator::IntegrateImpl(double t0, double t1,
         s5x_.noalias() = ac_ * tmp_xx_;
         s5u_.noalias() = ac_ * tmp_xu_ + bc_;
         // Stage 6
-        x_tmp_.noalias() =
-            x_cur_ +
-            h * (a61 * k1_ + a62 * k2_ + a63 * k3_ + a64 * k4_ + a65 * k5_);
+        x_tmp_.noalias() = x_cur_ + h * (a61 * k1_ + a62 * k2_ + a63 * k3_ +
+                                         a64 * k4_ + a65 * k5_);
         jacobian_fn_(t_cur + h, x_tmp_, u, ac_, bc_);
-        tmp_xx_.noalias() =
-            phi_x_ +
-            h * (a61 * s1x_ + a62 * s2x_ + a63 * s3x_ + a64 * s4x_ + a65 * s5x_);
-        tmp_xu_.noalias() =
-            phi_u_ +
-            h * (a61 * s1u_ + a62 * s2u_ + a63 * s3u_ + a64 * s4u_ + a65 * s5u_);
+        tmp_xx_.noalias() = phi_x_ + h * (a61 * s1x_ + a62 * s2x_ + a63 * s3x_ +
+                                          a64 * s4x_ + a65 * s5x_);
+        tmp_xu_.noalias() = phi_u_ + h * (a61 * s1u_ + a62 * s2u_ + a63 * s3u_ +
+                                          a64 * s4u_ + a65 * s5u_);
         s6x_.noalias() = ac_ * tmp_xx_;
         s6u_.noalias() = ac_ * tmp_xu_ + bc_;
 
@@ -1737,7 +1732,8 @@ void ODE45Integrator::Step(double t, double dt, const ConstVectorRef& x,
   IntegrateImpl(t, t + dt, x, u, x_next, nullptr, nullptr, nullptr);
 }
 
-void ODE45Integrator::LinearizeStep(double t, double dt, const ConstVectorRef& x,
+void ODE45Integrator::LinearizeStep(double t, double dt,
+                                    const ConstVectorRef& x,
                                     const ConstVectorRef& u, MatrixRef A,
                                     MatrixRef B) const {
   detail::CheckShape(A, nx_, nx_, "A");

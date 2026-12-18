@@ -235,8 +235,8 @@ TEST(CtModelsTest, Issue226UrdfMjcfAndQuadrotorWithLoadConsistency) {
     EXPECT_NEAR(dx_ql(13), dx_q(11), 1e-12);
 
 #ifdef CT_USE_PINOCCHIO
-    auto pin_ql = PinocchioDynamics::FromUrdf(UrdfPath("quadrotor_with_load"),
-                                              true);
+    auto pin_ql =
+        PinocchioDynamics::FromUrdf(UrdfPath("quadrotor_with_load"), true);
     Vector q_urdf = Vector::Zero(pin_ql.nq());
     q_urdf(6) = 1.0;
     q_urdf(7) = 0.2;
@@ -284,7 +284,8 @@ TEST(CtModelsTest, Issue226UrdfMjcfAndQuadrotorWithLoadConsistency) {
 #endif
 
 #if defined(CT_USE_PINOCCHIO) && defined(CT_USE_MUJOCO)
-  // #40: No phantom geom masses inferred by MuJoCo in Panda / Humanoid / ANYmal.
+  // #40: No phantom geom masses inferred by MuJoCo in Panda / Humanoid /
+  // ANYmal.
   auto mj_total_mass = [](const MuJoCoDynamics& mj) {
     const mjModel* m = mj.model();
     double sum = 0.0;

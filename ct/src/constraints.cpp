@@ -397,12 +397,10 @@ void ConstraintSet::ApplySocBoundOffset(double t0, double dt,
         }
         const double lin = prob.C[idx].row(row + i).dot(sol.dx[idx]) +
                            prob.D[idx].row(row + i).dot(sol.du[idx]);
-        if (std::isfinite(e.lb(i)) &&
-            std::isfinite(prob.d_lb[idx](row + i))) {
+        if (std::isfinite(e.lb(i)) && std::isfinite(prob.d_lb[idx](row + i))) {
           prob.d_lb[idx](row + i) = e.lb(i) - e.g(i) + lin;
         }
-        if (std::isfinite(e.ub(i)) &&
-            std::isfinite(prob.d_ub[idx](row + i))) {
+        if (std::isfinite(e.ub(i)) && std::isfinite(prob.d_ub[idx](row + i))) {
           prob.d_ub[idx](row + i) = e.ub(i) - e.g(i) + lin;
         }
       }

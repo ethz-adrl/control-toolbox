@@ -192,8 +192,7 @@ inline Dual<N> atan2(const Dual<N>& y, const Dual<N>& x) {
     if (yg == 0.0 && xg == 0.0) {
       r.grad[static_cast<std::size_t>(i)] = 0.0;
     } else {
-      r.grad[static_cast<std::size_t>(i)] =
-          ((xs * yg - ys * xg) / denom) / s;
+      r.grad[static_cast<std::size_t>(i)] = ((xs * yg - ys * xg) / denom) / s;
     }
   }
   return r;

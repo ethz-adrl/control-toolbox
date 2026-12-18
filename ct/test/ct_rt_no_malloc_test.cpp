@@ -59,8 +59,8 @@ CT_NOINLINE void* operator new(std::size_t size, std::align_val_t align) {
     ++g_cpp_alloc_count;
   }
   const std::size_t req = size == 0 ? 1 : size;
-  const std::size_t a = std::max<std::size_t>(
-      static_cast<std::size_t>(align), sizeof(void*));
+  const std::size_t a =
+      std::max<std::size_t>(static_cast<std::size_t>(align), sizeof(void*));
 #if defined(_WIN32)
   void* ptr = _aligned_malloc(req, a);
 #else

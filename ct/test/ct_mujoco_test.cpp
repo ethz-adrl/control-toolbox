@@ -132,8 +132,8 @@ TEST(MuJoCoBridgeTest, Issue226SafetyRk4QueryDataZeroActuatorAndThreadGc) {
     EXPECT_THROW(mj.Step(0.0, x, u, bad_x_next), std::invalid_argument);
   }
 
-  // #36 & #74: RK4 integrator falls back cleanly without mjERROR; centered=false
-  // is honored and invalid eps is rejected.
+  // #36 & #74: RK4 integrator falls back cleanly without mjERROR;
+  // centered=false is honored and invalid eps is rejected.
   {
     const char* kRk4Xml = R"(
       <mujoco>
@@ -156,10 +156,11 @@ TEST(MuJoCoBridgeTest, Issue226SafetyRk4QueryDataZeroActuatorAndThreadGc) {
     mj.Linearize(0.0, x, u, Af, Bf, 1e-2, false, 1);
     Matrix Ac_coarse(2, 2), Bc_coarse(2, 1);
     mj.Linearize(0.0, x, u, Ac_coarse, Bc_coarse, 1e-2, true, 1);
-    // Forward vs central FD at coarse eps must differ measurably on nonlinear ODE.
+    // Forward vs central FD at coarse eps must differ measurably on nonlinear
+    // ODE.
     EXPECT_GT((Af - Ac_coarse).cwiseAbs().maxCoeff(), 1e-5);
-    EXPECT_THROW(
-        mj.Linearize(0.0, x, u, Ac, Bc, 0.0, true, 1), std::invalid_argument);
+    EXPECT_THROW(mj.Linearize(0.0, x, u, Ac, Bc, 0.0, true, 1),
+                 std::invalid_argument);
     EXPECT_THROW(
         mj.Linearize(0.0, x, u, Ac, Bc,
                      std::numeric_limits<double>::quiet_NaN(), true, 1),
