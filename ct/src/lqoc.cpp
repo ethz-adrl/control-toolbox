@@ -123,14 +123,14 @@ void FillBoundMasks(const Vector& lb_in, const Vector& ub_in, double cap,
   for (Eigen::Index i = 0; i < lb_out.size(); ++i) {
     const double lo = lb_in(i);
     const double hi = ub_in(i);
-    if (std::isfinite(lo) && std::abs(lo) < cap) {
+    if (std::isfinite(lo) && lo > -cap) {
       lb_out(i) = lo;
       lb_mask(i) = 1.0;
     } else {
       lb_out(i) = 0.0;
       lb_mask(i) = 0.0;
     }
-    if (std::isfinite(hi) && std::abs(hi) < cap) {
+    if (std::isfinite(hi) && hi < cap) {
       ub_out(i) = hi;
       ub_mask(i) = 1.0;
     } else {
@@ -206,6 +206,7 @@ struct LQOCSolver::HpipmWorkspace {
   int nu = 0;
   int N = 0;
   int ng = 0;
+  int active_ng = 0;
   bool active_u = false;
   bool active_x = false;
   bool active_g = false;
@@ -281,6 +282,10 @@ struct LQOCSolver::HpipmWorkspace {
   Matrix I_nu;
   Matrix ric_G0;
   Matrix ric_tmp;
+  std::vector<Matrix> R_reg;
+  Vector g0_du;
+  Vector g0_sigma;
+  Matrix C0_scaled;
 
   std::vector<Vector> shift_u;
   std::vector<Vector> shift_x;
@@ -291,16 +296,18 @@ struct LQOCSolver::HpipmWorkspace {
   std::vector<Vector> shift_ubx;
   std::vector<Vector> shift_lg;
   std::vector<Vector> shift_ug;
+  Vector shift_zero_ng;
 
   void Resize(int nx_in, int nu_in, int horizon_in, int ng_in) {
     if (allocated && nx == nx_in && nu == nu_in && N == horizon_in &&
-        ng == ng_in) {
+        ng >= ng_in) {
       return;
     }
     nx = nx_in;
     nu = nu_in;
     N = horizon_in;
     ng = ng_in;
+    active_ng = ng_in;
 
     // Match HPIPM convention: nx[0] = 0 (since dx_0 = 0 is fixed), nu[N] = 0.
     nx_arr.assign(N + 1, nx);
@@ -403,6 +410,10 @@ struct LQOCSolver::HpipmWorkspace {
     I_nu = Matrix::Identity(nu, nu);
     ric_G0.resize(nu, nx);
     ric_tmp.resize(nu, nx);
+    R_reg.assign(N, Matrix::Zero(nu, nu));
+    g0_du.resize(ng);
+    g0_sigma.resize(ng);
+    C0_scaled.resize(ng, nx);
 
     shift_u.assign(N, Vector::Zero(nu));
     shift_x.assign(N + 1, Vector::Zero(nx));
@@ -413,6 +424,7 @@ struct LQOCSolver::HpipmWorkspace {
     shift_ubx.assign(N + 1, Vector::Zero(nx));
     shift_lg.assign(N + 1, Vector::Zero(ng));
     shift_ug.assign(N + 1, Vector::Zero(ng));
+    shift_zero_ng = Vector::Zero(ng);
     has_warm_start = false;
     allocated = true;
   }
@@ -420,17 +432,20 @@ struct LQOCSolver::HpipmWorkspace {
   // Rebinds HPIPM stage constraint counts (nbu, nbx, ng) inside the already
   // pre-allocated aligned buffers so inactive bound dimensions cost zero in IPM
   // with zero heap allocations.
-  void RebindActiveConstraintsInPlace(bool use_u, bool use_x, bool use_g) {
-    if (active_u == use_u && active_x == use_x && active_g == use_g) {
+  void RebindActiveConstraintsInPlace(bool use_u, bool use_x, int use_g_ng) {
+    const bool use_g = use_g_ng > 0;
+    if (active_u == use_u && active_x == use_x && active_g == use_g &&
+        active_ng == use_g_ng) {
       return;
     }
     active_u = use_u;
     active_x = use_x;
     active_g = use_g;
+    active_ng = use_g_ng;
 
     const int nbu_val = use_u ? nu : 0;
     const int nbx_val = use_x ? nx : 0;
-    const int ng_val = use_g ? ng : 0;
+    const int ng_val = use_g ? use_g_ng : 0;
     for (int k = 0; k <= N; ++k) {
       nbu_arr[k] = (k < N) ? nbu_val : 0;
       nbx_arr[k] = (k > 0) ? nbx_val : 0;
@@ -505,6 +520,7 @@ void LQOCSolver::EnsureRiccatiSize(int nx, int nu, int horizon) {
   box_act_.assign(horizon, std::vector<std::int8_t>(nu, 0));
   box_lb_.assign(horizon, Vector::Zero(nu));
   box_ub_.assign(horizon, Vector::Zero(nu));
+  box_local_reg_.assign(horizon, Vector::Zero(nu));
   box_delta_lb_.assign(horizon, Vector::Zero(nu));
   box_delta_ub_.assign(horizon, Vector::Zero(nu));
   box_delta_x_.resize(nx);
@@ -535,9 +551,31 @@ void LQOCSolver::Resize(int nx, int nu, int horizon, int max_ng) {
 LQOCSolver::Backend LQOCSolver::PrepareSolve(const LQOCProblem& problem,
                                              LQOCProblem::Solution& sol) {
   ValidateProblem(problem);
-  if (static_cast<int>(sol.dx.size()) != problem.horizon + 1 ||
-      static_cast<int>(sol.dx[0].size()) != problem.nx ||
-      static_cast<int>(sol.du[0].size()) != problem.nu) {
+  const auto n_states = static_cast<std::size_t>(problem.horizon) + 1;
+  const auto n_inputs = static_cast<std::size_t>(problem.horizon);
+  bool sol_shape_ok = sol.dx.size() == n_states && sol.du.size() == n_inputs &&
+                      sol.L.size() == n_inputs && sol.lv.size() == n_inputs &&
+                      sol.lam.size() == n_states;
+  if (sol_shape_ok) {
+    for (int k = 0; k <= problem.horizon; ++k) {
+      const auto uk = static_cast<std::size_t>(k);
+      if (sol.dx[uk].size() != problem.nx || sol.lam[uk].size() != problem.nx) {
+        sol_shape_ok = false;
+        break;
+      }
+    }
+  }
+  if (sol_shape_ok) {
+    for (int k = 0; k < problem.horizon; ++k) {
+      const auto uk = static_cast<std::size_t>(k);
+      if (sol.du[uk].size() != problem.nu || sol.lv[uk].size() != problem.nu ||
+          sol.L[uk].rows() != problem.nu || sol.L[uk].cols() != problem.nx) {
+        sol_shape_ok = false;
+        break;
+      }
+    }
+  }
+  if (!sol_shape_ok) {
     if (opts_.freeze_allocations) {
       throw std::runtime_error(
           "LQOCProblem::Solution resize blocked with freeze_allocations=true");
@@ -646,12 +684,19 @@ void LQOCSolver::ShiftWarmStart(int shift_steps) {
       d_ocp_qp_sol_set_lam_ubx(k, w.shift_ubx[src_k].data(), &w.qp_sol);
     }
   }
-  if (w.ng > 0 && w.active_g) {
-    for (int k = 0; k <= N; ++k) {
-      const int src_k = std::min(k + s, N);
-      d_ocp_qp_sol_set_lam_lg(k, w.shift_lg[src_k].data(), &w.qp_sol);
-      d_ocp_qp_sol_set_lam_ug(k, w.shift_ug[src_k].data(), &w.qp_sol);
+  if (w.ng > 0 && w.active_g && w.active_ng > 0) {
+    for (int k = 0; k < N; ++k) {
+      const int src_k = std::min(k + s, N - 1);
+      if (k + s < N) {
+        d_ocp_qp_sol_set_lam_lg(k, w.shift_lg[src_k].data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ug(k, w.shift_ug[src_k].data(), &w.qp_sol);
+      } else {
+        d_ocp_qp_sol_set_lam_lg(k, w.shift_zero_ng.data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ug(k, w.shift_zero_ng.data(), &w.qp_sol);
+      }
     }
+    d_ocp_qp_sol_set_lam_lg(N, w.shift_lg[N].data(), &w.qp_sol);
+    d_ocp_qp_sol_set_lam_ug(N, w.shift_ug[N].data(), &w.qp_sol);
   }
 #else
   (void)shift_steps;
@@ -749,7 +794,8 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
   EnsureRiccatiSize(nx, nu, N);
   has_riccati_factor_ = false;
 
-  S_[N] = 0.5 * (p.Q[N] + p.Q[N].transpose());
+  S_[N] = p.Q[N];
+  detail::SymmetrizeInPlace(S_[N]);
   sv_[N] = p.q[N];
 
   const double reg = opts_.regularization;
@@ -759,7 +805,7 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
 
     H_ = p.R[k];
     H_.noalias() += B_T_S_ * p.B[k];
-    H_ = 0.5 * (H_ + H_.transpose());
+    detail::SymmetrizeInPlace(H_);
     if (reg > 0.0) {
       H_.diagonal().array() += reg;
     }
@@ -803,7 +849,7 @@ bool LQOCSolver::SolveRiccati(const LQOCProblem& p,
     S_[k].noalias() += A_T_S_ * p.A[k];
     P_T_L_.noalias() = G_k_[k].transpose() * sol.L[k];
     S_[k] += P_T_L_;
-    S_[k] = 0.5 * (S_[k] + S_[k].transpose());
+    detail::SymmetrizeInPlace(S_[k]);
 
     sv_[k] = p.q[k];
     sv_[k].noalias() += p.A[k].transpose() * sv_Sb_;
@@ -852,6 +898,7 @@ bool LQOCSolver::SolveRiccatiRHS(const LQOCProblem& p,
 bool LQOCSolver::FactorBoxFreeSubspace(int k, double base_reg) {
   const int nu = nu_;
   auto& llt = h_llt_k_[k];
+  box_local_reg_[k].setZero();
   bool any_clamped = false;
   for (int i = 0; i < nu; ++i) {
     if (box_act_[k][i] != 0) {
@@ -871,6 +918,7 @@ bool LQOCSolver::FactorBoxFreeSubspace(int k, double base_reg) {
       llt.compute(L_H_);
       if (llt.info() == Eigen::Success) {
         H_ = L_H_;
+        box_local_reg_[k].setConstant(local_reg);
         return true;
       }
       local_reg *= 10.0;
@@ -907,6 +955,7 @@ bool LQOCSolver::FactorBoxFreeSubspace(int k, double base_reg) {
       for (int j = 0; j < nu; ++j) {
         if (box_act_[k][j] == 0) {
           H_(j, j) += local_reg;
+          box_local_reg_[k](j) = local_reg;
         }
       }
       return true;
@@ -936,8 +985,8 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
     for (int i = 0; i < nu; ++i) {
       const double lo = p.du_lb[k](i);
       const double hi = p.du_ub[k](i);
-      box_lb_[k](i) = (std::isfinite(lo) && std::abs(lo) < cap) ? lo : -inf;
-      box_ub_[k](i) = (std::isfinite(hi) && std::abs(hi) < cap) ? hi : inf;
+      box_lb_[k](i) = (std::isfinite(lo) && lo > -cap) ? lo : -inf;
+      box_ub_[k](i) = (std::isfinite(hi) && hi < cap) ? hi : inf;
       if (box_lb_[k](i) > box_ub_[k](i)) {
         return false;
       }
@@ -952,7 +1001,8 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
 
   auto equality_riccati_pass =
       [&](const std::vector<Vector>* fixed_u_src) -> bool {
-    S_[N] = 0.5 * (p.Q[N] + p.Q[N].transpose());
+    S_[N] = p.Q[N];
+    detail::SymmetrizeInPlace(S_[N]);
     sv_[N] = p.q[N];
     for (int k = N - 1; k >= 0; --k) {
       B_T_S_.noalias() = p.B[k].transpose() * S_[k + 1];
@@ -960,7 +1010,7 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
 
       H_ = p.R[k];
       H_.noalias() += B_T_S_ * p.B[k];
-      H_ = 0.5 * (H_ + H_.transpose());
+      detail::SymmetrizeInPlace(H_);
       if (reg > 0.0) {
         H_.diagonal().array() += reg;
       }
@@ -1028,7 +1078,7 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
       S_[k].noalias() += A_T_S_ * p.A[k];
       P_T_L_.noalias() = G_k_[k].transpose() * sol.L[k];
       S_[k] += P_T_L_;
-      S_[k] = 0.5 * (S_[k] + S_[k].transpose());
+      detail::SymmetrizeInPlace(S_[k]);
 
       sv_[k] = p.q[k];
       sv_[k].noalias() += p.A[k].transpose() * sv_Sb_;
@@ -1043,19 +1093,23 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
   //   box_gu <= 0.
   auto eval_duals = [&](const std::vector<Vector>& dx_vec,
                         const std::vector<Vector>& du_vec) {
-    box_lam_[N].noalias() = p.Q[N] * dx_vec[N];
+    box_lam_[N].noalias() = 0.5 * (p.Q[N] * dx_vec[N]);
+    box_lam_[N].noalias() += 0.5 * (p.Q[N].transpose() * dx_vec[N]);
     box_lam_[N] += p.q[N];
     for (int k = N - 1; k >= 0; --k) {
       box_gu_[k] = p.r[k];
-      box_gu_[k].noalias() += p.R[k] * du_vec[k];
+      box_gu_[k].noalias() += 0.5 * (p.R[k] * du_vec[k]);
+      box_gu_[k].noalias() += 0.5 * (p.R[k].transpose() * du_vec[k]);
       if (reg > 0.0) {
         box_gu_[k].noalias() += reg * du_vec[k];
       }
+      box_gu_[k].noalias() += box_local_reg_[k].cwiseProduct(du_vec[k]);
       box_gu_[k].noalias() += p.P[k] * dx_vec[k];
       box_gu_[k].noalias() += p.B[k].transpose() * box_lam_[k + 1];
 
       box_lam_[k] = p.q[k];
-      box_lam_[k].noalias() += p.Q[k] * dx_vec[k];
+      box_lam_[k].noalias() += 0.5 * (p.Q[k] * dx_vec[k]);
+      box_lam_[k].noalias() += 0.5 * (p.Q[k].transpose() * dx_vec[k]);
       box_lam_[k].noalias() += p.P[k].transpose() * du_vec[k];
       box_lam_[k].noalias() += p.A[k].transpose() * box_lam_[k + 1];
     }
@@ -1362,15 +1416,15 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
 
   auto& w = *hpipm_ws_;
   if (opts_.freeze_allocations &&
-      (!w.allocated || w.nx != nx || w.nu != nu || w.N != N || w.ng != ng)) {
+      (!w.allocated || w.nx != nx || w.nu != nu || w.N != N || ng > w.ng)) {
     throw std::runtime_error(
         "LQOCSolver HPIPM workspace resize blocked with "
         "freeze_allocations=true");
   }
   w.Resize(nx, nu, N, ng);
-  w.RebindActiveConstraintsInPlace(p.has_u_bounds, p.has_x_bounds,
-                                   ng > 0 && p.has_general_constraints);
+  w.RebindActiveConstraintsInPlace(p.has_u_bounds, p.has_x_bounds, ng);
   const double cap = opts_.inf_bound_threshold;
+  const bool use_reg = opts_.regularization > 0.0;
 
   for (int k = 0; k < N; ++k) {
     w.A_ptrs[k] = const_cast<double*>(p.A[k].data());
@@ -1378,7 +1432,14 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     w.b_ptrs[k] = const_cast<double*>(p.b[k].data());
 
     w.Q_ptrs[k] = const_cast<double*>(p.Q[k].data());
-    w.R_ptrs[k] = const_cast<double*>(p.R[k].data());
+    if (use_reg) {
+      w.R_reg[k] = p.R[k];
+      detail::SymmetrizeInPlace(w.R_reg[k]);
+      w.R_reg[k].diagonal().array() += opts_.regularization;
+      w.R_ptrs[k] = w.R_reg[k].data();
+    } else {
+      w.R_ptrs[k] = const_cast<double*>(p.R[k].data());
+    }
     w.S_ptrs[k] = const_cast<double*>(p.P[k].data());
     w.q_ptrs[k] = const_cast<double*>(p.q[k].data());
     w.r_ptrs[k] = const_cast<double*>(p.r[k].data());
@@ -1475,9 +1536,9 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
 
   int iter_max = opts_.hpipm_max_iter;
   double tol = opts_.hpipm_tol;
-  double reg_prim = opts_.regularization;
+  double reg_prim = 1e-12;
   int ric_alg = 0;
-  int warm_start = (opts_.hpipm_warm_start && w.has_warm_start) ? 2 : 0;
+  int warm_start = (opts_.hpipm_warm_start && w.has_warm_start) ? 1 : 0;
   d_ocp_qp_ipm_arg_set_iter_max(&iter_max, &w.arg);
   d_ocp_qp_ipm_arg_set_tol_stat(&tol, &w.arg);
   d_ocp_qp_ipm_arg_set_tol_eq(&tol, &w.arg);
@@ -1500,6 +1561,9 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   d_ocp_qp_ipm_get_iter(&w.ws, &ipm_iters);
   last_hpipm_iters_ = ipm_iters;
   w.has_warm_start = (status == 0);
+  if (status != 0) {
+    return false;
+  }
 
   sol.dx[0].setZero();
   for (int k = 0; k < N; ++k) {
@@ -1512,31 +1576,55 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     d_ocp_qp_ipm_get_ric_K(&w.qp, &w.arg, &w.ws, k, sol.L[k].data());
   }
 
+  sol.lam[0] = p.q[0];
+  if (N >= 1) {
+    sol.lam[0].noalias() += p.P[0].transpose() * sol.du[0];
+    sol.lam[0].noalias() += p.A[0].transpose() * sol.lam[1];
+  }
+
   // HPIPM only exposes the feedback gain K_k for k >= 1 (x_0 is fixed in its
   // OCP QP convention), so recover stage-0 feedback gain from Cholesky factor
-  // Lr_0: L_0 = -(Lr_0 * Lr_0^T)^{-1} * (P_0 + B_0^T P_1 A_0).
+  // Lr_0: L_0 = -(Lr_0 * Lr_0^T)^{-1} * (P_0 + D_0^T Sigma_{g,0} C_0 + B_0^T
+  // P_1 A_0).
   if (N >= 1) {
     d_ocp_qp_ipm_get_ric_Lr(&w.qp, &w.arg, &w.ws, 0, w.ric_Lr0.data());
     w.ric_Lr0_inv = w.I_nu;
     w.ric_Lr0.triangularView<Eigen::Lower>().solveInPlace(w.ric_Lr0_inv);
     w.ric_Lr0_inv_T = w.ric_Lr0_inv.transpose();
 
-    if (N > 1) {
-      d_ocp_qp_ipm_get_ric_P(&w.qp, &w.arg, &w.ws, 1, w.ric_S1.data());
-    } else {
-      w.ric_S1 = p.Q[1];
-    }
+    d_ocp_qp_ipm_get_ric_P(&w.qp, &w.arg, &w.ws, 1, w.ric_S1.data());
     B_T_S_.noalias() = p.B[0].transpose() * w.ric_S1;
     w.ric_G0 = p.P[0];
     w.ric_G0.noalias() += B_T_S_ * p.A[0];
+
+    if (ng > 0 && p.has_general_constraints && w.ng_arr[0] > 0) {
+      d_ocp_qp_sol_get_lam_lg(0, &w.qp_sol, w.shift_lg[0].data());
+      d_ocp_qp_sol_get_lam_ug(0, &w.qp_sol, w.shift_ug[0].data());
+      auto& gdu = w.g0_du;
+      gdu.head(ng).noalias() = p.D[0] * sol.du[0];
+      for (int i = 0; i < ng; ++i) {
+        const double lam_diff = w.shift_ug[0](i) - w.shift_lg[0](i);
+        sol.lam[0].noalias() += lam_diff * p.C[0].row(i).transpose();
+        double sig = 0.0;
+        if (w.lg_mask[0](i) > 0.0) {
+          const double t_lo = std::max(gdu(i) - w.lg_buf[0](i), 1e-16);
+          sig += w.shift_lg[0](i) / t_lo;
+        }
+        if (w.ug_mask[0](i) > 0.0) {
+          const double t_hi = std::max(w.ug_buf[0](i) - gdu(i), 1e-16);
+          sig += w.shift_ug[0](i) / t_hi;
+        }
+        w.C0_scaled.row(i).noalias() = sig * p.C[0].row(i);
+      }
+      w.ric_G0.noalias() += p.D[0].transpose() * w.C0_scaled.topRows(ng);
+    }
 
     w.ric_tmp.noalias() = w.ric_Lr0_inv * w.ric_G0;
     sol.L[0].noalias() = -w.ric_Lr0_inv_T * w.ric_tmp;
   }
 
-  sol.lam[0] = p.q[0];
   sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
-  return status == 0;
+  return true;
 #else
   (void)p;
   (void)sol;

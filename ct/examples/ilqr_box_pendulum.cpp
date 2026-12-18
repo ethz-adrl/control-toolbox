@@ -1,6 +1,6 @@
 /// @file ilqr_box_pendulum.cpp
-/// @brief Minimal example: Input-bounded iLQR pendulum swing-up via
-///        RK4Integrator::AsDiscreteDynamics and SetInputBounds.
+/// @brief Minimal example: Input-bounded iLQR pendulum stabilization from
+///        theta = 1.0 rad toward 0 via RK4Integrator and SetInputBounds.
 ///
 /// Build & run:
 ///   cmake --preset ct && cmake --build --preset ct --target

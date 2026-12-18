@@ -50,6 +50,9 @@ void WriteTrajectoryCsv(const std::string& path, double dt,
                         const std::vector<ct::Vector>& ut,
                         const ct::Vector& u_hover) {
   std::ofstream csv(path);
+  if (!csv.is_open()) {
+    throw std::runtime_error("Failed to open CSV output: " + path);
+  }
   csv << "t,px,py,pz,phi,theta,psi,ax,ay,lx,ly,lz,fz,mx,my,mz\n";
   const int N = static_cast<int>(ut.size());
   for (int k = 0; k <= N; ++k) {
@@ -119,7 +122,9 @@ int main(int argc, char** argv) {
   opts.cost_tolerance = 1e-6;
   opts.defect_tolerance = 1e-5;
   opts.num_threads = cfg.num_threads;
-  opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+  opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                        ? ct::LQOCSolver::Backend::kHpipm
+                        : ct::LQOCSolver::Backend::kAuto;
 
   ct::GNMS gnms(dyn, cost, cfg.horizon, cfg.dt, opts);
   gnms.SetInputBounds(u_lb, u_ub);

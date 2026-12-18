@@ -23,9 +23,11 @@ def asset_dir() -> str:
     if env and Path(env).is_dir():
         return str(Path(env).resolve())
     # Repo tree relative to ct/python/ct/models.py -> ../../../ct_models/assets
-    repo_assets = Path(__file__).resolve().parents[3] / "ct_models" / "assets"
-    if repo_assets.is_dir():
-        return str(repo_assets)
+    resolved = Path(__file__).resolve()
+    if len(resolved.parents) > 3:
+        repo_assets = resolved.parents[3] / "ct_models" / "assets"
+        if repo_assets.is_dir():
+            return str(repo_assets)
     # Installed wheel / prefix fallback
     for cand in (
         Path(__file__).resolve().parent / "assets",

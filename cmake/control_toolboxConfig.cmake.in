@@ -1,9 +1,9 @@
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
-find_dependency(ct)
+find_dependency(ct HINTS "${CMAKE_CURRENT_LIST_DIR}/..")
 if(@CT_BUILD_MODELS@)
-  find_dependency(ct_models)
+  find_dependency(ct_models HINTS "${CMAKE_CURRENT_LIST_DIR}/..")
 endif()
 
 

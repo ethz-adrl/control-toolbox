@@ -33,7 +33,7 @@ inline Eigen::Vector3d PayloadPosition(const ct::ConstVectorRef& x,
                                        const Parameters& p = {}) {
   const double ax = x(6);
   const double ay = x(7);
-  const Eigen::Vector3d q(std::sin(ay), -std::sin(ax) * std::cos(ay),
+  const Eigen::Vector3d q(-std::sin(ay), std::sin(ax) * std::cos(ay),
                           -std::cos(ax) * std::cos(ay));
   return x.head<3>() + p.cable_length * q;
 }
@@ -77,11 +77,11 @@ inline void Ode(double /*t*/, const ct::ConstVectorRef& x,
   const double cay = std::cos(ay);
 
   Eigen::Matrix<double, 3, 2> Jq;
-  Jq << 0.0, cay, -cax * cay, sax * say, sax * cay, cax * say;
+  Jq << 0.0, -cay, cax * cay, -sax * say, sax * cay, cax * say;
 
   const Eigen::Vector3d c_cent(
-      -say * day * day,
-      sax * cay * dax * dax + 2.0 * cax * say * dax * day +
+      say * day * day,
+      -sax * cay * dax * dax - 2.0 * cax * say * dax * day -
           sax * cay * day * day,
       cax * cay * dax * dax - 2.0 * sax * say * dax * day +
           cax * cay * day * day);
@@ -111,7 +111,7 @@ inline void Ode(double /*t*/, const ct::ConstVectorRef& x,
                p.ixx_yy * dqph * dqth * sth * 2.0 + p.izz * dqph * dqth * sth);
   x_dot(12) =
       inv_I * (mx * sps + my * cps - p.ixx_yy * dqph * dqph * sin2th * 0.5 +
-               p.izz * dqph * dqph * sin2th * 0.5 + p.izz * dqph * dqps * sth);
+               p.izz * dqph * dqph * sin2th * 0.5 + p.izz * dqph * dqps * cth);
   x_dot(13) =
       (inv_I * inv_cth *
        (mz * p.ixx_yy * cth + dqph * dqth * p.izz * p.izz * (1.0 - cth * cth) +

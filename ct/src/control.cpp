@@ -9,11 +9,19 @@ namespace ct {
 PID::PID(const Parameters& params) { SetParameters(params); }
 
 void PID::SetParameters(const Parameters& params) {
-  if (params.u_min > params.u_max) {
-    throw std::invalid_argument("PID u_min must be <= u_max");
+  if (!std::isfinite(params.kp) || !std::isfinite(params.ki) ||
+      !std::isfinite(params.kd)) {
+    throw std::invalid_argument("PID gains must be finite");
   }
-  if (params.dt <= 0.0) {
-    throw std::invalid_argument("PID dt must be > 0");
+  if (std::isnan(params.u_min) || std::isnan(params.u_max) ||
+      params.u_min > params.u_max) {
+    throw std::invalid_argument("PID u_min must be <= u_max and non-NaN");
+  }
+  if (std::isnan(params.i_max)) {
+    throw std::invalid_argument("PID i_max must not be NaN");
+  }
+  if (!std::isfinite(params.dt) || params.dt <= 0.0) {
+    throw std::invalid_argument("PID dt must be finite and > 0");
   }
   params_ = params;
 }
@@ -23,6 +31,12 @@ void PID::SetSetpoint(double state, double derivative) {
   setpoint_.derivative = derivative;
 }
 
+void PID::Reset() {
+  previous_state_ = 0.0;
+  integral_error_ = 0.0;
+  has_previous_state_ = false;
+}
+
 void PID::Reset(double initial_state, double initial_integral) {
   previous_state_ = initial_state;
   integral_error_ = initial_integral;
@@ -30,8 +44,8 @@ void PID::Reset(double initial_state, double initial_integral) {
 }
 
 double PID::ApplyControl(double error, double d_error, double dt) {
-  if (dt <= 0.0) {
-    throw std::invalid_argument("PID dt must be > 0");
+  if (!std::isfinite(dt) || dt <= 0.0) {
+    throw std::invalid_argument("PID dt must be finite and > 0");
   }
 
   double candidate_integral = integral_error_;
@@ -48,10 +62,11 @@ double PID::ApplyControl(double error, double d_error, double dt) {
   const double clamped_u = std::clamp(raw_u, params_.u_min, params_.u_max);
 
   // Conditional integration anti-windup: freeze integrator when saturated and
-  // error pushes further into saturation.
+  // integral action pushes further into saturation.
   if (params_.anti_windup && clamped_u != raw_u) {
-    const bool pushing_high = (raw_u > params_.u_max) && (error > 0.0);
-    const bool pushing_low = (raw_u < params_.u_min) && (error < 0.0);
+    const double i_drive = params_.ki * error;
+    const bool pushing_high = (raw_u > params_.u_max) && (i_drive > 0.0);
+    const bool pushing_low = (raw_u < params_.u_min) && (i_drive < 0.0);
     if (!pushing_high && !pushing_low) {
       integral_error_ = candidate_integral;
     }
@@ -63,7 +78,10 @@ double PID::ApplyControl(double error, double d_error, double dt) {
 }
 
 double PID::Compute(double state, double derivative, double dt) {
-  const double step_dt = dt > 0.0 ? dt : params_.dt;
+  const double step_dt = (dt == -1.0) ? params_.dt : dt;
+  if (!std::isfinite(step_dt) || step_dt <= 0.0) {
+    throw std::invalid_argument("PID dt must be finite and > 0");
+  }
   const double error = setpoint_.state - state;
   const double d_error = setpoint_.derivative - derivative;
   previous_state_ = state;
@@ -72,9 +90,9 @@ double PID::Compute(double state, double derivative, double dt) {
 }
 
 double PID::ComputeFromState(double state, double dt) {
-  const double step_dt = dt > 0.0 ? dt : params_.dt;
-  if (step_dt <= 0.0) {
-    throw std::invalid_argument("PID dt must be > 0");
+  const double step_dt = (dt == -1.0) ? params_.dt : dt;
+  if (!std::isfinite(step_dt) || step_dt <= 0.0) {
+    throw std::invalid_argument("PID dt must be finite and > 0");
   }
   double state_derivative = 0.0;
   if (has_previous_state_) {
@@ -127,6 +145,10 @@ void StateFeedbackPolicy::SetTrajectory(std::vector<double> t,
   detail::CheckPositive(nu, "nu");
 
   for (size_t i = 0; i < t.size(); ++i) {
+    if (!std::isfinite(t[i])) {
+      throw std::invalid_argument(
+          "StateFeedbackPolicy time grid entries must be finite");
+    }
     if (i > 0 && t[i] < t[i - 1]) {
       throw std::invalid_argument(
           "StateFeedbackPolicy time grid must be non-decreasing");
@@ -158,6 +180,9 @@ void StateFeedbackPolicy::SetTimeStep(int idx, double t,
   if (idx < 0 || idx >= num_steps_) {
     throw std::out_of_range("StateFeedbackPolicy step index out of range");
   }
+  if (!std::isfinite(t)) {
+    throw std::invalid_argument("StateFeedbackPolicy time must be finite");
+  }
   detail::CheckSize(x_ref, nx_, "x_ref");
   detail::CheckSize(u_ff, nu_, "u_ff");
   detail::CheckShape(K, nu_, nx_, "K");
@@ -171,6 +196,10 @@ void StateFeedbackPolicy::Evaluate(double t, const ConstVectorRef& x,
                                    VectorRef u) const {
   if (num_steps_ <= 0) {
     throw std::runtime_error("StateFeedbackPolicy is uninitialized");
+  }
+  if (!std::isfinite(t)) {
+    throw std::invalid_argument(
+        "StateFeedbackPolicy evaluation time must be finite");
   }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
@@ -188,6 +217,9 @@ void StateFeedbackPolicy::Evaluate(double t, const ConstVectorRef& x,
 
   auto upper = std::ranges::upper_bound(t_, t);
   const auto idx_hi = static_cast<size_t>(std::distance(t_.begin(), upper));
+  if (idx_hi == 0 || idx_hi >= t_.size()) {
+    throw std::runtime_error("StateFeedbackPolicy time grid is invalid");
+  }
   const size_t idx_lo = idx_hi - 1;
 
   if (interp_ == InterpolationType::kZeroOrderHold ||

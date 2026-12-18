@@ -9,7 +9,7 @@ namespace ct {
 
 namespace {
 
-void SymmetrizeHessian(MatrixRef H) { H = 0.5 * (H + H.transpose()); }
+void SymmetrizeHessian(MatrixRef H) { detail::SymmetrizeInPlace(H); }
 
 }  // namespace
 
@@ -101,6 +101,26 @@ CostModel CostModel::Composite(int nx, int nu) {
   return m;
 }
 
+void CostModel::UpgradeQuadraticToComposite() {
+  if (!x_ref_traj_.empty() || !u_ref_traj_.empty()) {
+    throw std::logic_error(
+        "Cannot upgrade CostModel with SetTrajectoryReference() to Composite; "
+        "use CostTerm::QuadraticTimeVarying");
+  }
+  const Matrix P_opt = has_cross_term_ ? P_mat_ : Matrix();
+  CostTerm stage_base = CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_default_,
+                                            u_ref_default_, P_opt, Matrix());
+  CostTerm term_base = CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_terminal_,
+                                           u_ref_default_, P_opt, Qf_mat_);
+  is_quadratic_ = false;
+  is_composite_ = true;
+  Resize(nx_, nu_, 0);
+  stage_terms_.push_back(ActiveTerm{.term = std::move(stage_base),
+                                    .activation = TimeActivation::Constant()});
+  terminal_terms_.push_back(ActiveTerm{
+      .term = std::move(term_base), .activation = TimeActivation::Constant()});
+}
+
 void CostModel::AddStageTerm(CostTerm term, TimeActivation activation) {
   if (!is_composite_) {
     if (nx_ <= 0 || nu_ <= 0) {
@@ -109,19 +129,7 @@ void CostModel::AddStageTerm(CostTerm term, TimeActivation activation) {
           "AddStageTerm");
     }
     if (is_quadratic_) {
-      CostTerm base_term =
-          CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_default_, u_ref_default_,
-                              has_cross_term_ ? P_mat_ : Matrix(), Qf_mat_);
-      is_quadratic_ = false;
-      is_composite_ = true;
-      Resize(nx_, nu_, 0);
-      stage_terms_.push_back(ActiveTerm{
-          .term = base_term, .activation = TimeActivation::Constant()});
-      stage_terms_.push_back(ActiveTerm{
-          .term = base_term, .activation = TimeActivation::Constant()});
-      terminal_terms_.push_back(
-          ActiveTerm{.term = std::move(base_term),
-                     .activation = TimeActivation::Constant()});
+      UpgradeQuadraticToComposite();
     } else {
       throw std::runtime_error(
           "Cannot add composite terms to CostModel::Custom");
@@ -145,15 +153,7 @@ void CostModel::AddTerminalTerm(CostTerm term, TimeActivation activation) {
           "AddTerminalTerm");
     }
     if (is_quadratic_) {
-      CostTerm base_term =
-          CostTerm::Quadratic(Q_mat_, R_mat_, x_ref_default_, u_ref_default_,
-                              has_cross_term_ ? P_mat_ : Matrix(), Qf_mat_);
-      is_quadratic_ = false;
-      is_composite_ = true;
-      Resize(nx_, nu_, 0);
-      terminal_terms_.push_back(
-          ActiveTerm{.term = std::move(base_term),
-                     .activation = TimeActivation::Constant()});
+      UpgradeQuadraticToComposite();
     } else {
       throw std::runtime_error(
           "Cannot add composite terms to CostModel::Custom");
@@ -551,21 +551,35 @@ ILQR::ILQR(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt,
 void ILQR::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
                      double dt, const Options& opts) {
   detail::CheckPositive(horizon, "horizon");
-  if (dt <= 0.0) {
-    throw std::invalid_argument("ILQR dt must be > 0");
+  if (!std::isfinite(dt) || dt <= 0.0) {
+    throw std::invalid_argument("ILQR dt must be finite and > 0");
   }
   if (dynamics.nx() != cost.nx() || dynamics.nu() != cost.nu()) {
     throw std::invalid_argument(
         "ILQR dynamics and cost dimensions do not match");
   }
+  SetOptions(opts);
   dynamics_ = std::move(dynamics);
   cost_ = std::move(cost);
   horizon_ = horizon;
   dt_ = dt;
   nx_ = dynamics_.nx();
   nu_ = dynamics_.nu();
-  opts_ = opts;
+  constraints_.Clear();
   AllocateWorkspace();
+}
+
+void ILQR::ResizeConstraintWorkspace() {
+  if (horizon_ <= 0) {
+    return;
+  }
+  const int max_ng = constraints_.max_ng();
+  if (nx_ > 0 && nu_ > 0) {
+    constraints_.Resize(nx_, nu_, horizon_);
+  }
+  lq_prob_.Resize(nx_, nu_, horizon_, max_ng);
+  lq_solver_.Resize(nx_, nu_, horizon_, max_ng);
+  lq_solver_.ResetWarmStart();
 }
 
 void ILQR::AllocateWorkspace() {
@@ -600,6 +614,25 @@ void ILQR::AllocateWorkspace() {
 }
 
 void ILQR::SetOptions(const Options& opts) {
+  if (opts.max_iterations <= 0 || !(opts.cost_tolerance >= 0.0) ||
+      !std::isfinite(opts.cost_tolerance) || !(opts.step_tolerance >= 0.0) ||
+      !std::isfinite(opts.step_tolerance) ||
+      !(opts.line_search_min_alpha > 0.0) ||
+      !std::isfinite(opts.line_search_min_alpha) ||
+      !(opts.line_search_decay > 0.0) || !(opts.line_search_decay < 1.0) ||
+      !(opts.lm_init > 0.0) || !std::isfinite(opts.lm_init) ||
+      !(opts.lm_factor > 1.0) || !std::isfinite(opts.lm_factor) ||
+      !(opts.lm_max >= opts.lm_init) || !std::isfinite(opts.lm_max) ||
+      !(opts.constraint_tolerance >= 0.0) ||
+      !std::isfinite(opts.constraint_tolerance) || !(opts.al_rho_init > 0.0) ||
+      !std::isfinite(opts.al_rho_init) || !(opts.al_rho_factor >= 1.0) ||
+      !std::isfinite(opts.al_rho_factor) ||
+      !(opts.al_rho_max >= opts.al_rho_init) ||
+      !std::isfinite(opts.al_rho_max) || opts.al_max_outer_iters <= 0 ||
+      opts.hpipm_max_iter <= 0 || !(opts.hpipm_tol > 0.0) ||
+      !std::isfinite(opts.hpipm_tol)) {
+    throw std::invalid_argument("Invalid ILQR solver options");
+  }
   opts_ = opts;
   auto lq_opts = lq_solver_.options();
   lq_opts.backend = opts_.qp_backend;
@@ -611,8 +644,7 @@ void ILQR::SetOptions(const Options& opts) {
 
 void ILQR::SetInputBounds(const ConstVectorRef& u_lb,
                           const ConstVectorRef& u_ub) {
-  detail::CheckSize(u_lb, nu_, "u_lb");
-  detail::CheckSize(u_ub, nu_, "u_ub");
+  detail::CheckBounds(u_lb, u_ub, nu_, "u");
   u_lb_ = u_lb;
   u_ub_ = u_ub;
   has_u_bounds_ = true;
@@ -620,8 +652,7 @@ void ILQR::SetInputBounds(const ConstVectorRef& u_lb,
 
 void ILQR::SetStateBounds(const ConstVectorRef& x_lb,
                           const ConstVectorRef& x_ub) {
-  detail::CheckSize(x_lb, nx_, "x_lb");
-  detail::CheckSize(x_ub, nx_, "x_ub");
+  detail::CheckBounds(x_lb, x_ub, nx_, "x");
   x_lb_ = x_lb;
   x_ub_ = x_ub;
   has_x_bounds_ = true;
@@ -639,9 +670,7 @@ void ILQR::AddPathConstraint(int ng, StageConstraintFn eval_fn,
                              StageConstraintJacFn jac_fn, double fd_eps) {
   constraints_.AddPathConstraint(ng, std::move(eval_fn), lb, ub,
                                  std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void ILQR::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
@@ -651,16 +680,12 @@ void ILQR::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
                                  double fd_eps) {
   constraints_.AddTerminalConstraint(ng, std::move(eval_fn), lb, ub,
                                      std::move(jac_fn), fd_eps);
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void ILQR::ClearConstraints() {
   constraints_.Clear();
-  if (horizon_ > 0) {
-    AllocateWorkspace();
-  }
+  ResizeConstraintWorkspace();
 }
 
 void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
@@ -686,7 +711,7 @@ void ILQR::SetConstantInitialGuess(const ConstVectorRef& u_init) {
 // receding-horizon MPC warm-starting, duplicating the final control on the
 // newly exposed tail steps, and shifts HPIPM primal/dual caches in lockstep.
 void ILQR::ShiftWarmStart(int shift_steps) {
-  if (shift_steps <= 0) {
+  if (horizon_ <= 0 || shift_steps <= 0) {
     return;
   }
   lq_solver_.ShiftWarmStart(shift_steps);
@@ -794,7 +819,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   const bool has_nl = !constraints_.empty();
   const bool use_direct_qp =
       has_nl && LQOCSolver::HasHpipmSupport() &&
-      (opts_.qp_backend != LQOCSolver::Backend::kRiccati);
+      (opts_.qp_backend != LQOCSolver::Backend::kRiccati) &&
+      (opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati);
   const int outer_iters =
       (has_nl && !use_direct_qp) ? std::max(1, opts_.al_max_outer_iters) : 1;
 
@@ -824,9 +850,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   int total_iters = 0;
 
   for (int outer = 0; outer < outer_iters; ++outer) {
-    bool force_al_step = has_nl && !use_direct_qp;
-
     for (int iter = 0; iter < opts_.max_iterations; ++iter) {
+      bool force_al_step = has_nl && !use_direct_qp;
       // --- Phase 1: Linearize dynamics and quadraticize costs along x_nom ---
       // Because x_nom_ is obtained from forward integration, shooting defects
       // vanish (b_k = 0). Box bounds are shifted to perturbation coords:
@@ -930,31 +955,39 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         max_du = std::max(max_du, lq_sol_.du[k].lpNorm<Eigen::Infinity>());
       }
       res.final_step_norm = max_du;
-      if (max_du < opts_.step_tolerance && viol_box <= 1e-6 &&
-          viol_nl <= opts_.constraint_tolerance) {
-        res.converged = true;
-        res.iterations = total_iters;
-        break;
+      const double feas_box_tol = opts_.constraint_tolerance;
+      if (max_du < opts_.step_tolerance && viol_box <= feas_box_tol) {
+        if (viol_nl <= opts_.constraint_tolerance) {
+          res.converged = true;
+          res.iterations = total_iters;
+          break;
+        }
+        if (!use_direct_qp && force_al_step) {
+          res.iterations = total_iters;
+          break;
+        }
       }
 
       // --- Phase 3: Backtracking line search on nonlinear rollout ---
       // Select acceptance criterion: exact scalar cost when
       // unconstrained/u-bounded, or L1/AL merit (cost + penalty * violation)
       // when state/path constrained.
-      constexpr double kStatePenalty = 1e4;
+      const double state_penalty = std::max(1e4, 1e-2 * std::abs(cost_nom));
       const double al_nom = force_al_step
                                 ? constraints_.EvaluateAugmentedLagrangian(
                                       t0, dt_, al_rho, x_nom_, u_nom_)
                                 : 0.0;
+      const double f_nom = cost_nom + al_nom;
       const double merit_nom =
-          cost_nom + (force_al_step ? (al_nom + kStatePenalty * viol_box)
-                                    : (kStatePenalty * (viol_box + viol_nl)));
+          cost_nom + (force_al_step ? (al_nom + state_penalty * viol_box)
+                                    : (state_penalty * (viol_box + viol_nl)));
 
       bool accepted = false;
-      double alpha = 1.0;
       double best_cost = cost_nom;
+      double best_al = al_nom;
       double best_viol_box = viol_box;
       double best_viol_nl = viol_nl;
+      double alpha = 1.0;
       while (alpha >= opts_.line_search_min_alpha) {
         const double cost_try = RolloutCandidate(x0, t0, alpha);
         if (std::isfinite(cost_try)) {
@@ -969,14 +1002,15 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                               : 0.0;
             const double merit_try =
                 cost_try + (force_al_step
-                                ? (al_try + kStatePenalty * vb_try)
-                                : (kStatePenalty * (vb_try + vnl_try)));
+                                ? (al_try + state_penalty * vb_try)
+                                : (state_penalty * (vb_try + vnl_try)));
             const bool improved = (has_x_bounds_ || has_nl)
                                       ? (merit_try < merit_nom)
                                       : (cost_try < cost_nom);
             if (improved) {
               accepted = true;
               best_cost = cost_try;
+              best_al = al_try;
               best_viol_box = vb_try;
               best_viol_nl = vnl_try;
               break;
@@ -991,8 +1025,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       if (accepted) {
         x_nom_.swap(x_try_);
         u_nom_.swap(u_try_);
+        const double f_best = best_cost + best_al;
         const double rel_improv =
-            (cost_nom - best_cost) / std::max(1.0, std::abs(cost_nom));
+            (f_nom - f_best) / std::max(1.0, std::abs(f_nom));
         cost_nom = best_cost;
         viol_box = best_viol_box;
         viol_nl = best_viol_nl;
@@ -1006,14 +1041,16 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           lm_reg = (decayed < lm_floor) ? 0.0 : decayed;
         }
 
+        const bool inner_feas_ok =
+            viol_box <= feas_box_tol && viol_nl <= opts_.constraint_tolerance;
         const bool tol_hit =
-            force_al_step
-                ? (std::abs(rel_improv) < opts_.cost_tolerance && max_du < 1e-2)
+            (!use_direct_qp && force_al_step)
+                ? (std::abs(rel_improv) < opts_.cost_tolerance &&
+                   viol_box <= feas_box_tol && max_du < 1e-2)
                 : (rel_improv >= 0.0 && rel_improv < opts_.cost_tolerance &&
-                   viol_box <= 1e-6 && viol_nl <= opts_.constraint_tolerance);
+                   inner_feas_ok);
         if (tol_hit) {
-          if (!has_nl ||
-              (viol_box <= 1e-6 && viol_nl <= opts_.constraint_tolerance)) {
+          if (!has_nl || inner_feas_ok) {
             res.converged = true;
           }
           break;
@@ -1029,7 +1066,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     }
 
     if (!has_nl || res.converged ||
-        (viol_box <= 1e-6 && viol_nl <= opts_.constraint_tolerance)) {
+        (viol_box <= opts_.constraint_tolerance &&
+         viol_nl <= opts_.constraint_tolerance)) {
       break;
     }
     // Outer AL update: shift multipliers lambda += rho * violation and grow

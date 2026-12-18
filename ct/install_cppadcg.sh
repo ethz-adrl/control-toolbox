@@ -44,8 +44,8 @@ if [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
     cmake_prefix_list="$(brew --prefix llvm);${cmake_prefix_list}"
   fi
 elif [[ "${INSTALL_LLVM}" == "1" ]] && command -v apt-get >/dev/null 2>&1; then
-  DEBIAN_FRONTEND=noninteractive ${SUDO_SYS} apt-get update
-  DEBIAN_FRONTEND=noninteractive ${SUDO_SYS} apt-get install -y llvm
+  ${SUDO_SYS:+${SUDO_SYS} env }DEBIAN_FRONTEND=noninteractive apt-get update
+  ${SUDO_SYS:+${SUDO_SYS} env }DEBIAN_FRONTEND=noninteractive apt-get install -y llvm
 fi
 
 jobs="$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 2)"

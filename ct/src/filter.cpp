@@ -22,8 +22,8 @@ void ExtendedKalmanFilter::Configure(
     throw std::invalid_argument("ExtendedKalmanFilter requires h_fn");
   }
   detail::CheckPositive(ny, "ny");
-  if (fd_eps <= 0.0) {
-    throw std::invalid_argument("fd_eps must be > 0");
+  if (!std::isfinite(fd_eps) || fd_eps <= 0.0) {
+    throw std::invalid_argument("fd_eps must be finite and > 0");
   }
 
   nx_ = dynamics.nx();
@@ -101,7 +101,7 @@ const Vector& ExtendedKalmanFilter::Predict(double t, const ConstVectorRef& u) {
   tmp_nx_nx_.noalias() = A_ * P_;
   P_.noalias() = tmp_nx_nx_ * A_.transpose();
   P_ += Q_;
-  P_ = 0.5 * (P_ + P_.transpose());
+  detail::SymmetrizeInPlace(P_);
   return x_;
 }
 
@@ -116,7 +116,7 @@ bool ExtendedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
   tmp_ny_nx_.noalias() = H_ * P_;
   S_.noalias() = tmp_ny_nx_ * H_.transpose();
   S_ += R_;
-  S_ = 0.5 * (S_ + S_.transpose());
+  detail::SymmetrizeInPlace(S_);
 
   s_llt_.compute(S_);
   if (s_llt_.info() != Eigen::Success) {
@@ -136,7 +136,7 @@ bool ExtendedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
   P_.noalias() = tmp_nx_nx_ * I_KH_.transpose();
   tmp_nx_ny_.noalias() = K_ * R_;
   P_.noalias() += tmp_nx_ny_ * K_.transpose();
-  P_ = 0.5 * (P_ + P_.transpose());
+  detail::SymmetrizeInPlace(P_);
   return true;
 }
 
@@ -190,24 +190,26 @@ void UnscentedKalmanFilter::Configure(
   x_ = x0;
   P_ = 0.5 * (P0 + P0.transpose());
 
-  if (opts_.alpha <= 0.0) {
-    throw std::invalid_argument("UKF alpha must be > 0");
+  if (!std::isfinite(opts_.alpha) || opts_.alpha <= 0.0 ||
+      !std::isfinite(opts_.kappa) || !std::isfinite(opts_.beta)) {
+    throw std::invalid_argument(
+        "UKF alpha must be finite and > 0; beta/kappa must be finite");
   }
   // Scaled Unscented Transform (Wan & van der Merwe):
-  //   lambda = alpha^2 (nx + kappa) - nx,  gamma = sqrt(nx + lambda)
-  //   w_m[0] = lambda / (nx + lambda),     w_c[0] = w_m[0] + (1 - alpha^2 +
-  //   beta)
+  //   scale_sum = nx + kappa, denom = alpha^2 * (nx + kappa)
+  //   gamma = alpha * sqrt(nx + kappa), w_m[0] = 1 - nx / denom
   const auto d_nx = static_cast<double>(nx_);
-  const double lambda = opts_.alpha * opts_.alpha * (d_nx + opts_.kappa) - d_nx;
-  const double denom = d_nx + lambda;
-  if (denom <= 0.0) {
+  const double scale_sum = d_nx + opts_.kappa;
+  const double denom = opts_.alpha * opts_.alpha * scale_sum;
+  if (!std::isfinite(scale_sum) || scale_sum <= 0.0 || !std::isfinite(denom) ||
+      denom <= 0.0) {
     throw std::invalid_argument("UKF scaling (nx + kappa) must be > 0");
   }
-  gamma_ = std::sqrt(denom);
+  gamma_ = opts_.alpha * std::sqrt(scale_sum);
 
   w_mean_.resize(n_sigma_);
   w_cov_.resize(n_sigma_);
-  w_mean_(0) = lambda / denom;
+  w_mean_(0) = 1.0 - d_nx / denom;
   w_cov_(0) = w_mean_(0) + (1.0 - opts_.alpha * opts_.alpha + opts_.beta);
   const double w_tail = 0.5 / denom;
   for (int i = 1; i < n_sigma_; ++i) {
@@ -282,7 +284,7 @@ const Vector& UnscentedKalmanFilter::Predict(double t,
     dx_.noalias() = sigma_x_.col(i) - x_;
     P_.noalias() += w_cov_(i) * (dx_ * dx_.transpose());
   }
-  P_ = 0.5 * (P_ + P_.transpose());
+  detail::SymmetrizeInPlace(P_);
   return x_;
 }
 
@@ -308,7 +310,7 @@ bool UnscentedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
     S_.noalias() += w_cov_(i) * (dy_ * dy_.transpose());
     P_xy_.noalias() += w_cov_(i) * (dx_ * dy_.transpose());
   }
-  S_ = 0.5 * (S_ + S_.transpose());
+  detail::SymmetrizeInPlace(S_);
 
   s_llt_.compute(S_);
   if (s_llt_.info() != Eigen::Success) {
@@ -322,7 +324,7 @@ bool UnscentedKalmanFilter::TryUpdate(double t, const ConstVectorRef& y) {
   x_.noalias() += K_ * innov_;
   tmp_nx_ny_.noalias() = K_ * S_;
   P_.noalias() -= tmp_nx_ny_ * K_.transpose();
-  P_ = 0.5 * (P_ + P_.transpose());
+  detail::SymmetrizeInPlace(P_);
   return true;
 }
 
@@ -351,42 +353,47 @@ bool SteadyStateKalmanFilter::Configure(const ConstMatrixRef& A,
                                         const ConstMatrixRef& R,
                                         const ConstVectorRef& x0) {
   detail::CheckSquare(A, "A");
-  nx_ = static_cast<int>(A.rows());
-  nu_ = static_cast<int>(B.cols());
-  ny_ = static_cast<int>(C.rows());
-  detail::CheckPositive(nu_, "nu");
-  detail::CheckPositive(ny_, "ny");
-  detail::CheckShape(B, nx_, nu_, "B");
-  detail::CheckShape(C, ny_, nx_, "C");
-  detail::CheckShape(Q, nx_, nx_, "Q");
-  detail::CheckShape(R, ny_, ny_, "R");
-  detail::CheckSize(x0, nx_, "x0");
+  const int nx = static_cast<int>(A.rows());
+  const int nu = static_cast<int>(B.cols());
+  const int ny = static_cast<int>(C.rows());
+  detail::CheckPositive(nu, "nu");
+  detail::CheckPositive(ny, "ny");
+  detail::CheckShape(B, nx, nu, "B");
+  detail::CheckShape(C, ny, nx, "C");
+  detail::CheckShape(Q, nx, nx, "Q");
+  detail::CheckShape(R, ny, ny, "R");
+  detail::CheckSize(x0, nx, "x0");
 
-  A_ = A;
-  B_ = B;
-  C_ = C;
-  x_ = x0;
-  x_next_.resize(nx_);
-  innov_.resize(ny_);
-  P_.resize(nx_, nx_);
-  Matrix K_T(ny_, nx_);
+  Matrix P_new(nx, nx);
+  Matrix K_T(ny, nx);
 
   // Kalman-LQR duality: solve DARE on (A^T, C^T, Q, R) for steady-state
   // prediction covariance P, then form measurement-update gain K = P C^T (R + C
-  // P C^T)^-1.
-  DARE dare(nx_, ny_);
-  if (!dare.Solve(A.transpose(), C.transpose(), Q, R, K_T, P_)) {
+  // P C^T)^-1. Commit state only after DARE and Cholesky both succeed.
+  DARE dare(nx, ny);
+  if (!dare.Solve(A.transpose(), C.transpose(), Q, R, K_T, P_new)) {
     return false;
   }
-  Matrix S = R + C * P_ * C.transpose();
-  S = 0.5 * (S + S.transpose());
+  Matrix S = R + C * P_new * C.transpose();
+  detail::SymmetrizeInPlace(S);
   Eigen::LLT<Matrix> s_llt(S);
   if (s_llt.info() != Eigen::Success) {
     return false;
   }
-  Matrix C_P = C * P_;
+  Matrix C_P = C * P_new;
   s_llt.solveInPlace(C_P);
+
+  nx_ = nx;
+  nu_ = nu;
+  ny_ = ny;
+  A_ = A;
+  B_ = B;
+  C_ = C;
+  P_ = std::move(P_new);
   K_ = C_P.transpose();
+  x_ = x0;
+  x_next_.resize(nx_);
+  innov_.resize(ny_);
   return true;
 }
 
@@ -461,14 +468,14 @@ void DisturbanceObserver::Configure(
   state->nom_dynamics = std::move(dynamics);
   state->nom_h_fn = std::move(h_fn);
   state->nom_dh_dx_fn = std::move(dh_dx_fn);
+  state->Q_x = Q_x;
+  state->Q_d = Q_d;
+  state->R = R;
+  state->fd_eps = fd_eps;
   state->u_eff.resize(nu);
   state->A_nom.resize(nx, nx);
   state->B_nom.resize(nx, nu);
   state->H_nom.resize(ny, nx);
-
-  impl_ = state;
-  x_est_.resize(nx);
-  d_est_.resize(nd);
 
   Matrix Q_aug = Matrix::Zero(na, na);
   Q_aug.topLeftCorner(nx, nx) = Q_x;
@@ -534,9 +541,42 @@ void DisturbanceObserver::Configure(
     };
   }
 
-  ekf_.Configure(std::move(aug_dyn), ny, std::move(aug_h), Q_aug, R, xi0, P0,
-                 std::move(aug_dh), fd_eps);
+  ExtendedKalmanFilter next_ekf;
+  next_ekf.Configure(std::move(aug_dyn), ny, std::move(aug_h), Q_aug, R, xi0,
+                     P0, std::move(aug_dh), fd_eps);
+
+  impl_ = std::move(state);
+  ekf_ = std::move(next_ekf);
+  x_est_.resize(nx);
+  d_est_.resize(nd);
   SyncViews();
+}
+
+DisturbanceObserver::DisturbanceObserver(const DisturbanceObserver& other) {
+  *this = other;
+}
+
+DisturbanceObserver& DisturbanceObserver::operator=(
+    const DisturbanceObserver& other) {
+  if (this == &other) {
+    return *this;
+  }
+  if (!other.impl_) {
+    impl_.reset();
+    ekf_ = other.ekf_;
+    x_est_ = other.x_est_;
+    d_est_ = other.d_est_;
+    return *this;
+  }
+  const int nx = other.impl_->nx;
+  const int nd = other.impl_->nd;
+  const Vector xi_cur = other.ekf_.state();
+  Configure(other.impl_->nom_dynamics, other.impl_->ny, other.impl_->nom_h_fn,
+            other.impl_->Q_x, other.impl_->Q_d, other.impl_->R, xi_cur.head(nx),
+            xi_cur.tail(nd), other.ekf_.covariance(), other.impl_->mode,
+            other.impl_->Bd, other.impl_->nom_dh_dx_fn, other.impl_->gamma,
+            other.impl_->fd_eps);
+  return *this;
 }
 
 void DisturbanceObserver::ConfigureLinear(
@@ -631,12 +671,19 @@ double QuantizationNoise::Apply(double value, std::size_t channel) {
   if (channel >= rest_.size()) {
     rest_.resize(channel + 1, 0.0);
   }
+  if (!std::isfinite(value)) {
+    throw std::invalid_argument("QuantizationNoise input value must be finite");
+  }
   const double current = value + rest_[channel];
   const double ratio = current / interval_;
   const double n_quants =
       (method_ == Method::kFloor) ? std::floor(ratio) : std::round(ratio);
   const double output = n_quants * interval_;
-  rest_[channel] = current - output;
+  const double rem = current - output;
+  if (!std::isfinite(output) || !std::isfinite(rem)) {
+    throw std::overflow_error("QuantizationNoise arithmetic overflow");
+  }
+  rest_[channel] = rem;
   return output + bias_;
 }
 

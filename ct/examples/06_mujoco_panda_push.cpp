@@ -283,15 +283,15 @@ void WriteCsvHeader(std::ofstream& csv) {
 }
 
 void WriteCsvRow(std::ofstream& csv, const ct::MuJoCoDynamics& mj,
-                 const std::array<int, 8>& link_ids, double t,
-                 const ct::Vector& x, const ct::Vector& ref,
+                 const Config& cfg, const std::array<int, 8>& link_ids,
+                 double t, const ct::Vector& x, const ct::Vector& ref,
                  const ct::Vector& p_ee, bool pushing, bool ob_hit,
                  double grad_norm, double solve_ms) {
   const ct::Vector q = x.head(mj.nq());
-  csv << std::setprecision(7) << t << "," << q(7) << "," << q(8) << ","
-      << ref(0) << "," << ref(1) << "," << p_ee(0) << "," << p_ee(1) << ","
-      << p_ee(2) << "," << (pushing ? 1 : 0) << "," << (ob_hit ? 1 : 0) << ","
-      << grad_norm << "," << solve_ms;
+  csv << std::setprecision(7) << t << "," << (cfg.crate_x0 + q(7)) << ","
+      << (cfg.crate_y0 + q(8)) << "," << ref(0) << "," << ref(1) << ","
+      << p_ee(0) << "," << p_ee(1) << "," << p_ee(2) << "," << (pushing ? 1 : 0)
+      << "," << (ob_hit ? 1 : 0) << "," << grad_norm << "," << solve_ms;
   for (int l = 0; l <= 7; ++l) {
     const ct::Vector pl =
         mj.BodyPosition(q, link_ids[static_cast<std::size_t>(l)]);
@@ -511,12 +511,14 @@ int main(int argc, char** argv) {
   x_nom.head(mj.nq()) = q0;
   cost.AddStageTerm(ct::CostTerm::Quadratic(Q_reg, R_reg, x_nom, u_grav));
 
-  // 3. Configure GnmsMPC with Panda torque bounds and parallel
-  // mjd_transitionFD.
-  ct::GNMS::Options opts = ct::GnmsMPC::DefaultOptions();
+  // 3. Configure GnmsMPC with Panda torque bounds, Funnel globalization, and
+  // parallel mjd_transitionFD.
+  ct::GNMS::Options opts = ct::GNMS::Options::Mpc();
   opts.max_iterations = cfg.mpc_max_iters;
   opts.num_threads = cfg.num_threads;
-  opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+  opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                        ? ct::LQOCSolver::Backend::kHpipm
+                        : ct::LQOCSolver::Backend::kAuto;
   opts.lm_init = 1e-2;
 
   ct::GnmsMPC mpc(dyn, cost, cfg.horizon, cfg.dt, opts);
@@ -531,6 +533,10 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   if (!csv_path.empty()) {
     csv.open(csv_path);
+    if (!csv.is_open()) {
+      std::cerr << "Failed to open CSV output: " << csv_path << "\n";
+      return 1;
+    }
     WriteCsvHeader(csv);
   }
 
@@ -584,7 +590,7 @@ int main(int argc, char** argv) {
       ref_abs(0) += cfg.crate_x0;
       ref_abs(1) += cfg.crate_y0;
       const ct::Vector p_ee = mj.BodyPosition(x.head(mj.nq()), ee_id);
-      WriteCsvRow(csv, mj, link_ids, t, x, ref_abs, p_ee, pushing, ob_hit,
+      WriteCsvRow(csv, mj, cfg, link_ids, t, x, ref_abs, p_ee, pushing, ob_hit,
                   grad_norm, step_ms);
     }
 
@@ -607,7 +613,9 @@ int main(int argc, char** argv) {
             << " min_clearance=" << min_clearance << " m\n"
             << "  avg_mpc_step=" << std::setprecision(2) << avg_ms << " ms\n";
 
-  if (goal_err > 0.06 || push_steps == 0 || max_crate_grad <= 1e-4) {
+  // Allow 1 crate diameter (0.09 m) across AVX2/NEON FP trajectories.
+  if (goal_err > 0.09 || push_steps == 0 || max_crate_grad <= 1e-4 ||
+      obstacle_hits > 0) {
     return 1;
   }
   return 0;

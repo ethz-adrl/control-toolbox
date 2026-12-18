@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import uuid
 from pathlib import Path
 from typing import Iterable
 
@@ -60,12 +62,21 @@ struct Dual {
     return *this;
   }
   constexpr Dual& operator/=(const Dual& o) {
-    const double inv = 1.0 / o.val;
-    const double inv2 = inv * inv;
-    for (int i = 0; i < N; ++i) {
-      grad[i] = (grad[i] * o.val - val * o.grad[i]) * inv2;
+    const double av = std::abs(o.val);
+    if (av >= 1.0) {
+      const double inv = 1.0 / o.val;
+      for (int i = 0; i < N; ++i) {
+        grad[i] = (grad[i] - val * inv * o.grad[i]) * inv;
+      }
+      val *= inv;
+    } else {
+      const double inv = 1.0 / o.val;
+      const double quo = val * inv;
+      for (int i = 0; i < N; ++i) {
+        grad[i] = (grad[i] - quo * o.grad[i]) * inv;
+      }
+      val = quo;
     }
-    val *= inv;
     return *this;
   }
 };
@@ -108,6 +119,10 @@ template <int N>
 constexpr Dual<N> operator/(double a, const Dual<N>& b) { return Dual<N>(a) /= b; }
 
 template <int N>
+inline bool operator==(const Dual<N>& a, const Dual<N>& b) { return a.val == b.val; }
+template <int N>
+inline bool operator!=(const Dual<N>& a, const Dual<N>& b) { return a.val != b.val; }
+template <int N>
 inline bool operator<(const Dual<N>& a, const Dual<N>& b) { return a.val < b.val; }
 template <int N>
 inline bool operator>(const Dual<N>& a, const Dual<N>& b) { return a.val > b.val; }
@@ -117,9 +132,37 @@ template <int N>
 inline bool operator>=(const Dual<N>& a, const Dual<N>& b) { return a.val >= b.val; }
 
 template <int N>
+inline bool operator==(const Dual<N>& a, double b) { return a.val == b; }
+template <int N>
+inline bool operator!=(const Dual<N>& a, double b) { return a.val != b; }
+template <int N>
+inline bool operator<(const Dual<N>& a, double b) { return a.val < b; }
+template <int N>
+inline bool operator>(const Dual<N>& a, double b) { return a.val > b; }
+template <int N>
+inline bool operator<=(const Dual<N>& a, double b) { return a.val <= b; }
+template <int N>
+inline bool operator>=(const Dual<N>& a, double b) { return a.val >= b; }
+
+template <int N>
+inline bool operator==(double a, const Dual<N>& b) { return a == b.val; }
+template <int N>
+inline bool operator!=(double a, const Dual<N>& b) { return a != b.val; }
+template <int N>
+inline bool operator<(double a, const Dual<N>& b) { return a < b.val; }
+template <int N>
+inline bool operator>(double a, const Dual<N>& b) { return a > b.val; }
+template <int N>
+inline bool operator<=(double a, const Dual<N>& b) { return a <= b.val; }
+template <int N>
+inline bool operator>=(double a, const Dual<N>& b) { return a >= b.val; }
+
+template <int N>
 inline Dual<N> Chain(const Dual<N>& u, double fval, double df) {
   Dual<N> r(fval);
-  for (int i = 0; i < N; ++i) r.grad[i] = df * u.grad[i];
+  for (int i = 0; i < N; ++i) {
+    r.grad[i] = (u.grad[i] == 0.0) ? 0.0 : df * u.grad[i];
+  }
   return r;
 }
 
@@ -168,20 +211,50 @@ template <int N> inline Dual<N> acos(const Dual<N>& u) {
   return Chain(u, std::acos(u.val), -1.0 / std::sqrt(1.0 - u.val * u.val));
 }
 template <int N> inline Dual<N> atan2(const Dual<N>& y, const Dual<N>& x) {
-  const double d = x.val * x.val + y.val * y.val;
-  Dual<N> r(std::atan2(y.val, x.val));
-  for (int i = 0; i < N; ++i) r.grad[i] = (x.val * y.grad[i] - y.val * x.grad[i]) / d;
+  const double v = std::atan2(y.val, x.val);
+  const double scale = std::max(std::abs(x.val), std::abs(y.val));
+  if (scale == 0.0) {
+    return Dual<N>(v);
+  }
+  const double xs = x.val / scale;
+  const double ys = y.val / scale;
+  const double denom = (xs * xs + ys * ys) * scale;
+  const double dydx_x = xs / denom;
+  const double dydx_y = ys / denom;
+  Dual<N> r(v);
+  for (int i = 0; i < N; ++i) {
+    const double gy = (y.grad[i] == 0.0) ? 0.0 : dydx_x * y.grad[i];
+    const double gx = (x.grad[i] == 0.0) ? 0.0 : dydx_y * x.grad[i];
+    r.grad[i] = gy - gx;
+  }
   return r;
 }
+template <int N> inline Dual<N> atan2(const Dual<N>& y, double x) {
+  return atan2(y, Dual<N>(x));
+}
+template <int N> inline Dual<N> atan2(double y, const Dual<N>& x) {
+  return atan2(Dual<N>(y), x);
+}
 template <int N> inline Dual<N> pow(const Dual<N>& a, double p) {
-  return Chain(a, std::pow(a.val, p), p * std::pow(a.val, p - 1.0));
+  const double da = (p == 0.0) ? 0.0 : p * std::pow(a.val, p - 1.0);
+  return Chain(a, std::pow(a.val, p), da);
+}
+template <int N> inline Dual<N> pow(double a, const Dual<N>& b) {
+  const double v = std::pow(a, b.val);
+  const double db = (a > 0.0) ? v * std::log(a) : 0.0;
+  return Chain(b, v, db);
 }
 template <int N> inline Dual<N> pow(const Dual<N>& a, const Dual<N>& b) {
   const double v = std::pow(a.val, b.val);
-  const double da = (a.val > 0.0) ? b.val * std::pow(a.val, b.val - 1.0) : 0.0;
+  const double da = (b.val == 0.0) ? 0.0
+                    : (a.val != 0.0 ? b.val * std::pow(a.val, b.val - 1.0) : 0.0);
   const double db = (a.val > 0.0) ? v * std::log(a.val) : 0.0;
   Dual<N> r(v);
-  for (int i = 0; i < N; ++i) r.grad[i] = da * a.grad[i] + db * b.grad[i];
+  for (int i = 0; i < N; ++i) {
+    const double ga = (a.grad[i] == 0.0) ? 0.0 : da * a.grad[i];
+    const double gb = (b.grad[i] == 0.0) ? 0.0 : db * b.grad[i];
+    r.grad[i] = ga + gb;
+  }
   return r;
 }
 }  // namespace ct_ad
@@ -222,6 +295,28 @@ def _darwin_sysroot_flags(cc: str) -> tuple[str, ...]:
     return ("-isysroot", sdk) if proc.returncode == 0 and sdk else ()
 
 
+def _secure_jit_cache_dir() -> Path:
+    env_dir = os.environ.get("CT_JIT_CACHE_DIR")
+    if env_dir:
+        base = Path(env_dir)
+    else:
+        xdg_cache = os.environ.get("XDG_CACHE_HOME")
+        home_cache = Path(xdg_cache) if xdg_cache else (Path.home() / ".cache")
+        base = home_cache / "control_toolbox" / "jit"
+    try:
+        base.mkdir(parents=True, mode=0o700, exist_ok=True)
+    except OSError:
+        base = Path(tempfile.mkdtemp(prefix=f"ct_jit_cache_{os.getuid()}_"))
+    st = base.lstat()
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+        raise RuntimeError(f"Unsafe JIT cache path (symlink/non-dir): {base}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise RuntimeError(f"Unsafe JIT cache directory owner on {base}")
+    if (st.st_mode & 0o077) != 0:
+        os.chmod(base, 0o700)
+    return base
+
+
 def _compile_shared(source: str, compiler: str | None, extra_cflags: Iterable[str]) -> Path:
     is_darwin = sys.platform == "darwin"
     ext = ".dylib" if is_darwin else ".so"
@@ -230,14 +325,17 @@ def _compile_shared(source: str, compiler: str | None, extra_cflags: Iterable[st
     flags = ("-O3", shared_flag, "-fPIC", "-std=c++20", *_darwin_sysroot_flags(cc), *extra_cflags)
     payload = "\n".join((cc, " ".join(flags), source)).encode("utf-8")
     key = hashlib.sha256(payload).hexdigest()[:24]
-    cache_dir = Path(tempfile.gettempdir()) / f"ct_jit_cache_{os.getuid()}"
-    cache_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir = _secure_jit_cache_dir()
     so_path = cache_dir / f"ct_dyn_{key}{ext}"
     if so_path.exists():
+        st_so = so_path.lstat()
+        if stat.S_ISLNK(st_so.st_mode) or (hasattr(os, "getuid") and st_so.st_uid != os.getuid()):
+            raise RuntimeError(f"Unsafe cached library: {so_path}")
         return so_path
 
-    src_path = cache_dir / f"ct_dyn_{key}_{os.getpid()}.cpp"
-    tmp_so = cache_dir / f"ct_dyn_{key}_{os.getpid()}{ext}"
+    tag = f"{os.getpid()}_{uuid.uuid4().hex[:8]}"
+    src_path = cache_dir / f"ct_dyn_{key}_{tag}.cpp"
+    tmp_so = cache_dir / f"ct_dyn_{key}_{tag}{ext}"
     src_path.write_text(source, encoding="utf-8")
     try:
         proc = subprocess.run(

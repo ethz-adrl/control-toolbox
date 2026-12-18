@@ -6,6 +6,10 @@ include(CMakePackageConfigHelpers)
 
 option(CT_MODELS_BUILD_TESTS "Build ct_models unit tests" ${BUILD_TESTS})
 
+if(NOT TARGET ct::ct)
+  find_package(ct REQUIRED HINTS "${CMAKE_CURRENT_LIST_DIR}/..")
+endif()
+
 add_library(ct_models INTERFACE)
 add_library(ct::models ALIAS ct_models)
 set_target_properties(ct_models PROPERTIES EXPORT_NAME models)
@@ -64,6 +68,21 @@ if(CT_MODELS_BUILD_TESTS)
   if(TARGET ct_mujoco)
     target_compile_definitions(ct_models_test PRIVATE CT_USE_MUJOCO)
     target_link_libraries(ct_models_test PRIVATE ct::mujoco)
+    find_package(mujoco QUIET)
+    if(TARGET mujoco::mujoco)
+      target_link_libraries(ct_models_test PRIVATE mujoco::mujoco)
+    elseif(CT_MUJOCO_INCLUDE_DIR AND
+           NOT CT_MUJOCO_INCLUDE_DIR MATCHES "\\.framework$")
+      target_include_directories(ct_models_test SYSTEM PRIVATE
+                                 "${CT_MUJOCO_INCLUDE_DIR}")
+    else()
+      find_path(_CT_MODELS_MJ_INC NAMES mujoco/mujoco.h
+                HINTS /opt/mujoco PATH_SUFFIXES include)
+      if(_CT_MODELS_MJ_INC)
+        target_include_directories(ct_models_test SYSTEM PRIVATE
+                                   "${_CT_MODELS_MJ_INC}")
+      endif()
+    endif()
   endif()
   if(COMMAND ct_apply_strict_compile_options)
     ct_apply_strict_compile_options(ct_models_test)

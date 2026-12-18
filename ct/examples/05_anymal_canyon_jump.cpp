@@ -157,6 +157,9 @@ void WriteAnymalCsv(const std::string& path, double dt,
   const int N = static_cast<int>(u_traj.size());
   std::vector<int> vis_ids;
   std::ofstream out(path);
+  if (!out.is_open()) {
+    throw std::runtime_error("Failed to open CSV output: " + path);
+  }
   out << std::setprecision(7) << "t,px,py,pz,qx,qy,qz,qw";
   for (int i = 0; i < nu; ++i) out << ",q" << i;
   for (int i = 0; i < nu; ++i) out << ",u" << i;
@@ -394,7 +397,9 @@ int main(int argc, char** argv) {
     opts.num_threads = cfg.num_threads;
     opts.lm_init = 1e-2;
     opts.merit_penalty_init = 20.0;
-    opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+    opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                          ? ct::LQOCSolver::Backend::kHpipm
+                          : ct::LQOCSolver::Backend::kAuto;
     opts.hpipm_max_iter = 80;
     opts.hpipm_tol = 1e-5;
 
