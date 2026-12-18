@@ -753,6 +753,7 @@ class CtDmsTNLP final : public Ipopt::TNLP {
     return true;
   }
 
+ public:
   void finalize_solution(Ipopt::SolverReturn status, Ipopt::Index /*n*/,
                          const Ipopt::Number* x, const Ipopt::Number* /*z_L*/,
                          const Ipopt::Number* /*z_U*/, Ipopt::Index m,
