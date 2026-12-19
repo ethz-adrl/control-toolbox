@@ -4,6 +4,8 @@ Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and e
 
 > **Supported Platforms:** **Ubuntu 22.04 / 24.04 LTS** (`x86_64`, `aarch64`) and **macOS 15+ / OS X** (`arm64` Apple Silicon & Intel Homebrew) — full native support for AppleClang, BLASFEO/HPIPM, IPOPT, Pinocchio v3, MuJoCo (`mujoco.framework`), CTest/ASan, `ct-solve`, and Python `ct.compile_ode`. See [Quick Start](#dependencies-ubuntu-22042404-lts--macos-15).
 >
+> **Original Paper:** Giftthaler et al., *"The Control Toolbox — An Open-Source C++ Library for Robotics, Optimal and Model Predictive Control,"* IEEE SIMPAR 2018 ([arXiv:1801.04290](https://arxiv.org/abs/1801.04290)) — see [How to Cite](#how-to-cite).
+>
 > **For AI coding agents:** See [AGENTS.md](AGENTS.md), [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md), and [llms.txt](llms.txt).
 
 ## Examples
@@ -189,4 +191,20 @@ u0, res = mpc.step(0.0, x0)
 ./build/ct/ct/ct_bench_integrators
 ./build/ct/ct/ct_bench_gnms_globalization
 ./build/ct/ct_ex_05_anymal_canyon
+```
+
+## How to Cite
+
+If you use the Control Toolbox in academic work, please cite the original CT paper:
+
+- Markus Giftthaler, Michael Neunert, Markus Stäuble, and Jonas Buchli, *"The Control Toolbox — An Open-Source C++ Library for Robotics, Optimal and Model Predictive Control,"* **2018 IEEE International Conference on Simulation, Modeling, and Programming for Autonomous Robots (SIMPAR)**, pp. 123–129 (Best Student Paper Award, [arXiv:1801.04290](https://arxiv.org/abs/1801.04290)).
+
+```bibtex
+@article{adrlCT,
+  title={The control toolbox -- An open-source C++ library for robotics, optimal and model predictive control},
+  author={Markus Giftthaler and Michael Neunert and Markus St{\"a}uble and Jonas Buchli},
+  journal={2018 IEEE International Conference on Simulation, Modeling, and Programming for Autonomous Robots (SIMPAR)},
+  year={2018},
+  pages={123-129}
+}
 ```
