@@ -7,10 +7,12 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 
 namespace ct {
 
@@ -22,6 +24,65 @@ using RowMajorMatrix =
     Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
 
 std::atomic<std::uint64_t> g_next_mj_store_id{1};
+std::once_flag g_mj_warning_once;
+
+void SilenceMujocoWarning(const char* /*msg*/) {}
+
+// Suppresses MuJoCo C stdout/stderr chatter during divergent search trials.
+void EnsureMujocoWarningHook() {
+  std::call_once(g_mj_warning_once, []() {
+    mju_user_warning = &SilenceMujocoWarning;
+  });
+}
+
+void MapQuatTangentCols(const double* q_wxyz, const RowMajorMatrix& jac_v,
+                        int dadr, int qadr, MatrixRef J_out) {
+  const double qw = q_wxyz[0];
+  const double qx = q_wxyz[1];
+  const double qy = q_wxyz[2];
+  const double qz = q_wxyz[3];
+  const double qn2 = std::max(qw * qw + qx * qx + qy * qy + qz * qz, 1e-24);
+  const double scale = 2.0 / qn2;
+  // Maps Euclidean d(qw, qx, qy, qz) to MuJoCo body-frame tangent angles.
+  Eigen::Matrix<double, 3, 4> H_mj;
+  H_mj << -qx, qw, qz, -qy, -qy, -qz, qw, qx, -qz, qy, -qx, qw;
+  J_out.block<3, 4>(0, qadr).noalias() =
+      jac_v.block<3, 3>(0, dadr) * (scale * H_mj);
+}
+
+void MapVelJacobianToQpos(const mjModel* m, const double* qpos,
+                          const RowMajorMatrix& jac_v, MatrixRef J_out) {
+  J_out.setZero();
+  if (m->nq == m->nv) {
+    J_out.leftCols(m->nv) = jac_v;
+    return;
+  }
+  for (int j = 0; j < m->njnt; ++j) {
+    const int jtype = m->jnt_type[j];
+    const int qadr = m->jnt_qposadr[j];
+    const int dadr = m->jnt_dofadr[j];
+    if (jtype == mjJNT_HINGE || jtype == mjJNT_SLIDE) {
+      J_out.col(qadr) = jac_v.col(dadr);
+    } else if (jtype == mjJNT_BALL) {
+      MapQuatTangentCols(qpos + qadr, jac_v, dadr, qadr, J_out);
+    } else if (jtype == mjJNT_FREE) {
+      J_out.block<3, 3>(0, qadr) = jac_v.block<3, 3>(0, dadr);
+      MapQuatTangentCols(qpos + qadr + 3, jac_v, dadr + 3, qadr + 3, J_out);
+    }
+  }
+}
+
+void ReadWorldFrameKinematics(const mjData* d, bool is_site, int id,
+                              VectorRef p, MatrixRef* R_out) {
+  const mjtNum* pos_ptr = is_site ? d->site_xpos : d->xpos;
+  p << pos_ptr[3 * id + 0], pos_ptr[3 * id + 1], pos_ptr[3 * id + 2];
+  if (R_out) {
+    const mjtNum* mat_ptr = is_site ? d->site_xmat : d->xmat;
+    const Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>> r_rm(
+        mat_ptr + 9 * id);
+    *R_out = r_rm;
+  }
+}
 
 }  // namespace
 
@@ -43,6 +104,7 @@ struct MuJoCoDynamics::Impl {
     RowMajorMatrix A_rm;
     RowMajorMatrix B_rm;
     RowMajorMatrix jacp_rm;
+    RowMajorMatrix jacr_rm;
     FiniteDiffLinearizer fd;
     Vector x_pert;
     Vector y_plus;
@@ -114,6 +176,7 @@ struct MuJoCoDynamics::Impl {
         fresh->A_rm.resize(ndx, ndx);
         fresh->B_rm.resize(ndx, nu);
         fresh->jacp_rm.resize(3, static_cast<int>(model->nv));
+        fresh->jacr_rm.resize(3, static_cast<int>(model->nv));
         if (nu > 0) {
           fresh->fd.Resize(nx, nu, nx);
         } else {
@@ -134,6 +197,7 @@ struct MuJoCoDynamics::Impl {
 
 MuJoCoDynamics::MuJoCoDynamics(std::shared_ptr<Impl> impl)
     : impl_(std::move(impl)) {
+  EnsureMujocoWarningHook();
   const mjModel* m = impl_->model.get();
   nq_ = static_cast<int>(m->nq);
   nv_ = static_cast<int>(m->nv);
@@ -217,6 +281,7 @@ MuJoCoDynamics& MuJoCoDynamics::operator=(const MuJoCoDynamics& other) {
 }
 
 MuJoCoDynamics MuJoCoDynamics::FromXmlString(const std::string& xml) {
+  EnsureMujocoWarningHook();
   std::array<char, 1024> err{};
   mjSpec* spec = mj_parseXMLString(xml.c_str(), nullptr, err.data(),
                                    static_cast<int>(err.size()));
@@ -240,6 +305,7 @@ MuJoCoDynamics MuJoCoDynamics::FromXmlString(const std::string& xml) {
 }
 
 MuJoCoDynamics MuJoCoDynamics::FromXmlPath(const std::string& path) {
+  EnsureMujocoWarningHook();
   std::array<char, 1024> err{};
   mjModel* raw_model = mj_loadXML(path.c_str(), nullptr, err.data(),
                                   static_cast<int>(err.size()));
@@ -254,6 +320,7 @@ MuJoCoDynamics MuJoCoDynamics::FromXmlPath(const std::string& path) {
 }
 
 MuJoCoDynamics MuJoCoDynamics::FromSpec(mjSpec* spec) {
+  EnsureMujocoWarningHook();
   if (!spec) {
     throw std::invalid_argument("MuJoCoDynamics::FromSpec: spec is null");
   }
@@ -313,8 +380,18 @@ void MuJoCoDynamics::Step(double t, const ConstVectorRef& x,
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
   detail::CheckSize(x_next, nx_, "x_next");
+  constexpr double kMaxSafeAbs = 1e8;
+  if (!x.allFinite() || !u.allFinite() ||
+      x.cwiseAbs().maxCoeff() > kMaxSafeAbs ||
+      (nu_ > 0 && u.cwiseAbs().maxCoeff() > kMaxSafeAbs)) {
+    x_next.setConstant(std::numeric_limits<double>::quiet_NaN());
+    return;
+  }
   auto& ws = impl_->Workspace();
   mj_setState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.data->qpos);
+  }
   if (std::isfinite(t)) {
     ws.data->time = t;
   }
@@ -326,6 +403,9 @@ void MuJoCoDynamics::Step(double t, const ConstVectorRef& x,
     mj_step(impl_->model.get(), ws.data.get());
   }
   mj_getState(impl_->model.get(), ws.data.get(), x_next.data(), kStateSig);
+  if (!x_next.allFinite()) {
+    x_next.setConstant(std::numeric_limits<double>::quiet_NaN());
+  }
 }
 
 void MuJoCoDynamics::Linearize(double t, const ConstVectorRef& x,
@@ -419,6 +499,18 @@ DiscreteDynamics MuJoCoDynamics::AsDiscreteDynamics(int substeps, double eps) {
           eps};
 }
 
+double MuJoCoDynamics::TotalMass() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const mjModel* m = impl_->model.get();
+  double mass = 0.0;
+  for (int i = 1; i < m->nbody; ++i) {
+    mass += m->body_mass[i];
+  }
+  return mass;
+}
+
 int MuJoCoDynamics::BodyId(const std::string& body_name) const {
   if (!impl_ || !impl_->model) {
     throw std::logic_error("MuJoCoDynamics is unconfigured");
@@ -426,6 +518,17 @@ int MuJoCoDynamics::BodyId(const std::string& body_name) const {
   const int id = mj_name2id(impl_->model.get(), mjOBJ_BODY, body_name.c_str());
   if (id < 0) {
     throw std::invalid_argument("Unknown MuJoCo body: " + body_name);
+  }
+  return id;
+}
+
+int MuJoCoDynamics::SiteId(const std::string& site_name) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const int id = mj_name2id(impl_->model.get(), mjOBJ_SITE, site_name.c_str());
+  if (id < 0) {
+    throw std::invalid_argument("Unknown MuJoCo site: " + site_name);
   }
   return id;
 }
@@ -441,11 +544,54 @@ Vector MuJoCoDynamics::BodyPosition(const ConstVectorRef& q,
   }
   auto& ws = impl_->Workspace();
   std::copy_n(q.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.query_data->qpos);
+  }
   mj_kinematics(impl_->model.get(), ws.query_data.get());
   Vector p(3);
-  p << ws.query_data->xpos[3 * body_id + 0],
-      ws.query_data->xpos[3 * body_id + 1],
-      ws.query_data->xpos[3 * body_id + 2];
+  ReadWorldFrameKinematics(ws.query_data.get(), false, body_id, VectorRef(p),
+                           nullptr);
+  return p;
+}
+
+void MuJoCoDynamics::BodyPose(const ConstVectorRef& q, int body_id, VectorRef p,
+                              MatrixRef R) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  detail::CheckSize(q, nq_, "q");
+  detail::CheckSize(p, 3, "p");
+  detail::CheckShape(R, 3, 3, "R");
+  if (body_id < 0 || body_id >= impl_->model->nbody) {
+    throw std::out_of_range("MuJoCo body_id out of range");
+  }
+  auto& ws = impl_->Workspace();
+  std::copy_n(q.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.query_data->qpos);
+  }
+  mj_kinematics(impl_->model.get(), ws.query_data.get());
+  ReadWorldFrameKinematics(ws.query_data.get(), false, body_id, p, &R);
+}
+
+Vector MuJoCoDynamics::SitePosition(const ConstVectorRef& q,
+                                    int site_id) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  detail::CheckSize(q, nq_, "q");
+  if (site_id < 0 || site_id >= impl_->model->nsite) {
+    throw std::out_of_range("MuJoCo site_id out of range");
+  }
+  auto& ws = impl_->Workspace();
+  std::copy_n(q.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.query_data->qpos);
+  }
+  mj_kinematics(impl_->model.get(), ws.query_data.get());
+  Vector p(3);
+  ReadWorldFrameKinematics(ws.query_data.get(), true, site_id, VectorRef(p),
+                           nullptr);
   return p;
 }
 
@@ -458,24 +604,74 @@ void MuJoCoDynamics::BodyPositionAndJacobian(const ConstVectorRef& x,
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(p, 3, "p");
   detail::CheckShape(J_pos, 3, nx_, "J_pos");
-  if (nq_ != nv_) {
-    throw std::logic_error(
-        "BodyPositionAndJacobian requires nq == nv (tangent == configuration)");
-  }
   if (body_id < 0 || body_id >= impl_->model->nbody) {
     throw std::out_of_range("MuJoCo body_id out of range");
   }
   auto& ws = impl_->Workspace();
   std::copy_n(x.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.query_data->qpos);
+  }
   mj_kinematics(impl_->model.get(), ws.query_data.get());
   mj_comPos(impl_->model.get(), ws.query_data.get());
-  p << ws.query_data->xpos[3 * body_id + 0],
-      ws.query_data->xpos[3 * body_id + 1],
-      ws.query_data->xpos[3 * body_id + 2];
+  ReadWorldFrameKinematics(ws.query_data.get(), false, body_id, p, nullptr);
   mj_jacBody(impl_->model.get(), ws.query_data.get(), ws.jacp_rm.data(),
              nullptr, body_id);
-  J_pos.setZero();
-  J_pos.leftCols(nv_) = ws.jacp_rm;
+  MapVelJacobianToQpos(impl_->model.get(), x.data(), ws.jacp_rm, J_pos);
+}
+
+void MuJoCoDynamics::BodyPoseAndJacobian(const ConstVectorRef& x, int body_id,
+                                         VectorRef p, MatrixRef R,
+                                         MatrixRef J_pos,
+                                         MatrixRef J_rot) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  detail::CheckSize(x, nx_, "x");
+  detail::CheckSize(p, 3, "p");
+  detail::CheckShape(R, 3, 3, "R");
+  detail::CheckShape(J_pos, 3, nx_, "J_pos");
+  detail::CheckShape(J_rot, 3, nx_, "J_rot");
+  if (body_id < 0 || body_id >= impl_->model->nbody) {
+    throw std::out_of_range("MuJoCo body_id out of range");
+  }
+  auto& ws = impl_->Workspace();
+  std::copy_n(x.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.query_data->qpos);
+  }
+  mj_kinematics(impl_->model.get(), ws.query_data.get());
+  mj_comPos(impl_->model.get(), ws.query_data.get());
+  ReadWorldFrameKinematics(ws.query_data.get(), false, body_id, p, &R);
+  mj_jacBody(impl_->model.get(), ws.query_data.get(), ws.jacp_rm.data(),
+             ws.jacr_rm.data(), body_id);
+  MapVelJacobianToQpos(impl_->model.get(), x.data(), ws.jacp_rm, J_pos);
+  MapVelJacobianToQpos(impl_->model.get(), x.data(), ws.jacr_rm, J_rot);
+}
+
+void MuJoCoDynamics::SitePositionAndJacobian(const ConstVectorRef& x,
+                                             int site_id, VectorRef p,
+                                             MatrixRef J_pos) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  detail::CheckSize(x, nx_, "x");
+  detail::CheckSize(p, 3, "p");
+  detail::CheckShape(J_pos, 3, nx_, "J_pos");
+  if (site_id < 0 || site_id >= impl_->model->nsite) {
+    throw std::out_of_range("MuJoCo site_id out of range");
+  }
+  auto& ws = impl_->Workspace();
+  std::copy_n(x.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.query_data->qpos);
+  }
+  mj_kinematics(impl_->model.get(), ws.query_data.get());
+  mj_comPos(impl_->model.get(), ws.query_data.get());
+  ReadWorldFrameKinematics(ws.query_data.get(), true, site_id, p, nullptr);
+  mj_jacSite(impl_->model.get(), ws.query_data.get(), ws.jacp_rm.data(),
+             nullptr, site_id);
+  MapVelJacobianToQpos(impl_->model.get(), x.data(), ws.jacp_rm, J_pos);
 }
 
 CostTerm MuJoCoDynamics::CreateBodyPositionCost(
@@ -503,6 +699,71 @@ CostTerm MuJoCoDynamics::CreateBodyPositionTimeVaryingCost(
   MuJoCoDynamics copy = *this;
   auto fn = [copy, bid](const ConstVectorRef& x, VectorRef p, MatrixRef J_pos) {
     copy.BodyPositionAndJacobian(x, bid, p, J_pos);
+  };
+  return CostTerm::TaskSpacePositionTimeVarying(nx_, nu_, std::move(fn), Q_pos,
+                                                std::move(ref_fn), Qf_pos);
+}
+
+CostTerm MuJoCoDynamics::CreateBodyPoseCost(
+    const std::string& body_name, const ConstMatrixRef& Q_pos,
+    const ConstMatrixRef& Q_rot, const ConstVectorRef& p_ref,
+    const ConstMatrixRef& R_ref, const ConstMatrixRef& Qf_pos,
+    const ConstMatrixRef& Qf_rot) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const int bid = BodyId(body_name);
+  MuJoCoDynamics copy = *this;
+  auto fn = [copy, bid](const ConstVectorRef& x, VectorRef p, MatrixRef R,
+                        MatrixRef J_pos, MatrixRef J_rot) {
+    copy.BodyPoseAndJacobian(x, bid, p, R, J_pos, J_rot);
+  };
+  return CostTerm::TaskSpacePose(nx_, nu_, std::move(fn), Q_pos, Q_rot, p_ref,
+                                 R_ref, Qf_pos, Qf_rot);
+}
+
+CostTerm MuJoCoDynamics::CreateBodyPoseTimeVaryingCost(
+    const std::string& body_name, const ConstMatrixRef& Q_pos,
+    const ConstMatrixRef& Q_rot, CostTerm::TaskPoseRefFn ref_fn,
+    const ConstMatrixRef& Qf_pos, const ConstMatrixRef& Qf_rot) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const int bid = BodyId(body_name);
+  MuJoCoDynamics copy = *this;
+  auto fn = [copy, bid](const ConstVectorRef& x, VectorRef p, MatrixRef R,
+                        MatrixRef J_pos, MatrixRef J_rot) {
+    copy.BodyPoseAndJacobian(x, bid, p, R, J_pos, J_rot);
+  };
+  return CostTerm::TaskSpacePoseTimeVarying(
+      nx_, nu_, std::move(fn), Q_pos, Q_rot, std::move(ref_fn), Qf_pos, Qf_rot);
+}
+
+CostTerm MuJoCoDynamics::CreateSitePositionCost(
+    const std::string& site_name, const ConstMatrixRef& Q_pos,
+    const ConstVectorRef& p_ref, const ConstMatrixRef& Qf_pos) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const int sid = SiteId(site_name);
+  MuJoCoDynamics copy = *this;
+  auto fn = [copy, sid](const ConstVectorRef& x, VectorRef p, MatrixRef J_pos) {
+    copy.SitePositionAndJacobian(x, sid, p, J_pos);
+  };
+  return CostTerm::TaskSpacePosition(nx_, nu_, std::move(fn), Q_pos, p_ref,
+                                     Qf_pos);
+}
+
+CostTerm MuJoCoDynamics::CreateSitePositionTimeVaryingCost(
+    const std::string& site_name, const ConstMatrixRef& Q_pos,
+    CostTerm::TaskPosRefFn ref_fn, const ConstMatrixRef& Qf_pos) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const int sid = SiteId(site_name);
+  MuJoCoDynamics copy = *this;
+  auto fn = [copy, sid](const ConstVectorRef& x, VectorRef p, MatrixRef J_pos) {
+    copy.SitePositionAndJacobian(x, sid, p, J_pos);
   };
   return CostTerm::TaskSpacePositionTimeVarying(nx_, nu_, std::move(fn), Q_pos,
                                                 std::move(ref_fn), Qf_pos);

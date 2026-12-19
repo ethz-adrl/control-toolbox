@@ -2321,7 +2321,139 @@ NB_MODULE(_ct, m) {
           "t"_a, "x"_a, "u"_a, "eps"_a = 1e-6, "centered"_a = true,
           "substeps"_a = 1)
       .def("as_discrete_dynamics", &ct::MuJoCoDynamics::AsDiscreteDynamics,
-           "substeps"_a = 1, "eps"_a = 1e-6);
+           "substeps"_a = 1, "eps"_a = 1e-6)
+      .def_prop_ro("total_mass", &ct::MuJoCoDynamics::TotalMass)
+      .def("body_id", &ct::MuJoCoDynamics::BodyId, "body_name"_a)
+      .def("site_id", &ct::MuJoCoDynamics::SiteId, "site_name"_a)
+      .def("body_position", &ct::MuJoCoDynamics::BodyPosition, "q"_a,
+           "body_id"_a)
+      .def(
+          "body_pose",
+          [](const ct::MuJoCoDynamics& self, const ct::Vector& q, int body_id) {
+            ct::Vector p(3);
+            ct::Matrix R(3, 3);
+            self.BodyPose(q, body_id, ct::VectorRef(p), ct::MatrixRef(R));
+            return std::make_pair(p, R);
+          },
+          "q"_a, "body_id"_a)
+      .def("site_position", &ct::MuJoCoDynamics::SitePosition, "q"_a,
+           "site_id"_a)
+      .def(
+          "body_position_and_jacobian",
+          [](const ct::MuJoCoDynamics& self, const ct::Vector& x, int body_id) {
+            ct::Vector p(3);
+            ct::Matrix J(3, self.nx());
+            self.BodyPositionAndJacobian(x, body_id, ct::VectorRef(p),
+                                         ct::MatrixRef(J));
+            return std::make_pair(p, J);
+          },
+          "x"_a, "body_id"_a)
+      .def(
+          "body_pose_and_jacobian",
+          [](const ct::MuJoCoDynamics& self, const ct::Vector& x, int body_id) {
+            ct::Vector p(3);
+            ct::Matrix R(3, 3);
+            ct::Matrix J_pos(3, self.nx());
+            ct::Matrix J_rot(3, self.nx());
+            self.BodyPoseAndJacobian(x, body_id, ct::VectorRef(p),
+                                     ct::MatrixRef(R), ct::MatrixRef(J_pos),
+                                     ct::MatrixRef(J_rot));
+            return std::make_tuple(p, R, J_pos, J_rot);
+          },
+          "x"_a, "body_id"_a)
+      .def(
+          "site_position_and_jacobian",
+          [](const ct::MuJoCoDynamics& self, const ct::Vector& x, int site_id) {
+            ct::Vector p(3);
+            ct::Matrix J(3, self.nx());
+            self.SitePositionAndJacobian(x, site_id, ct::VectorRef(p),
+                                         ct::MatrixRef(J));
+            return std::make_pair(p, J);
+          },
+          "x"_a, "site_id"_a)
+      .def("create_body_position_cost",
+           &ct::MuJoCoDynamics::CreateBodyPositionCost, "body_name"_a,
+           "Q_pos"_a, "p_ref"_a, "Qf_pos"_a = ct::Matrix{})
+      .def(
+          "create_body_position_time_varying_cost",
+          [](const ct::MuJoCoDynamics& self, const std::string& body_name,
+             const ct::Matrix& Q_pos, nb::callable ref_fn,
+             const ct::Matrix& Qf_pos) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TaskPosRefFn cpp_ref =
+                [slot = std::move(slot)](double t, ct::VectorRef pr) {
+                  nb::gil_scoped_acquire gil;
+                  auto p_o =
+                      nb::cast<ct::Vector>(BorrowCallable(slot, "ref_fn")(t));
+                  ct::detail::CheckSize(p_o, 3, "ref_fn p_ref");
+                  pr = p_o;
+                };
+            nb::cast<ct::CostTerm&>(out) =
+                self.CreateBodyPositionTimeVaryingCost(
+                    body_name, Q_pos, std::move(cpp_ref), Qf_pos);
+            return out;
+          },
+          "body_name"_a, "Q_pos"_a, "ref_fn"_a, "Qf_pos"_a = ct::Matrix{})
+      .def("create_body_pose_cost", &ct::MuJoCoDynamics::CreateBodyPoseCost,
+           "body_name"_a, "Q_pos"_a, "Q_rot"_a, "p_ref"_a = ct::Vector{},
+           "R_ref"_a = ct::Matrix{}, "Qf_pos"_a = ct::Matrix{},
+           "Qf_rot"_a = ct::Matrix{})
+      .def(
+          "create_body_pose_time_varying_cost",
+          [](const ct::MuJoCoDynamics& self, const std::string& body_name,
+             const ct::Matrix& Q_pos, const ct::Matrix& Q_rot,
+             nb::callable ref_fn, const ct::Matrix& Qf_pos,
+             const ct::Matrix& Qf_rot) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TaskPoseRefFn cpp_ref =
+                [slot = std::move(slot)](double t, ct::VectorRef pr,
+                                         ct::MatrixRef Rr) {
+                  nb::gil_scoped_acquire gil;
+                  auto res = nb::cast<std::pair<ct::Vector, ct::Matrix>>(
+                      BorrowCallable(slot, "ref_fn")(t));
+                  ct::detail::CheckSize(res.first, 3, "ref_fn p_ref");
+                  ct::detail::CheckShape(res.second, 3, 3, "ref_fn R_ref");
+                  pr = res.first;
+                  Rr = res.second;
+                };
+            nb::cast<ct::CostTerm&>(out) = self.CreateBodyPoseTimeVaryingCost(
+                body_name, Q_pos, Q_rot, std::move(cpp_ref), Qf_pos, Qf_rot);
+            return out;
+          },
+          "body_name"_a, "Q_pos"_a, "Q_rot"_a, "ref_fn"_a,
+          "Qf_pos"_a = ct::Matrix{}, "Qf_rot"_a = ct::Matrix{})
+      .def("create_site_position_cost",
+           &ct::MuJoCoDynamics::CreateSitePositionCost, "site_name"_a,
+           "Q_pos"_a, "p_ref"_a, "Qf_pos"_a = ct::Matrix{})
+      .def(
+          "create_site_position_time_varying_cost",
+          [](const ct::MuJoCoDynamics& self, const std::string& site_name,
+             const ct::Matrix& Q_pos, nb::callable ref_fn,
+             const ct::Matrix& Qf_pos) {
+            nb::object out = nb::cast(ct::CostTerm{});
+            auto slot = AttachPyCallable(out, nb::object(ref_fn));
+            ct::CostTerm::TaskPosRefFn cpp_ref =
+                [slot = std::move(slot)](double t, ct::VectorRef pr) {
+                  nb::gil_scoped_acquire gil;
+                  auto p_o =
+                      nb::cast<ct::Vector>(BorrowCallable(slot, "ref_fn")(t));
+                  ct::detail::CheckSize(p_o, 3, "ref_fn p_ref");
+                  pr = p_o;
+                };
+            nb::cast<ct::CostTerm&>(out) =
+                self.CreateSitePositionTimeVaryingCost(
+                    site_name, Q_pos, std::move(cpp_ref), Qf_pos);
+            return out;
+          },
+          "site_name"_a, "Q_pos"_a, "ref_fn"_a, "Qf_pos"_a = ct::Matrix{})
+      .def("gravity_bias", &ct::MuJoCoDynamics::GravityBias, "q"_a)
+      .def("contact_count", &ct::MuJoCoDynamics::ContactCount)
+      .def("has_geom_contact", &ct::MuJoCoDynamics::HasGeomContact, "geom_a"_a,
+           "geom_b"_a)
+      .def("has_any_geom_contact", &ct::MuJoCoDynamics::HasAnyGeomContact,
+           "geom_name"_a);
 #else
   m.attr("HAS_MUJOCO") = false;
 #endif

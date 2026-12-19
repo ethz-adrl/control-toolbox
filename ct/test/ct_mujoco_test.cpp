@@ -245,5 +245,144 @@ TEST(MuJoCoBridgeTest, Issue226SafetyRk4QueryDataZeroActuatorAndThreadGc) {
   }
 }
 
+TEST(MuJoCoBridgeTest, FreeJointAndBallJointTaskSpaceJacobiansAndStepSafety) {
+  const char* kFreeAndBallXml = R"(
+    <mujoco>
+      <option timestep="0.02"/>
+      <worldbody>
+        <body name="base" pos="0 0 0.5">
+          <freejoint name="root"/>
+          <geom type="box" size="0.1 0.1 0.05" mass="2.0"/>
+          <body name="arm" pos="0.12 0 -0.04">
+            <joint name="shoulder" type="ball"/>
+            <geom type="capsule" fromto="0 0 0 0 0 -0.35" size="0.02" mass="0.4"/>
+            <site name="ee_site" pos="0 0 -0.35" size="0.02"/>
+          </body>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor name="fz" joint="root" gear="0 0 1 0 0 0"/>
+        <motor name="rx" joint="root" gear="0 0 0 1 0 0"/>
+        <motor name="ry" joint="root" gear="0 0 0 0 1 0"/>
+        <motor name="tx" joint="shoulder" gear="1 0 0"/>
+        <motor name="ty" joint="shoulder" gear="0 1 0"/>
+        <motor name="tz" joint="shoulder" gear="0 0 1"/>
+      </actuator>
+    </mujoco>
+  )";
+
+  auto mj = MuJoCoDynamics::FromXmlString(kFreeAndBallXml);
+  ASSERT_EQ(mj.nq(), 11);
+  ASSERT_EQ(mj.nv(), 9);
+  ASSERT_EQ(mj.nx(), 20);
+  ASSERT_EQ(mj.nu(), 6);
+  EXPECT_NEAR(mj.TotalMass(), 2.4, 1e-9);
+
+  // Test with deliberately non-unit quaternions to verify projection factor.
+  Vector x = Vector::Zero(mj.nx());
+  x << 0.1, -0.2, 0.65, 0.9, 0.25, -0.15, 0.3, 0.85, -0.2, 0.35, -0.1;
+  const int arm_id = mj.BodyId("arm");
+  const int ee_sid = mj.SiteId("ee_site");
+
+  Vector p_body(3), p_pose(3), p_site(3);
+  Matrix R_body(3, 3), J_body(3, mj.nx()), J_pose_p(3, mj.nx()),
+      J_pose_r(3, mj.nx()), J_site(3, mj.nx());
+  mj.BodyPositionAndJacobian(x, arm_id, VectorRef(p_body), MatrixRef(J_body));
+  mj.BodyPoseAndJacobian(x, arm_id, VectorRef(p_pose), MatrixRef(R_body),
+                         MatrixRef(J_pose_p), MatrixRef(J_pose_r));
+  mj.SitePositionAndJacobian(x, ee_sid, VectorRef(p_site), MatrixRef(J_site));
+
+  EXPECT_LT((p_body - p_pose).norm(), 1e-12);
+  EXPECT_LT((J_body - J_pose_p).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_LT((p_site - mj.SitePosition(x.head(mj.nq()), ee_sid)).norm(), 1e-12);
+
+  constexpr double kEps = 1e-6;
+  for (int i = 0; i < mj.nq(); ++i) {
+    Vector xp = x, xm = x;
+    xp(i) += kEps;
+    xm(i) -= kEps;
+    const Vector dp_body =
+        (mj.BodyPosition(xp.head(mj.nq()), arm_id) -
+         mj.BodyPosition(xm.head(mj.nq()), arm_id)) /
+        (2.0 * kEps);
+    const Vector dp_site =
+        (mj.SitePosition(xp.head(mj.nq()), ee_sid) -
+         mj.SitePosition(xm.head(mj.nq()), ee_sid)) /
+        (2.0 * kEps);
+    EXPECT_LT((J_body.col(i) - dp_body).norm(), 1e-6);
+    EXPECT_LT((J_site.col(i) - dp_site).norm(), 1e-6);
+
+    Vector p_plus(3), p_minus(3);
+    Matrix R_plus(3, 3), R_minus(3, 3);
+    mj.BodyPose(xp.head(mj.nq()), arm_id, VectorRef(p_plus), MatrixRef(R_plus));
+    mj.BodyPose(xm.head(mj.nq()), arm_id, VectorRef(p_minus),
+                MatrixRef(R_minus));
+    const Matrix dR_skew =
+        ((R_plus - R_minus) / (2.0 * kEps)) * R_body.transpose();
+    const Vector w_fd =
+        (Vector(3) << dR_skew(2, 1), dR_skew(0, 2), dR_skew(1, 0)).finished();
+    EXPECT_LT((J_pose_r.col(i) - w_fd).norm(), 1e-6);
+  }
+  EXPECT_LT(J_body.rightCols(mj.nv()).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_LT(J_site.rightCols(mj.nv()).cwiseAbs().maxCoeff(), 1e-12);
+
+  // Step safety: non-finite or diverging inputs yield NaN cleanly, while normal
+  // step normalizes quaternion length cleanly.
+  Vector xn(mj.nx());
+  Vector u_zero = Vector::Zero(mj.nu());
+  mj.Step(0.0, x, u_zero, xn);
+  EXPECT_TRUE(xn.allFinite());
+  EXPECT_NEAR(xn.segment<4>(3).norm(), 1.0, 1e-6);
+
+  Vector x_bad = x;
+  x_bad(0) = std::numeric_limits<double>::quiet_NaN();
+  mj.Step(0.0, x_bad, u_zero, xn);
+  EXPECT_FALSE(xn.allFinite());
+
+  Vector u_huge = Vector::Constant(mj.nu(), 1e10);
+  mj.Step(0.0, x, u_huge, xn);
+  EXPECT_FALSE(xn.allFinite());
+
+  // Multi-threaded GNMS solves freejoint + pose + site tracking end-to-end.
+  auto dyn = mj.AsDiscreteDynamics();
+  CostModel cost = CostModel::Composite(mj.nx(), mj.nu());
+  Vector p_goal(3);
+  p_goal << 0.27, 0.05, 0.198;
+  Vector p_base_ref(3);
+  p_base_ref << 0.0, 0.0, 0.55;
+  cost.AddStageTerm(mj.CreateBodyPoseCost(
+      "base", Matrix::Identity(3, 3) * 15.0, Matrix::Identity(3, 3) * 20.0,
+      p_base_ref, Matrix::Identity(3, 3), Matrix::Identity(3, 3) * 60.0,
+      Matrix::Identity(3, 3) * 60.0));
+  cost.AddStageTerm(mj.CreateSitePositionCost(
+      "ee_site", Matrix::Identity(3, 3) * 40.0, p_goal,
+      Matrix::Identity(3, 3) * 200.0));
+  Matrix Q_reg = Matrix::Zero(mj.nx(), mj.nx());
+  Q_reg.diagonal().tail(mj.nv()).setConstant(0.4);
+  Vector u_hover = Vector::Zero(mj.nu());
+  u_hover(0) = mj.TotalMass() * 9.81;
+  cost.AddStageTerm(CostTerm::Quadratic(
+      Q_reg, Matrix::Identity(mj.nu(), mj.nu()) * 0.01, Vector::Zero(mj.nx()),
+      u_hover));
+
+  Vector x_init = Vector::Zero(mj.nx());
+  x_init(2) = 0.55;
+  x_init(3) = 1.0;
+  x_init(7) = 1.0;
+  GNMS::Options opts;
+  opts.max_iterations = 25;
+  opts.num_threads = 2;
+  GNMS gnms(dyn, cost, 30, mj.timestep(), opts);
+  StateFeedbackPolicy pol;
+  const std::vector<Vector> x_warm(31, x_init);
+  const std::vector<Vector> u_warm(30, u_hover);
+  gnms.SetInitialGuess(x_warm, u_warm);
+  const auto res = gnms.Solve(x_init, pol);
+  EXPECT_TRUE(res.converged);
+  const Vector p_ee_end =
+      mj.SitePosition(gnms.x_trajectory().back().head(mj.nq()), ee_sid);
+  EXPECT_LT((p_ee_end - p_goal).norm(), 0.05);
+}
+
 }  // namespace
 }  // namespace ct
