@@ -2699,5 +2699,174 @@ TEST(CostModelTest, FeedforwardControlDerivativesAndIlqrStateBoxRecovery) {
   EXPECT_LT(res.final_cost, res.initial_cost);
 }
 
+TEST(IlqrParityTest, MultiThreadedMatchesSingleThreadedAndPropagatesExceptions) {
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -9.81 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+                    });
+  const double dt = 0.04;
+  const int N = 28;
+  DiscreteDynamics pend = rk4.AsDiscreteDynamics(dt, 2);
+
+  Matrix Q = Matrix::Zero(2, 2);
+  Q.diagonal() << 12.0, 1.2;
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  Matrix Qf = Q * 5.0;
+  CostModel cost = CostModel::Composite(2, 1);
+  cost.AddStageTerm(
+      CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1), Matrix(), Qf));
+  cost.AddTerminalTerm(
+      CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1), Matrix(), Qf));
+  Vector u_lb(1), u_ub(1);
+  u_lb << -7.0;
+  u_ub << 7.0;
+  cost.AddStageTerm(CostTerm::ControlBarrier(u_lb, u_ub, 4.0, 0.5, 0.2));
+
+  ILQR::Options bad_opts;
+  bad_opts.num_threads = 0;
+  EXPECT_THROW((void)ILQR(pend, cost, N, dt, bad_opts), std::invalid_argument);
+
+  ILQR::Options o1;
+  o1.num_threads = 1;
+  o1.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+  ILQR::Options o4 = o1;
+  o4.num_threads = 4;
+
+  ILQR s1(pend, cost, N, dt, o1);
+  ILQR s4(pend, cost, N, dt, o4);
+  s1.SetInputBounds(u_lb, u_ub);
+  s4.SetInputBounds(u_lb, u_ub);
+
+  Vector x0(2);
+  x0 << 1.1, -0.3;
+  StateFeedbackPolicy p1, p4;
+  const auto r1 = s1.Solve(x0, p1);
+  const auto r4 = s4.Solve(x0, p4);
+  EXPECT_TRUE(r1.converged);
+  EXPECT_TRUE(r4.converged);
+  EXPECT_EQ(r1.iterations, r4.iterations);
+  EXPECT_NEAR(r1.initial_cost, r4.initial_cost, 1e-12);
+  EXPECT_NEAR(r1.final_cost, r4.final_cost, 1e-11);
+  for (int k = 0; k < N; ++k) {
+    EXPECT_LT((s1.x_trajectory()[k] - s4.x_trajectory()[k]).norm(), 1e-10);
+    EXPECT_LT((s1.u_trajectory()[k] - s4.u_trajectory()[k]).norm(), 1e-10);
+    EXPECT_LT((s1.feedback_gains()[k] - s4.feedback_gains()[k]).norm(), 1e-9);
+  }
+  EXPECT_LT((s1.x_trajectory().back() - s4.x_trajectory().back()).norm(), 1e-10);
+
+  // Worker exception propagation from non-main thread.
+  int call_count = 0;
+  DiscreteDynamics bad_dyn(
+      2, 1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef xn) {
+        xn = x;
+      },
+      [&call_count](double t, const ConstVectorRef&, const ConstVectorRef&,
+                    MatrixRef A, MatrixRef B) {
+        ++call_count;
+        if (t > 0.25) {
+          throw std::runtime_error("ilqr_worker_boom");
+        }
+        A.setIdentity();
+        B.setZero();
+      });
+  ILQR::Options o3;
+  o3.num_threads = 3;
+  ILQR s_bad(bad_dyn, CostModel::Quadratic(Q, R, Qf), 12, 0.05, o3);
+  StateFeedbackPolicy p_bad;
+  EXPECT_THROW((void)s_bad.Solve(Vector::Zero(2), p_bad), std::runtime_error);
+}
+
+TEST(IlqrParityTest, ClosedLoopNominalRolloutStabilizesUnstableSystem) {
+  // Open-loop unstable upright inverted pendulum over T = 2.4s (exp(sqrt(9.81)*2.4) > 1800):
+  // open-loop rollout after a state perturbation diverges dramatically, while
+  // closed-loop single-shooting nominal rollout stays stabilized before iter 0.
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = 9.81 * std::sin(x(0)) - 0.05 * x(1) + u(0);
+                    });
+  const double dt = 0.04;
+  const int N = 60;
+  DiscreteDynamics inv_pend = rk4.AsDiscreteDynamics(dt, 2);
+
+  Matrix Q = Matrix::Zero(2, 2);
+  Q.diagonal() << 15.0, 1.5;
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  Matrix Qf = Matrix::Zero(2, 2);
+  Qf.diagonal() << 40.0, 4.0;
+  CostModel cost = CostModel::Quadratic(Q, R, Qf);
+
+  ILQR::Options opts;
+  opts.max_iterations = 30;
+  opts.num_threads = 4;
+  ILQR ilqr_cl(inv_pend, cost, N, dt, opts);
+  Vector x0(2);
+  x0 << 0.12, 0.0;
+  StateFeedbackPolicy pol;
+  const auto r0 = ilqr_cl.Solve(x0, pol, 0.0);
+  ASSERT_TRUE(r0.converged);
+
+  // Shift by 1 step and perturb state strongly from shifted nominal.
+  const Vector x_shifted_nom = ilqr_cl.x_trajectory()[1];
+  ilqr_cl.ShiftWarmStart(1);
+  std::vector<Vector> u_shifted_only = ilqr_cl.u_trajectory();
+
+  Vector x_pert = x_shifted_nom;
+  x_pert(0) += 0.25;
+  x_pert(1) -= 0.30;
+
+  // Closed-loop single-shooting rollout stabilizes immediately at iteration 0.
+  ILQR::Options one_iter = opts;
+  one_iter.max_iterations = 1;
+  ilqr_cl.SetOptions(one_iter);
+  const auto r_cl = ilqr_cl.Solve(x_pert, pol, dt);
+  EXPECT_LT(r_cl.initial_cost, 15.0);
+  EXPECT_LT(ilqr_cl.x_trajectory().back().norm(), 0.05);
+
+  // Compare against open-loop nominal rollout with the exact same shifted u_nom.
+  ILQR ilqr_ol(inv_pend, cost, N, dt, one_iter);
+  ilqr_ol.SetInitialGuess(u_shifted_only);  // clears feedback -> open-loop
+  StateFeedbackPolicy pol_ol;
+  const auto r_ol = ilqr_ol.Solve(x_pert, pol_ol, dt);
+  EXPECT_GT(r_ol.initial_cost, 100.0 * r_cl.initial_cost);
+
+  // Closed-loop MPC under repeated impulse disturbances keeps upright pendulum
+  // stabilized with bounded iterations and input saturation.
+  ILQR::Options mpc_opts;
+  mpc_opts.max_iterations = 3;
+  mpc_opts.num_threads = 4;
+  mpc_opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+  MPC mpc(inv_pend, cost, N, dt, mpc_opts);
+  mpc.solver().SetInputBounds(Vector::Constant(1, -15.0),
+                              Vector::Constant(1, 15.0));
+  Vector x = x0;
+  Vector u(1);
+  for (int step = 0; step < 65; ++step) {
+    if (step == 10 || step == 25) {
+      x(0) += 0.22;
+      x(1) -= 0.25;
+    }
+    const auto r_step = mpc.Step(static_cast<double>(step) * dt, x, u);
+    EXPECT_TRUE(std::isfinite(r_step.final_cost));
+    Vector x_next(2);
+    inv_pend.Evaluate(static_cast<double>(step) * dt, x, u, x_next);
+    x = x_next;
+  }
+  EXPECT_LT(x.norm(), 0.05);
+  // Reset / SetConstantInitialGuess clears prior feedback policy cleanly.
+  mpc.Reset();
+  for (const auto& L : mpc.solver().feedback_gains()) {
+    EXPECT_DOUBLE_EQ(L.norm(), 0.0);
+  }
+  mpc_opts.max_iterations = 25;
+  mpc.solver().SetOptions(mpc_opts);
+  const auto r_after_reset = mpc.Step(0.0, x0, u);
+  EXPECT_TRUE(r_after_reset.converged);
+}
+
 }  // namespace
 }  // namespace ct

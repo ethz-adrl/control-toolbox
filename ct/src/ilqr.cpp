@@ -2,8 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
+#include <thread>
+#include <utility>
 
 namespace ct {
 
@@ -11,7 +17,138 @@ namespace {
 
 void SymmetrizeHessian(MatrixRef H) { detail::SymmetrizeInPlace(H); }
 
+void AddBoxPenaltyQuad(const Vector& x_lb, const Vector& x_ub, double rho,
+                       const ConstVectorRef& x_k, MatrixRef Q_k,
+                       VectorRef q_k) {
+  const int nx = static_cast<int>(x_k.size());
+  for (int i = 0; i < nx; ++i) {
+    if (std::isfinite(x_ub(i)) && x_k(i) > x_ub(i)) {
+      const double e = x_k(i) - x_ub(i);
+      q_k(i) += rho * e;
+      Q_k(i, i) += rho;
+    } else if (std::isfinite(x_lb(i)) && x_k(i) < x_lb(i)) {
+      const double e = x_k(i) - x_lb(i);
+      q_k(i) += rho * e;
+      Q_k(i, i) += rho;
+    }
+  }
+}
+
 }  // namespace
+
+// Pre-allocated persistent worker pool so multi-threaded Phase 1 linearization
+// and cost quadraticization incur zero runtime thread spawns or heap allocs.
+struct ILQR::WorkerPool {
+  using TaskFn = void (*)(void*, int, int, int);
+
+  explicit WorkerPool(int num_threads) : n_threads(num_threads) {
+    threads.reserve(static_cast<std::size_t>(std::max(0, n_threads - 1)));
+    for (int tid = 1; tid < n_threads; ++tid) {
+      threads.emplace_back([this, tid]() { WorkerLoop(tid); });
+    }
+  }
+
+  ~WorkerPool() {
+    {
+      const std::scoped_lock lock(mu);
+      stop = true;
+    }
+    cv_start.notify_all();
+    for (auto& t : threads) {
+      if (t.joinable()) {
+        t.join();
+      }
+    }
+  }
+
+  void Run(int active_threads, int total_stages, TaskFn fn, void* ctx_ptr) {
+    const int use_threads = std::min(active_threads, n_threads);
+    if (use_threads <= 1) {
+      fn(ctx_ptr, 0, 0, total_stages);
+      return;
+    }
+    {
+      const std::scoped_lock lock(mu);
+      cur_active = use_threads;
+      horizon = total_stages;
+      task = fn;
+      ctx = ctx_ptr;
+      remaining = use_threads - 1;
+      first_exc = nullptr;
+      ++generation;
+    }
+    cv_start.notify_all();
+
+    std::exception_ptr main_exc;
+    try {
+      fn(ctx_ptr, 0, 0, total_stages / use_threads);
+    } catch (...) {
+      main_exc = std::current_exception();
+    }
+
+    std::unique_lock<std::mutex> lock(mu);
+    cv_done.wait(lock, [this]() { return remaining == 0; });
+    std::exception_ptr exc =
+        main_exc ? std::move(main_exc) : std::move(first_exc);
+    first_exc = nullptr;
+    lock.unlock();
+    if (exc) {
+      std::rethrow_exception(exc);
+    }
+  }
+
+  void WorkerLoop(int tid) {
+    std::uint64_t seen_gen = 0;
+    std::unique_lock<std::mutex> lock(mu);
+    while (true) {
+      cv_start.wait(
+          lock, [this, &seen_gen]() { return stop || generation != seen_gen; });
+      if (stop) {
+        return;
+      }
+      seen_gen = generation;
+      const int active = cur_active;
+      const int h = horizon;
+      const TaskFn fn = task;
+      void* const ctx_ptr = ctx;
+      lock.unlock();
+
+      if (tid < active) {
+        const int k_begin = (tid * h) / active;
+        const int k_end = ((tid + 1) * h) / active;
+        std::exception_ptr local_exc;
+        try {
+          fn(ctx_ptr, tid, k_begin, k_end);
+        } catch (...) {
+          local_exc = std::current_exception();
+        }
+        lock.lock();
+        if (local_exc && !first_exc) {
+          first_exc = std::move(local_exc);
+        }
+        if (--remaining == 0) {
+          cv_done.notify_one();
+        }
+      } else {
+        lock.lock();
+      }
+    }
+  }
+
+  std::mutex mu;
+  std::condition_variable cv_start;
+  std::condition_variable cv_done;
+  std::vector<std::thread> threads;
+  int n_threads = 1;
+  int cur_active = 1;
+  int horizon = 0;
+  TaskFn task = nullptr;
+  void* ctx = nullptr;
+  std::uint64_t generation = 0;
+  int remaining = 0;
+  std::exception_ptr first_exc;
+  bool stop = false;
+};
 
 CostModel CostModel::Quadratic(const ConstMatrixRef& Q, const ConstMatrixRef& R,
                                const ConstMatrixRef& Qf,
@@ -558,6 +695,7 @@ void ILQR::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
     throw std::invalid_argument(
         "ILQR dynamics and cost dimensions do not match");
   }
+  horizon_ = 0;
   SetOptions(opts);
   dynamics_ = std::move(dynamics);
   cost_ = std::move(cost);
@@ -566,6 +704,9 @@ void ILQR::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   nx_ = dynamics_.nx();
   nu_ = dynamics_.nu();
   constraints_.Clear();
+  has_u_bounds_ = false;
+  has_x_bounds_ = false;
+  has_feedback_ = false;
   AllocateWorkspace();
 }
 
@@ -580,6 +721,49 @@ void ILQR::ResizeConstraintWorkspace() {
   lq_prob_.Resize(nx_, nu_, horizon_, max_ng);
   lq_solver_.Resize(nx_, nu_, horizon_, max_ng);
   lq_solver_.ResetWarmStart();
+}
+
+void ILQR::RebuildWorkers() {
+  worker_dynamics_.clear();
+  worker_costs_.clear();
+  if (opts_.num_threads > 1) {
+    worker_dynamics_.reserve(static_cast<std::size_t>(opts_.num_threads));
+    worker_costs_.reserve(static_cast<std::size_t>(opts_.num_threads));
+    for (int t = 0; t < opts_.num_threads; ++t) {
+      worker_dynamics_.push_back(dynamics_);
+      CostModel wc = cost_;
+      wc.Resize(nx_, nu_, horizon_);
+      worker_costs_.push_back(std::move(wc));
+    }
+    if (!worker_pool_ || worker_pool_->n_threads != opts_.num_threads) {
+      worker_pool_ = std::make_shared<WorkerPool>(opts_.num_threads);
+    }
+  } else {
+    worker_pool_.reset();
+  }
+}
+
+void ILQR::SyncWorkerCosts() {
+  if (opts_.num_threads <= 1) {
+    return;
+  }
+  if (worker_costs_.size() != static_cast<std::size_t>(opts_.num_threads)) {
+    RebuildWorkers();
+    return;
+  }
+  for (auto& wc : worker_costs_) {
+    wc = cost_;
+    wc.Resize(nx_, nu_, horizon_);
+  }
+}
+
+void ILQR::RunParallel(int n_threads, void (*fn)(void*, int, int, int),
+                       void* ctx) const {
+  if (n_threads <= 1 || !worker_pool_) {
+    fn(ctx, 0, 0, horizon_);
+    return;
+  }
+  worker_pool_->Run(n_threads, horizon_, fn, ctx);
 }
 
 void ILQR::AllocateWorkspace() {
@@ -600,10 +784,10 @@ void ILQR::AllocateWorkspace() {
   lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
   lq_solver_.SetOptions(lq_opts);
 
-  x_nom_.assign(horizon_ + 1, Vector::Zero(nx_));
-  u_nom_.assign(horizon_, Vector::Zero(nu_));
-  x_try_.assign(horizon_ + 1, Vector::Zero(nx_));
-  u_try_.assign(horizon_, Vector::Zero(nu_));
+  x_nom_.assign(static_cast<std::size_t>(horizon_) + 1, Vector::Zero(nx_));
+  u_nom_.assign(static_cast<std::size_t>(horizon_), Vector::Zero(nu_));
+  x_try_.assign(static_cast<std::size_t>(horizon_) + 1, Vector::Zero(nx_));
+  u_try_.assign(static_cast<std::size_t>(horizon_), Vector::Zero(nu_));
   dx_scratch_.resize(nx_);
   u_lb_ = Vector::Constant(nu_, -std::numeric_limits<double>::infinity());
   u_ub_ = Vector::Constant(nu_, std::numeric_limits<double>::infinity());
@@ -611,6 +795,9 @@ void ILQR::AllocateWorkspace() {
   x_ub_ = Vector::Constant(nx_, std::numeric_limits<double>::infinity());
   has_u_bounds_ = false;
   has_x_bounds_ = false;
+  has_feedback_ = false;
+
+  RebuildWorkers();
 }
 
 void ILQR::SetOptions(const Options& opts) {
@@ -629,17 +816,23 @@ void ILQR::SetOptions(const Options& opts) {
       !std::isfinite(opts.al_rho_factor) ||
       !(opts.al_rho_max >= opts.al_rho_init) ||
       !std::isfinite(opts.al_rho_max) || opts.al_max_outer_iters <= 0 ||
-      opts.hpipm_max_iter <= 0 || !(opts.hpipm_tol > 0.0) ||
-      !std::isfinite(opts.hpipm_tol)) {
+      opts.num_threads <= 0 || opts.hpipm_max_iter <= 0 ||
+      !(opts.hpipm_tol > 0.0) || !std::isfinite(opts.hpipm_tol)) {
     throw std::invalid_argument("Invalid ILQR solver options");
   }
+  const bool threads_changed = (opts.num_threads != opts_.num_threads);
   opts_ = opts;
-  auto lq_opts = lq_solver_.options();
-  lq_opts.backend = opts_.qp_backend;
-  lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
-  lq_opts.hpipm_tol = opts_.hpipm_tol;
-  lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
-  lq_solver_.SetOptions(lq_opts);
+  if (horizon_ > 0) {
+    auto lq_opts = lq_solver_.options();
+    lq_opts.backend = opts_.qp_backend;
+    lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
+    lq_opts.hpipm_tol = opts_.hpipm_tol;
+    lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
+    lq_solver_.SetOptions(lq_opts);
+    if (threads_changed) {
+      RebuildWorkers();
+    }
+  }
 }
 
 void ILQR::SetInputBounds(const ConstVectorRef& u_lb,
@@ -693,8 +886,13 @@ void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
     throw std::invalid_argument("u_init size must match horizon");
   }
   for (int k = 0; k < horizon_; ++k) {
-    detail::CheckSize(u_init[k], nu_, "u_init[k]");
-    u_nom_[k] = u_init[k];
+    const auto idx = static_cast<std::size_t>(k);
+    detail::CheckSize(u_init[idx], nu_, "u_init[k]");
+    u_nom_[idx] = u_init[idx];
+  }
+  has_feedback_ = false;
+  for (auto& L : lq_sol_.L) {
+    L.setZero();
   }
   lq_solver_.ResetWarmStart();
 }
@@ -702,30 +900,66 @@ void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
 void ILQR::SetConstantInitialGuess(const ConstVectorRef& u_init) {
   detail::CheckSize(u_init, nu_, "u_init");
   for (int k = 0; k < horizon_; ++k) {
-    u_nom_[k].noalias() = u_init;
+    u_nom_[static_cast<std::size_t>(k)].noalias() = u_init;
+  }
+  has_feedback_ = false;
+  for (auto& L : lq_sol_.L) {
+    L.setZero();
   }
   lq_solver_.ResetWarmStart();
 }
 
-// Shifts the open-loop nominal control sequence forward by `shift_steps` for
-// receding-horizon MPC warm-starting, duplicating the final control on the
-// newly exposed tail steps, and shifts HPIPM primal/dual caches in lockstep.
+// Shifts the warm-start trajectory (x_nom_, u_nom_), feedback gains lq_sol_.L,
+// and HPIPM primal/dual caches forward by `shift_steps` for receding-horizon
+// MPC warm-starting, duplicating the final elements on the newly exposed tail.
 void ILQR::ShiftWarmStart(int shift_steps) {
   if (horizon_ <= 0 || shift_steps <= 0) {
     return;
   }
   lq_solver_.ShiftWarmStart(shift_steps);
   if (shift_steps >= horizon_) {
+    const auto last_x_idx = static_cast<std::size_t>(horizon_);
+    const auto last_u_idx = static_cast<std::size_t>(horizon_ - 1);
+    for (int k = 0; k < horizon_; ++k) {
+      x_nom_[static_cast<std::size_t>(k)] = x_nom_[last_x_idx];
+    }
     for (int k = 0; k < horizon_ - 1; ++k) {
-      u_nom_[k] = u_nom_.back();
+      u_nom_[static_cast<std::size_t>(k)] = u_nom_[last_u_idx];
+    }
+    if (has_feedback_) {
+      for (int k = 0; k < horizon_ - 1; ++k) {
+        lq_sol_.L[static_cast<std::size_t>(k)] = lq_sol_.L[last_u_idx];
+      }
     }
     return;
   }
-  for (int k = 0; k < horizon_ - shift_steps; ++k) {
-    u_nom_[k] = u_nom_[k + shift_steps];
+  const int keep_x = horizon_ - shift_steps;
+  for (int k = 0; k <= keep_x; ++k) {
+    x_nom_[static_cast<std::size_t>(k)] =
+        x_nom_[static_cast<std::size_t>(k + shift_steps)];
   }
-  for (int k = horizon_ - shift_steps; k < horizon_; ++k) {
-    u_nom_[k] = u_nom_[horizon_ - shift_steps - 1];
+  for (int k = keep_x + 1; k <= horizon_; ++k) {
+    x_nom_[static_cast<std::size_t>(k)] =
+        x_nom_[static_cast<std::size_t>(keep_x)];
+  }
+  const int keep_u = horizon_ - shift_steps;
+  for (int k = 0; k < keep_u; ++k) {
+    u_nom_[static_cast<std::size_t>(k)] =
+        u_nom_[static_cast<std::size_t>(k + shift_steps)];
+  }
+  for (int k = keep_u; k < horizon_; ++k) {
+    u_nom_[static_cast<std::size_t>(k)] =
+        u_nom_[static_cast<std::size_t>(keep_u - 1)];
+  }
+  if (has_feedback_) {
+    for (int k = 0; k < keep_u; ++k) {
+      lq_sol_.L[static_cast<std::size_t>(k)] =
+          lq_sol_.L[static_cast<std::size_t>(k + shift_steps)];
+    }
+    for (int k = keep_u; k < horizon_; ++k) {
+      lq_sol_.L[static_cast<std::size_t>(k)] =
+          lq_sol_.L[static_cast<std::size_t>(keep_u - 1)];
+    }
   }
 }
 
@@ -736,11 +970,12 @@ double ILQR::ComputeStateBoundViolation(
   }
   double viol = 0.0;
   for (int k = 1; k <= horizon_; ++k) {
+    const auto idx = static_cast<std::size_t>(k);
     for (int i = 0; i < nx_; ++i) {
-      if (x_traj[k](i) < x_lb_(i)) {
-        viol += x_lb_(i) - x_traj[k](i);
-      } else if (x_traj[k](i) > x_ub_(i)) {
-        viol += x_traj[k](i) - x_ub_(i);
+      if (std::isfinite(x_lb_(i)) && x_traj[idx](i) < x_lb_(i)) {
+        viol += x_lb_(i) - x_traj[idx](i);
+      } else if (std::isfinite(x_ub_(i)) && x_traj[idx](i) > x_ub_(i)) {
+        viol += x_traj[idx](i) - x_ub_(i);
       }
     }
   }
@@ -756,20 +991,74 @@ void ILQR::ClampInput(VectorRef u) const {
   }
 }
 
-// Integrates the current nominal control sequence u_nom_ forward from x0 to
-// produce a dynamically feasible reference trajectory x_nom_ and total cost.
+// Integrates forward from x0 using closed-loop feedback when a prior nominal
+// policy (x_nom_, u_nom_, lq_sol_.L) is available:
+//   u_new[k] = clamp(u_nom[k] + L[k] * (x_new[k] - x_nom[k]))
+// Falls back cleanly to open-loop integration of u_nom_ when !has_feedback_ or
+// if closed-loop rollout yields non-finite states or costs.
 double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
+  if (has_feedback_) {
+    x_try_[0] = x0;
+    double total_cost = 0.0;
+    bool ok = true;
+    for (int k = 0; k < horizon_; ++k) {
+      const auto idx = static_cast<std::size_t>(k);
+      const double t_k = t0 + static_cast<double>(k) * dt_;
+      dx_scratch_.noalias() = x_try_[idx] - x_nom_[idx];
+      u_try_[idx] = u_nom_[idx];
+      u_try_[idx].noalias() += lq_sol_.L[idx] * dx_scratch_;
+      ClampInput(u_try_[idx]);
+      const double stage_cost =
+          cost_.EvaluateStage(k, t_k, x_try_[idx], u_try_[idx]);
+      if (!std::isfinite(stage_cost)) {
+        ok = false;
+        break;
+      }
+      total_cost += stage_cost;
+      dynamics_.Evaluate(t_k, x_try_[idx], u_try_[idx], x_try_[idx + 1]);
+      if (!x_try_[idx + 1].allFinite()) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) {
+      const double t_N = t0 + static_cast<double>(horizon_) * dt_;
+      const double term_cost = cost_.EvaluateTerminal(
+          t_N, x_try_[static_cast<std::size_t>(horizon_)]);
+      if (std::isfinite(term_cost)) {
+        total_cost += term_cost;
+        if (std::isfinite(total_cost)) {
+          x_nom_.swap(x_try_);
+          u_nom_.swap(u_try_);
+          return total_cost;
+        }
+      }
+    }
+    has_feedback_ = false;
+    for (auto& L : lq_sol_.L) {
+      L.setZero();
+    }
+  }
+
   x_nom_[0] = x0;
   double total_cost = 0.0;
   for (int k = 0; k < horizon_; ++k) {
+    const auto idx = static_cast<std::size_t>(k);
     const double t_k = t0 + static_cast<double>(k) * dt_;
-    ClampInput(u_nom_[k]);
-    total_cost += cost_.EvaluateStage(k, t_k, x_nom_[k], u_nom_[k]);
-    dynamics_.Evaluate(t_k, x_nom_[k], u_nom_[k], x_nom_[k + 1]);
+    ClampInput(u_nom_[idx]);
+    const double stage_cost =
+        cost_.EvaluateStage(k, t_k, x_nom_[idx], u_nom_[idx]);
+    dynamics_.Evaluate(t_k, x_nom_[idx], u_nom_[idx], x_nom_[idx + 1]);
+    if (!std::isfinite(stage_cost) || !x_nom_[idx + 1].allFinite()) {
+      return std::numeric_limits<double>::infinity();
+    }
+    total_cost += stage_cost;
   }
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-  total_cost += cost_.EvaluateTerminal(t_N, x_nom_[horizon_]);
-  return total_cost;
+  total_cost += cost_.EvaluateTerminal(
+      t_N, x_nom_[static_cast<std::size_t>(horizon_)]);
+  return std::isfinite(total_cost) ? total_cost
+                                   : std::numeric_limits<double>::infinity();
 }
 
 // Nonlinear closed-loop forward pass for step size alpha in (0, 1]:
@@ -781,20 +1070,27 @@ double ILQR::RolloutCandidate(const ConstVectorRef& x0, double t0,
   x_try_[0] = x0;
   double total_cost = 0.0;
   for (int k = 0; k < horizon_; ++k) {
+    const auto idx = static_cast<std::size_t>(k);
     const double t_k = t0 + static_cast<double>(k) * dt_;
-    dx_scratch_.noalias() = x_try_[k] - x_nom_[k];
-    u_try_[k] = u_nom_[k];
-    u_try_[k].noalias() += alpha * lq_sol_.lv[k];
-    u_try_[k].noalias() += lq_sol_.L[k] * dx_scratch_;
-    ClampInput(u_try_[k]);
-    total_cost += cost_.EvaluateStage(k, t_k, x_try_[k], u_try_[k]);
-    dynamics_.Evaluate(t_k, x_try_[k], u_try_[k], x_try_[k + 1]);
-    if (!x_try_[k + 1].allFinite()) {
+    dx_scratch_.noalias() = x_try_[idx] - x_nom_[idx];
+    u_try_[idx] = u_nom_[idx];
+    u_try_[idx].noalias() += alpha * lq_sol_.lv[idx];
+    u_try_[idx].noalias() += lq_sol_.L[idx] * dx_scratch_;
+    ClampInput(u_try_[idx]);
+    const double stage_cost =
+        cost_.EvaluateStage(k, t_k, x_try_[idx], u_try_[idx]);
+    if (!std::isfinite(stage_cost)) {
+      return std::numeric_limits<double>::infinity();
+    }
+    total_cost += stage_cost;
+    dynamics_.Evaluate(t_k, x_try_[idx], u_try_[idx], x_try_[idx + 1]);
+    if (!x_try_[idx + 1].allFinite()) {
       return std::numeric_limits<double>::infinity();
     }
   }
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-  total_cost += cost_.EvaluateTerminal(t_N, x_try_[horizon_]);
+  total_cost += cost_.EvaluateTerminal(
+      t_N, x_try_[static_cast<std::size_t>(horizon_)]);
   return std::isfinite(total_cost) ? total_cost
                                    : std::numeric_limits<double>::infinity();
 }
@@ -805,6 +1101,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     throw std::runtime_error("ILQR is unconfigured");
   }
   detail::CheckSize(x0, nx_, "x0");
+  SyncWorkerCosts();
 
   if (policy.nx() != nx_ || policy.nu() != nu_ ||
       policy.num_steps() != horizon_) {
@@ -836,9 +1133,6 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   res.initial_cost = cost_nom;
   res.final_cost = cost_nom;
   res.max_constraint_violation = viol_nom;
-  for (auto& L : lq_sol_.L) {
-    L.setZero();
-  }
   if (has_nl) {
     constraints_.ResetDuals();
   }
@@ -851,26 +1145,6 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   const double lm_floor = std::max(opts_.lm_init, 1e-6);
   double al_rho = opts_.al_rho_init;
   int total_iters = 0;
-
-  // State-box quadratic penalty helper used when linearized state-bounded QPs
-  // hit IPM iteration caps or infeasibility.
-  auto add_box_penalty_quad = [&](double rho, const ConstVectorRef& x_k,
-                                  MatrixRef Q_k, VectorRef q_k) {
-    if (!has_x_bounds_) {
-      return;
-    }
-    for (int i = 0; i < nx_; ++i) {
-      if (std::isfinite(x_ub_(i)) && x_k(i) > x_ub_(i)) {
-        const double e = x_k(i) - x_ub_(i);
-        q_k(i) += rho * e;
-        Q_k(i, i) += rho;
-      } else if (std::isfinite(x_lb_(i)) && x_k(i) < x_lb_(i)) {
-        const double e = x_k(i) - x_lb_(i);
-        q_k(i) += rho * e;
-        Q_k(i, i) += rho;
-      }
-    }
-  };
 
   for (int outer = 0; outer < outer_iters; ++outer) {
     bool used_xbox_al = has_x_bounds_ && !can_direct_qp;
@@ -885,47 +1159,84 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       lq_prob_.has_u_bounds = has_u_bounds_;
       lq_prob_.has_x_bounds = has_x_bounds_ && !force_xbox_al;
       lq_prob_.has_general_constraints = false;
-      for (int k = 0; k < horizon_; ++k) {
-        const double t_k = t0 + static_cast<double>(k) * dt_;
-        dynamics_.LinearizeAt(t_k, x_nom_[k], u_nom_[k], x_nom_[k + 1],
-                              lq_prob_.A[k], lq_prob_.B[k]);
-        lq_prob_.b[k].setZero();
-        cost_.QuadraticizeStage(k, t_k, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
-                                lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k],
-                                lq_prob_.r[k]);
-        if (force_al_step) {
-          constraints_.AddAugmentedLagrangianStageQuad(
-              k, t_k, al_rho, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
-              lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k], lq_prob_.r[k]);
+      const int n_threads = (opts_.num_threads > 1 && horizon_ >= 4)
+                                ? std::min(opts_.num_threads, horizon_)
+                                : 1;
+      const double rho_box_stage = std::max(1e3, al_rho);
+      struct LinCtx {
+        ILQR* self;
+        double t0;
+        int n_threads;
+        bool force_xbox_al;
+        double rho_box;
+      } ctx{.self = this,
+            .t0 = t0,
+            .n_threads = n_threads,
+            .force_xbox_al = force_xbox_al,
+            .rho_box = rho_box_stage};
+
+      auto run_range = [](void* raw, int tid, int k_begin, int k_end) {
+        auto* c = static_cast<LinCtx*>(raw);
+        ILQR* s = c->self;
+        const DiscreteDynamics& dyn =
+            (c->n_threads > 1)
+                ? s->worker_dynamics_[static_cast<std::size_t>(tid)]
+                : s->dynamics_;
+        const CostModel& cm =
+            (c->n_threads > 1)
+                ? s->worker_costs_[static_cast<std::size_t>(tid)]
+                : s->cost_;
+        for (int k = k_begin; k < k_end; ++k) {
+          const auto idx = static_cast<std::size_t>(k);
+          const double t_k = c->t0 + static_cast<double>(k) * s->dt_;
+          dyn.LinearizeAt(t_k, s->x_nom_[idx], s->u_nom_[idx],
+                          s->x_nom_[idx + 1], s->lq_prob_.A[idx],
+                          s->lq_prob_.B[idx]);
+          s->lq_prob_.b[idx].setZero();
+          cm.QuadraticizeStage(k, t_k, s->x_nom_[idx], s->u_nom_[idx],
+                               s->lq_prob_.Q[idx], s->lq_prob_.R[idx],
+                               s->lq_prob_.P[idx], s->lq_prob_.q[idx],
+                               s->lq_prob_.r[idx]);
+          if (c->force_xbox_al && k > 0) {
+            AddBoxPenaltyQuad(s->x_lb_, s->x_ub_, c->rho_box, s->x_nom_[idx],
+                              s->lq_prob_.Q[idx], s->lq_prob_.q[idx]);
+          }
+          if (s->has_u_bounds_) {
+            s->lq_prob_.du_lb[idx].noalias() = s->u_lb_ - s->u_nom_[idx];
+            s->lq_prob_.du_ub[idx].noalias() = s->u_ub_ - s->u_nom_[idx];
+          }
+          if (s->lq_prob_.has_x_bounds && k > 0) {
+            s->lq_prob_.dx_lb[idx].noalias() = s->x_lb_ - s->x_nom_[idx];
+            s->lq_prob_.dx_ub[idx].noalias() = s->x_ub_ - s->x_nom_[idx];
+          }
         }
-        if (force_xbox_al && k > 0) {
-          add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[k], lq_prob_.Q[k],
-                               lq_prob_.q[k]);
-        }
-        if (has_u_bounds_) {
-          lq_prob_.du_lb[k].noalias() = u_lb_ - u_nom_[k];
-          lq_prob_.du_ub[k].noalias() = u_ub_ - u_nom_[k];
-        }
-        if (lq_prob_.has_x_bounds && k > 0) {
-          lq_prob_.dx_lb[k].noalias() = x_lb_ - x_nom_[k];
-          lq_prob_.dx_ub[k].noalias() = x_ub_ - x_nom_[k];
-        }
-      }
+      };
+      RunParallel(n_threads, run_range, &ctx);
+
+      const auto term_idx = static_cast<std::size_t>(horizon_);
       const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-      cost_.QuadraticizeTerminal(t_N, x_nom_[horizon_], lq_prob_.Q[horizon_],
-                                 lq_prob_.q[horizon_]);
+      cost_.QuadraticizeTerminal(t_N, x_nom_[term_idx], lq_prob_.Q[term_idx],
+                                 lq_prob_.q[term_idx]);
       if (force_al_step) {
+        for (int k = 0; k < horizon_; ++k) {
+          const auto idx = static_cast<std::size_t>(k);
+          const double t_k = t0 + static_cast<double>(k) * dt_;
+          constraints_.AddAugmentedLagrangianStageQuad(
+              k, t_k, al_rho, x_nom_[idx], u_nom_[idx], lq_prob_.Q[idx],
+              lq_prob_.R[idx], lq_prob_.P[idx], lq_prob_.q[idx],
+              lq_prob_.r[idx]);
+        }
         constraints_.AddAugmentedLagrangianTerminalQuad(
-            t_N, al_rho, x_nom_[horizon_], lq_prob_.Q[horizon_],
-            lq_prob_.q[horizon_]);
+            t_N, al_rho, x_nom_[term_idx], lq_prob_.Q[term_idx],
+            lq_prob_.q[term_idx]);
       }
       if (force_xbox_al) {
-        add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[horizon_],
-                             lq_prob_.Q[horizon_], lq_prob_.q[horizon_]);
+        AddBoxPenaltyQuad(x_lb_, x_ub_, rho_box_stage, x_nom_[term_idx],
+                          lq_prob_.Q[term_idx], lq_prob_.q[term_idx]);
       }
       if (lq_prob_.has_x_bounds) {
-        lq_prob_.dx_lb[horizon_].noalias() = x_lb_ - x_nom_[horizon_];
-        lq_prob_.dx_ub[horizon_].noalias() = x_ub_ - x_nom_[horizon_];
+        lq_prob_.dx_lb[term_idx].noalias() = x_lb_ - x_nom_[term_idx];
+        lq_prob_.dx_ub[term_idx].noalias() = x_ub_ - x_nom_[term_idx];
       }
 
       if (has_nl && !force_al_step) {
@@ -960,14 +1271,16 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           force_al_step = true;
           lq_prob_.has_general_constraints = false;
           for (int k = 0; k < horizon_; ++k) {
+            const auto idx = static_cast<std::size_t>(k);
             const double t_k = t0 + static_cast<double>(k) * dt_;
             constraints_.AddAugmentedLagrangianStageQuad(
-                k, t_k, al_rho, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
-                lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k], lq_prob_.r[k]);
+                k, t_k, al_rho, x_nom_[idx], u_nom_[idx], lq_prob_.Q[idx],
+                lq_prob_.R[idx], lq_prob_.P[idx], lq_prob_.q[idx],
+                lq_prob_.r[idx]);
           }
           constraints_.AddAugmentedLagrangianTerminalQuad(
-              t_N, al_rho, x_nom_[horizon_], lq_prob_.Q[horizon_],
-              lq_prob_.q[horizon_]);
+              t_N, al_rho, x_nom_[term_idx], lq_prob_.Q[term_idx],
+              lq_prob_.q[term_idx]);
         }
         if (lq_prob_.has_x_bounds) {
           force_xbox_al = true;
@@ -975,11 +1288,12 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           lq_prob_.has_x_bounds = false;
           const double rho_box = std::max(1e3, al_rho);
           for (int k = 1; k < horizon_; ++k) {
-            add_box_penalty_quad(rho_box, x_nom_[k], lq_prob_.Q[k],
-                                 lq_prob_.q[k]);
+            const auto idx = static_cast<std::size_t>(k);
+            AddBoxPenaltyQuad(x_lb_, x_ub_, rho_box, x_nom_[idx],
+                              lq_prob_.Q[idx], lq_prob_.q[idx]);
           }
-          add_box_penalty_quad(rho_box, x_nom_[horizon_], lq_prob_.Q[horizon_],
-                               lq_prob_.q[horizon_]);
+          AddBoxPenaltyQuad(x_lb_, x_ub_, rho_box, x_nom_[term_idx],
+                            lq_prob_.Q[term_idx], lq_prob_.q[term_idx]);
         }
         lm_reg = 0.0;
         while (lm_reg <= opts_.lm_max) {
@@ -1130,13 +1444,15 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     }
   }
 
+  has_feedback_ = have_valid_qp;
   // Export converged nominal trajectory and local LQR feedback gains L_k.
   for (int k = 0; k < horizon_; ++k) {
+    const auto idx = static_cast<std::size_t>(k);
     if (!have_valid_qp) {
-      lq_sol_.L[k].setZero();
+      lq_sol_.L[idx].setZero();
     }
-    policy.SetTimeStep(k, t0 + static_cast<double>(k) * dt_, x_nom_[k],
-                       u_nom_[k], lq_sol_.L[k]);
+    policy.SetTimeStep(k, t0 + static_cast<double>(k) * dt_, x_nom_[idx],
+                       u_nom_[idx], lq_sol_.L[idx]);
   }
   res.final_cost = cost_nom;
   res.max_constraint_violation = viol_nom;
