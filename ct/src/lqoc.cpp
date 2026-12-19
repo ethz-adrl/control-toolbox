@@ -642,10 +642,8 @@ LQOCSolver::Backend LQOCSolver::PrepareSolve(const LQOCProblem& problem,
   if (backend == Backend::kAuto) {
     if (!HasActiveConstraints(problem)) {
       backend = Backend::kRiccati;
-    } else if (HasHpipmSupport()) {
-      backend = Backend::kHpipm;
-    } else if (problem.has_u_bounds && !problem.has_x_bounds &&
-               !problem.has_general_constraints) {
+    } else if (!HasHpipmSupport() && problem.has_u_bounds &&
+               !problem.has_x_bounds && !problem.has_general_constraints) {
       backend = Backend::kBoxRiccati;
     } else {
       backend = Backend::kHpipm;
