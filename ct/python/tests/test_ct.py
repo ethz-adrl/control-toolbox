@@ -869,3 +869,41 @@ def test_feedforward_and_generic_gravity_comp():
         assert g_any.shape == (any_pin.nu,)
         any_cost = any_pin.create_gravity_comp_cost(np.eye(any_pin.nu), include_jacobian=True)
         assert any_cost.evaluate_stage(0.0, any_pin.neutral_state(), g_any) < 1e-12
+
+
+def test_soft_x_bounds_and_infeasible_qp_recovery():
+    solver = ct.LQOCSolver()
+    if not solver.has_hpipm_support():
+        pytest.skip("HPIPM not compiled")
+    # Construct an infeasible hard state-box QP (A=I, B=[0;0.1], u in [-1,1], dx[1] >= 5.0)
+    prob = ct.LQOCProblem()
+    prob.resize(2, 1, 4)
+    prob.A = [np.eye(2) for _ in range(4)]
+    prob.B = [np.array([[0.0], [0.1]]) for _ in range(4)]
+    prob.Q = [np.eye(2) for _ in range(5)]
+    prob.R = [np.array([[0.1]]) for _ in range(4)]
+    prob.du_lb = [np.array([-1.0]) for _ in range(4)]
+    prob.du_ub = [np.array([1.0]) for _ in range(4)]
+    prob.dx_lb = [np.array([-10.0, 5.0]) for _ in range(5)]
+    prob.dx_ub = [np.array([10.0, 10.0]) for _ in range(5)]
+    prob.has_u_bounds = True
+    prob.has_x_bounds = True
+
+    opts_hard = ct.LQOCOptions()
+    opts_hard.backend = ct.LQOCBackend.HPIPM
+    opts_hard.soft_x_bounds = False
+    solver.set_options(opts_hard)
+    ok_hard, _ = solver.solve(prob)
+    assert ok_hard is False
+
+    opts_soft = ct.LQOCOptions()
+    opts_soft.backend = ct.LQOCBackend.HPIPM
+    opts_soft.soft_x_bounds = True
+    solver.set_options(opts_soft)
+    ok_soft, sol_soft = solver.solve(prob)
+    assert ok_soft is True
+    assert abs(float(sol_soft.du[0][0]) - 1.0) < 1e-3
+
+    # Verify MPC presets enable soft_x_bounds by default
+    assert ct.GNMSOptions.mpc().soft_x_bounds is True
+    assert ct.MPC.default_options().soft_x_bounds is True
