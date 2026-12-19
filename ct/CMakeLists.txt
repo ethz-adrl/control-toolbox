@@ -318,7 +318,7 @@ if(CT_BUILD_PYTHON)
   list(APPEND CMAKE_PREFIX_PATH "${NB_DIR}")
   find_package(nanobind CONFIG REQUIRED)
 
-  nanobind_add_module(_ct python/bindings.cpp)
+  nanobind_add_module(_ct NB_SUPPRESS_WARNINGS python/bindings.cpp)
   ct_apply_strict_compile_options(_ct)
   if(CT_STRICT_WARNINGS)
     # CPython/nanobind macros (NB_MODULE, Py_DECREF) expand to C-style casts.
