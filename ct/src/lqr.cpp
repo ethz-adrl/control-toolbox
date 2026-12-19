@@ -149,6 +149,7 @@ void CARE::Resize(int nx, int nu) {
   A_eff_.resize(n, n);
   Q_eff_.resize(n, n);
   Q_sym_.resize(n, n);
+  R_sym_.resize(m, m);
   R_inv_B_T_.resize(m, n);
   R_inv_N_T_.resize(m, n);
   S_.resize(n, n);
@@ -185,14 +186,16 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
   const int nu = static_cast<int>(B.cols());
   EnsureSize(nx, nu);
 
-  r_llt_.compute(R);
+  R_sym_ = R;
+  detail::SymmetrizeInPlace(R_sym_);
+  r_llt_.compute(R_sym_);
   if (r_llt_.info() != Eigen::Success) {
     return false;
   }
   R_inv_B_T_.noalias() = B.transpose();
   r_llt_.solveInPlace(R_inv_B_T_);
   S_.noalias() = B * R_inv_B_T_;
-  S_ = 0.5 * (S_ + S_.transpose());
+  detail::SymmetrizeInPlace(S_);
 
   // Solves the Continuous Algebraic Riccati Equation:
   //   A^T P + P A - P B R^-1 B^T P + Q = 0,  K = R^-1 B^T P
@@ -210,7 +213,9 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
 
   Z_ = H_;
   bool converged = false;
+  int sign_iters = 0;
   for (int iter = 0; iter < opts.max_iterations; ++iter) {
+    ++sign_iters;
     h_lu_.compute(Z_);
     if (h_lu_.matrixLU().diagonal().cwiseAbs().minCoeff() <= 1e-14) {
       break;
@@ -287,6 +292,7 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
     return false;
   }
 
+  last_iterations_ = sign_iters;
   B_T_P_.noalias() = B.transpose() * P;
   K = B_T_P_;
   r_llt_.solveInPlace(K);
@@ -302,7 +308,9 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
   const int nu = static_cast<int>(B.cols());
   EnsureSize(nx, nu);
 
-  r_llt_.compute(R);
+  R_sym_ = R;
+  detail::SymmetrizeInPlace(R_sym_);
+  r_llt_.compute(R_sym_);
   if (r_llt_.info() != Eigen::Success) {
     return false;
   }
@@ -313,9 +321,9 @@ bool CARE::Solve(const ConstMatrixRef& A, const ConstMatrixRef& B,
   //   A_eff = A - B R^-1 N^T, Q_eff = Q - N R^-1 N^T.
   A_eff_.noalias() = A - B * R_inv_N_T_;
   Q_eff_.noalias() = Q - N * R_inv_N_T_;
-  Q_eff_ = 0.5 * (Q_eff_ + Q_eff_.transpose());
+  detail::SymmetrizeInPlace(Q_eff_);
 
-  if (!Solve(A_eff_, B, Q_eff_, R, K, P, opts)) {
+  if (!Solve(A_eff_, B, Q_eff_, R_sym_, K, P, opts)) {
     return false;
   }
   K += R_inv_N_T_;
@@ -333,6 +341,7 @@ void DARE::Resize(int nx, int nu) {
   nx_ = nx;
   nu_ = nu;
 
+  R_reg_.resize(nu, nu);
   A_cl_.resize(nx, nx);
   B_T_P_.resize(nu, nx);
   H_.resize(nu, nu);
@@ -349,11 +358,9 @@ void DARE::Resize(int nx, int nu) {
   Gk_next_.resize(nx, nx);
   Hk_next_.resize(nx, nx);
   W1_.resize(nx, nx);
-  W2_.resize(nx, nx);
   LU_W1_.resize(nx, nx);
   invW1_Ak_.resize(nx, nx);
   invW1_Gk_.resize(nx, nx);
-  W2_solve_.resize(nx, nx);
   R_inv_B_T_.resize(nu, nx);
   R_inv_N_T_.resize(nu, nx);
   A_eff_.resize(nx, nx);
@@ -369,17 +376,14 @@ void DARE::EnsureSize(int nx, int nu) const {
   }
 }
 
-void DARE::ComputeGainFromP(const ConstMatrixRef& A, const ConstMatrixRef& B,
-                            const ConstMatrixRef& R, const ConstMatrixRef* N,
-                            const ConstMatrixRef& P, MatrixRef K,
-                            double reg) const {
+bool DARE::ComputeGainFromP(const ConstMatrixRef& A, const ConstMatrixRef& B,
+                            const ConstMatrixRef& R_reg,
+                            const ConstMatrixRef* N, const ConstMatrixRef& P,
+                            MatrixRef K) const {
   B_T_P_.noalias() = B.transpose() * P;
-  H_ = 0.5 * (R + R.transpose());
+  H_ = R_reg;
   H_.noalias() += B_T_P_ * B;
-  if (reg > 0.0) {
-    H_.diagonal().array() += reg;
-  }
-  H_ = 0.5 * (H_ + H_.transpose());
+  detail::SymmetrizeInPlace(H_);
 
   G_.noalias() = B_T_P_ * A;
   if (N != nullptr) {
@@ -387,8 +391,12 @@ void DARE::ComputeGainFromP(const ConstMatrixRef& A, const ConstMatrixRef& B,
   }
 
   llt_nu_.compute(H_);
+  if (llt_nu_.info() != Eigen::Success) {
+    return false;
+  }
   K = G_;
   llt_nu_.solveInPlace(K);
+  return K.allFinite();
 }
 
 // Discrete Algebraic Riccati Equation via backward dynamic-programming
@@ -398,24 +406,38 @@ bool DARE::SolveValueIteration(const ConstMatrixRef& A, const ConstMatrixRef& B,
                                const ConstMatrixRef& Q, const ConstMatrixRef& R,
                                const ConstMatrixRef* N, MatrixRef K,
                                MatrixRef P, const Options& opts) const {
-  P = 0.5 * (Q + Q.transpose());
+  if (!std::isfinite(opts.r_regularization) || opts.r_regularization < 0.0) {
+    throw std::invalid_argument(
+        "DARE r_regularization must be finite and >= 0");
+  }
+  R_reg_ = R;
+  detail::SymmetrizeInPlace(R_reg_);
+  if (opts.r_regularization > 0.0) {
+    R_reg_.diagonal().array() += opts.r_regularization;
+  }
+
+  P = Q;
+  detail::SymmetrizeInPlace(P);
   bool converged = false;
+  int iters = 0;
 
   for (int iter = 0; iter < opts.max_iterations; ++iter) {
-    ComputeGainFromP(A, B, R, N, P, K, opts.r_regularization);
-    if (llt_nu_.info() != Eigen::Success) {
+    ++iters;
+    if (!ComputeGainFromP(A, B, R_reg_, N, P, K)) {
       return false;
     }
 
     // Joseph stabilized Riccati update:
     //   A_cl = A - B K
-    //   P_next = Q + K^T R K - N K - K^T N^T + A_cl^T P A_cl.
+    //   P_next = Q + K^T R_reg K - N K - K^T N^T + A_cl^T P A_cl.
     A_cl_.noalias() = A - B * K;
     tmp_nx_nx_.noalias() = A_cl_.transpose() * P;
     P_next_.noalias() = tmp_nx_nx_ * A_cl_;
-    P_next_ += 0.5 * (Q + Q.transpose());
+    tmp_nx_nx_2_ = Q;
+    detail::SymmetrizeInPlace(tmp_nx_nx_2_);
+    P_next_ += tmp_nx_nx_2_;
 
-    tmp_nu_nx_.noalias() = R * K;
+    tmp_nu_nx_.noalias() = R_reg_ * K;
     P_next_.noalias() += K.transpose() * tmp_nu_nx_;
 
     if (N != nullptr) {
@@ -423,7 +445,7 @@ bool DARE::SolveValueIteration(const ConstMatrixRef& A, const ConstMatrixRef& B,
       P_next_ -= tmp_nx_nx_;
       P_next_ -= tmp_nx_nx_.transpose();
     }
-    P_next_ = 0.5 * (P_next_ + P_next_.transpose());
+    detail::SymmetrizeInPlace(P_next_);
 
     const double diff = (P_next_ - P).cwiseAbs().maxCoeff();
     const double rel = diff / std::max(1.0, P_next_.cwiseAbs().maxCoeff());
@@ -434,19 +456,30 @@ bool DARE::SolveValueIteration(const ConstMatrixRef& A, const ConstMatrixRef& B,
     }
   }
 
-  ComputeGainFromP(A, B, R, N, P, K, opts.r_regularization);
-  return converged && P.allFinite() && K.allFinite();
+  last_iterations_ = iters;
+  return ComputeGainFromP(A, B, R_reg_, N, P, K) && converged &&
+         P.allFinite() && K.allFinite();
 }
 
 // Discrete Algebraic Riccati Equation via the Structure-Preserving Doubling
-// Algorithm (SDA): initializes (A_0, G_0 = B R^-1 B^T, H_0 = Q) (after
+// Algorithm (SDA): initializes (A_0, G_0 = B R_reg^-1 B^T, H_0 = Q) (after
 // cross-term elimination) and squares the symplectic pencil each step for
 // quadratic convergence H_k -> P in O(log) iterations.
 bool DARE::SolveDoubling(const ConstMatrixRef& A, const ConstMatrixRef& B,
                          const ConstMatrixRef& Q, const ConstMatrixRef& R,
                          const ConstMatrixRef* N, MatrixRef K, MatrixRef P,
                          const Options& opts) const {
-  llt_nu_.compute(0.5 * (R + R.transpose()));
+  if (!std::isfinite(opts.r_regularization) || opts.r_regularization < 0.0) {
+    throw std::invalid_argument(
+        "DARE r_regularization must be finite and >= 0");
+  }
+  R_reg_ = R;
+  detail::SymmetrizeInPlace(R_reg_);
+  if (opts.r_regularization > 0.0) {
+    R_reg_.diagonal().array() += opts.r_regularization;
+  }
+
+  llt_nu_.compute(R_reg_);
   if (llt_nu_.info() != Eigen::Success) {
     return false;
   }
@@ -455,28 +488,28 @@ bool DARE::SolveDoubling(const ConstMatrixRef& A, const ConstMatrixRef& B,
   llt_nu_.solveInPlace(R_inv_B_T_);
 
   Gk_.noalias() = B * R_inv_B_T_;
-  Gk_ = 0.5 * (Gk_ + Gk_.transpose());
+  detail::SymmetrizeInPlace(Gk_);
 
   if (N != nullptr) {
     R_inv_N_T_.noalias() = N->transpose();
     llt_nu_.solveInPlace(R_inv_N_T_);
     Ak_.noalias() = A - B * R_inv_N_T_;
     Hk_.noalias() = Q - (*N) * R_inv_N_T_;
-    Hk_ = 0.5 * (Hk_ + Hk_.transpose());
+    detail::SymmetrizeInPlace(Hk_);
   } else {
     Ak_ = A;
-    Hk_ = 0.5 * (Q + Q.transpose());
+    Hk_ = Q;
+    detail::SymmetrizeInPlace(Hk_);
   }
 
   const int max_doubling = std::min(opts.max_iterations, 60);
   bool converged = false;
+  int iters = 0;
   for (int iter = 0; iter < max_doubling; ++iter) {
-    // W1 = I + Gk * Hk,  W2 = I + Hk * Gk.
+    ++iters;
+    // W1 = I + Gk * Hk.
     W1_.noalias() = Gk_ * Hk_;
     W1_.diagonal().array() += 1.0;
-
-    W2_.noalias() = Hk_ * Gk_;
-    W2_.diagonal().array() += 1.0;
 
     lu_nx_.compute(W1_);
     invW1_Ak_ = lu_nx_.solve(Ak_);
@@ -489,13 +522,13 @@ bool DARE::SolveDoubling(const ConstMatrixRef& A, const ConstMatrixRef& B,
     tmp_nx_nx_.noalias() = Ak_ * invW1_Gk_;
     Gk_next_ = Gk_;
     Gk_next_.noalias() += tmp_nx_nx_ * Ak_.transpose();
-    Gk_next_ = 0.5 * (Gk_next_ + Gk_next_.transpose());
+    detail::SymmetrizeInPlace(Gk_next_);
 
     // Hk_next = Hk + Ak^T * Hk * (I + Gk * Hk)^-1 * Ak.
     tmp_nx_nx_.noalias() = Ak_.transpose() * Hk_;
     Hk_next_ = Hk_;
     Hk_next_.noalias() += tmp_nx_nx_ * invW1_Ak_;
-    Hk_next_ = 0.5 * (Hk_next_ + Hk_next_.transpose());
+    detail::SymmetrizeInPlace(Hk_next_);
 
     const double diff = (Hk_next_ - Hk_).cwiseAbs().maxCoeff();
     const double rel = diff / std::max(1.0, Hk_next_.cwiseAbs().maxCoeff());
@@ -508,8 +541,11 @@ bool DARE::SolveDoubling(const ConstMatrixRef& A, const ConstMatrixRef& B,
     }
   }
 
+  last_iterations_ = iters;
   P = Hk_;
-  ComputeGainFromP(A, B, R, N, P, K, opts.r_regularization);
+  if (!ComputeGainFromP(A, B, R_reg_, N, P, K)) {
+    return false;
+  }
   return converged && P.allFinite() && K.allFinite();
 }
 
@@ -547,10 +583,15 @@ LqrResult Lqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
   const int nx = static_cast<int>(A.rows());
   const int nu = static_cast<int>(B.cols());
   LqrResult res;
-  res.K.resize(nu, nx);
-  res.P.resize(nx, nx);
+  res.K = Matrix::Zero(nu, nx);
+  res.P = Matrix::Zero(nx, nx);
   CARE care(nx, nu);
   res.converged = care.Solve(A, B, Q, R, res.K, res.P);
+  res.iterations = care.last_iterations();
+  if (!res.converged) {
+    res.K.setZero();
+    res.P.setZero();
+  }
   return res;
 }
 
@@ -562,10 +603,15 @@ LqrResult Lqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
   const int nx = static_cast<int>(A.rows());
   const int nu = static_cast<int>(B.cols());
   LqrResult res;
-  res.K.resize(nu, nx);
-  res.P.resize(nx, nx);
+  res.K = Matrix::Zero(nu, nx);
+  res.P = Matrix::Zero(nx, nx);
   CARE care(nx, nu);
   res.converged = care.Solve(A, B, Q, R, N, res.K, res.P);
+  res.iterations = care.last_iterations();
+  if (!res.converged) {
+    res.K.setZero();
+    res.P.setZero();
+  }
   return res;
 }
 
@@ -576,10 +622,15 @@ LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
   const int nx = static_cast<int>(A.rows());
   const int nu = static_cast<int>(B.cols());
   LqrResult res;
-  res.K.resize(nu, nx);
-  res.P.resize(nx, nx);
+  res.K = Matrix::Zero(nu, nx);
+  res.P = Matrix::Zero(nx, nx);
   DARE dare(nx, nu);
   res.converged = dare.Solve(A, B, Q, R, res.K, res.P);
+  res.iterations = dare.last_iterations();
+  if (!res.converged) {
+    res.K.setZero();
+    res.P.setZero();
+  }
   return res;
 }
 
@@ -591,10 +642,15 @@ LqrResult Dlqr(const ConstMatrixRef& A, const ConstMatrixRef& B,
   const int nx = static_cast<int>(A.rows());
   const int nu = static_cast<int>(B.cols());
   LqrResult res;
-  res.K.resize(nu, nx);
-  res.P.resize(nx, nx);
+  res.K = Matrix::Zero(nu, nx);
+  res.P = Matrix::Zero(nx, nx);
   DARE dare(nx, nu);
   res.converged = dare.Solve(A, B, Q, R, N, res.K, res.P);
+  res.iterations = dare.last_iterations();
+  if (!res.converged) {
+    res.K.setZero();
+    res.P.setZero();
+  }
   return res;
 }
 
@@ -637,7 +693,7 @@ bool FHDTLQR::RiccatiRhs(double t, const ConstMatrixRef& P,
   model_fn(t, MatrixRef(A_buf_), MatrixRef(B_buf_), MatrixRef(Q_buf_),
            MatrixRef(R_buf_), MatrixRef(N_buf_));
 
-  R_buf_ = 0.5 * (R_buf_ + R_buf_.transpose());
+  detail::SymmetrizeInPlace(R_buf_);
   r_llt_.compute(R_buf_);
   if (r_llt_.info() != Eigen::Success) {
     return false;
@@ -650,11 +706,12 @@ bool FHDTLQR::RiccatiRhs(double t, const ConstMatrixRef& P,
 
   // Backward-time derivative dP/dtau = -dP/dt for finite-horizon LQR ODE:
   // dP/d(tau) = Q + A^T P + P A - (P B + N) R^-1 (B^T P + N^T)
-  P_dot = 0.5 * (Q_buf_ + Q_buf_.transpose());
+  P_dot = Q_buf_;
+  detail::SymmetrizeInPlace(P_dot);
   P_dot.noalias() += A_buf_.transpose() * P;
   P_dot.noalias() += P * A_buf_;
   P_dot.noalias() -= BT_P_.transpose() * K_out;
-  P_dot = 0.5 * (P_dot + P_dot.transpose());
+  detail::SymmetrizeInPlace(P_dot);
   return P_dot.allFinite() && K_out.allFinite();
 }
 
@@ -761,7 +818,7 @@ FHDTLQR::Result FHDTLQR::Solve(int nx, int nu,
     }
 
     P_cur_.noalias() += sixth_h * (k1_ + 2.0 * k2_ + 2.0 * k3_ + k4_);
-    P_cur_ = 0.5 * (P_cur_ + P_cur_.transpose());
+    detail::SymmetrizeInPlace(P_cur_);
     if (!P_cur_.allFinite()) {
       res.converged = false;
       return res;
@@ -781,7 +838,11 @@ FHDTLQR::Result FHDTLQR::Solve(int nx, int nu,
                                     Vector::Zero(nx));
   const std::vector<Vector> zeros_u(static_cast<std::size_t>(num_steps) + 1,
                                     Vector::Zero(nu));
-  res.policy.SetTrajectory(res.time, zeros_x, zeros_u, res.K,
+  std::vector<Matrix> policy_K(res.K.size());
+  for (std::size_t i = 0; i < res.K.size(); ++i) {
+    policy_K[i] = -res.K[i];
+  }
+  res.policy.SetTrajectory(res.time, zeros_x, zeros_u, policy_K,
                            InterpolationType::kLinear);
   res.converged = true;
   return res;

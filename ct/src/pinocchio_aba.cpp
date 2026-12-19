@@ -38,6 +38,9 @@ void PinocchioDynamics::Impl::PopulateContactForces(
 void PinocchioDynamics::Evaluate(double /*t*/, const ConstVectorRef& x,
                                  const ConstVectorRef& u,
                                  VectorRef x_dot) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("PinocchioDynamics is unconfigured");
+  }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
   detail::CheckSize(x_dot, nx_, "x_dot");

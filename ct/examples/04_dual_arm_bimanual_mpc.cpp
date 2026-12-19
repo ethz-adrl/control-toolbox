@@ -105,6 +105,9 @@ void WriteHandoverCsv(const std::string& path, double dt,
       "right_rubber_hand"};
 
   std::ofstream csv(path);
+  if (!csv.is_open()) {
+    throw std::runtime_error("Failed to open CSV output: " + path);
+  }
   csv << "t,mode,lx,ly,lz,rx,ry,rz";
   for (int i = 0; i < nu; ++i) csv << ",q" << i;
   for (int i = 0; i < nu; ++i) csv << ",u" << i;
@@ -113,11 +116,12 @@ void WriteHandoverCsv(const std::string& path, double dt,
   }
   csv << "\n";
 
-  for (int k = 0; k <= N; ++k) {
-    const double t = k * dt;
+  const auto n_sz = static_cast<std::size_t>(N);
+  for (std::size_t k = 0; k <= n_sz; ++k) {
+    const double t = static_cast<double>(k) * dt;
     const ct::Vector pl = pin.FramePosition(xt[k].head(nu), l_id);
     const ct::Vector pr = pin.FramePosition(xt[k].head(nu), r_id);
-    const ct::Vector& uk = (k < N) ? ut[k] : ut[N - 1];
+    const ct::Vector& uk = (k < n_sz) ? ut[k] : ut[n_sz - 1];
     csv << std::setprecision(7) << t << "," << schedule.ModeAt(t) << ","
         << pl(0) << "," << pl(1) << "," << pl(2) << "," << pr(0) << "," << pr(1)
         << "," << pr(2);
@@ -274,7 +278,9 @@ int main(int argc, char** argv) {
   opts.max_iterations = cfg.max_iterations;
   opts.num_threads = cfg.num_threads;
   opts.lm_init = 1e-2;
-  opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+  opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                        ? ct::LQOCSolver::Backend::kHpipm
+                        : ct::LQOCSolver::Backend::kAuto;
 
   ct::GNMS gnms(dyn, cost, cfg.horizon, cfg.dt, opts);
   gnms.SetInputBounds(-pin_left.EffortLimits(), pin_left.EffortLimits());
@@ -289,7 +295,8 @@ int main(int argc, char** argv) {
 
   // 5. Diagnostics & Optional CSV Export
   const auto& xt = gnms.x_trajectory();
-  const int k_h = static_cast<int>(std::llround(cfg.t_handover / cfg.dt));
+  const auto k_h =
+      static_cast<std::size_t>(std::llround(cfg.t_handover / cfg.dt));
   const double handover_gap =
       (pin_left.FramePosition(xt[k_h].head(nu), l_id) -
        pin_left.FramePosition(xt[k_h].head(nu), r_id) - d_grasp)

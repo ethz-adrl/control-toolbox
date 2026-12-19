@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
@@ -17,6 +20,8 @@ constexpr int kStateSig = mjSTATE_QPOS | mjSTATE_QVEL | mjSTATE_ACT;
 
 using RowMajorMatrix =
     Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
+
+std::atomic<std::uint64_t> g_next_mj_store_id{1};
 
 }  // namespace
 
@@ -34,36 +39,94 @@ struct MuJoCoDynamics::Impl {
 
   struct ThreadWorkspace {
     std::unique_ptr<mjData, DataDeleter> data;
+    std::unique_ptr<mjData, DataDeleter> query_data;
     RowMajorMatrix A_rm;
     RowMajorMatrix B_rm;
     RowMajorMatrix jacp_rm;
     FiniteDiffLinearizer fd;
+    Vector x_pert;
+    Vector y_plus;
+    Vector y_minus;
   };
 
+  struct WorkspaceStore {
+    std::mutex mtx;
+    std::unordered_map<std::thread::id, std::shared_ptr<ThreadWorkspace>>
+        by_tid;
+  };
+
+  // Declared before `store` so `store` (owning mjData) is destroyed before
+  // `model`.
   std::shared_ptr<mjModel> model;
-  mutable std::mutex ws_mtx;
-  mutable std::unordered_map<std::thread::id, std::unique_ptr<ThreadWorkspace>>
-      workspaces;
+  std::uint64_t store_id =
+      g_next_mj_store_id.fetch_add(1, std::memory_order_relaxed);
+  std::shared_ptr<WorkspaceStore> store = std::make_shared<WorkspaceStore>();
 
   ThreadWorkspace& Workspace() const {
-    const auto tid = std::this_thread::get_id();
-    std::scoped_lock lock(ws_mtx);
-    auto& ptr = workspaces[tid];
-    if (!ptr) {
-      ptr = std::make_unique<ThreadWorkspace>();
-      ptr->data.reset(mj_makeData(model.get()));
-      if (!ptr->data) {
-        throw std::runtime_error("mj_makeData failed");
+    struct LocalEntry {
+      std::weak_ptr<WorkspaceStore> store_ref;
+      std::weak_ptr<ThreadWorkspace> ws_ref;
+    };
+    struct ThreadLocalCache {
+      std::thread::id tid = std::this_thread::get_id();
+      std::unordered_map<std::uint64_t, LocalEntry> entries;
+      ~ThreadLocalCache() {
+        for (auto& kv : entries) {
+          if (auto s = kv.second.store_ref.lock()) {
+            std::scoped_lock lock(s->mtx);
+            s->by_tid.erase(tid);
+          }
+        }
       }
-      const int ndx = static_cast<int>(2 * model->nv + model->na);
-      const int nx = static_cast<int>(model->nq + model->nv + model->na);
-      const int nu = static_cast<int>(model->nu);
-      ptr->A_rm.resize(ndx, ndx);
-      ptr->B_rm.resize(ndx, nu);
-      ptr->jacp_rm.resize(3, static_cast<int>(model->nv));
-      ptr->fd.Resize(nx, nu, nx);
+    };
+
+    thread_local ThreadLocalCache tlc;
+    if (auto it = tlc.entries.find(store_id); it != tlc.entries.end()) {
+      if (auto ws = it->second.ws_ref.lock()) {
+        return *ws;
+      }
     }
-    return *ptr;
+
+    if (tlc.entries.size() > 64) {
+      for (auto it = tlc.entries.begin(); it != tlc.entries.end();) {
+        if (it->second.store_ref.expired()) {
+          it = tlc.entries.erase(it);
+        } else {
+          ++it;
+        }
+      }
+    }
+
+    std::shared_ptr<ThreadWorkspace> ws;
+    {
+      std::scoped_lock lock(store->mtx);
+      auto& slot = store->by_tid[tlc.tid];
+      if (!slot) {
+        auto fresh = std::make_shared<ThreadWorkspace>();
+        fresh->data.reset(mj_makeData(model.get()));
+        fresh->query_data.reset(mj_makeData(model.get()));
+        if (!fresh->data || !fresh->query_data) {
+          throw std::runtime_error("mj_makeData failed");
+        }
+        const int ndx = static_cast<int>(2 * model->nv + model->na);
+        const int nx = static_cast<int>(model->nq + model->nv + model->na);
+        const int nu = static_cast<int>(model->nu);
+        fresh->A_rm.resize(ndx, ndx);
+        fresh->B_rm.resize(ndx, nu);
+        fresh->jacp_rm.resize(3, static_cast<int>(model->nv));
+        if (nu > 0) {
+          fresh->fd.Resize(nx, nu, nx);
+        } else {
+          fresh->x_pert.resize(nx);
+          fresh->y_plus.resize(nx);
+          fresh->y_minus.resize(nx);
+        }
+        slot = std::move(fresh);
+      }
+      ws = slot;
+    }
+    tlc.entries[store_id] = LocalEntry{store, ws};
+    return *ws;
   }
 
   void InitData() { (void)Workspace(); }
@@ -85,15 +148,58 @@ MuJoCoDynamics::MuJoCoDynamics(std::shared_ptr<Impl> impl)
 }
 
 MuJoCoDynamics::~MuJoCoDynamics() = default;
-MuJoCoDynamics::MuJoCoDynamics(MuJoCoDynamics&&) noexcept = default;
-MuJoCoDynamics& MuJoCoDynamics::operator=(MuJoCoDynamics&&) noexcept = default;
+
+MuJoCoDynamics::MuJoCoDynamics(MuJoCoDynamics&& other) noexcept
+    : impl_(std::move(other.impl_)),
+      nq_(other.nq_),
+      nv_(other.nv_),
+      na_(other.na_),
+      nx_(other.nx_),
+      ndx_(other.ndx_),
+      nu_(other.nu_),
+      timestep_(other.timestep_) {
+  other.nx_ = 0;
+  other.ndx_ = 0;
+  other.nu_ = 0;
+  other.nq_ = 0;
+  other.nv_ = 0;
+  other.na_ = 0;
+  other.timestep_ = 0.0;
+}
+
+MuJoCoDynamics& MuJoCoDynamics::operator=(MuJoCoDynamics&& other) noexcept {
+  if (this == &other) return *this;
+  impl_ = std::move(other.impl_);
+  nx_ = other.nx_;
+  ndx_ = other.ndx_;
+  nu_ = other.nu_;
+  nq_ = other.nq_;
+  nv_ = other.nv_;
+  na_ = other.na_;
+  timestep_ = other.timestep_;
+  other.nx_ = 0;
+  other.ndx_ = 0;
+  other.nu_ = 0;
+  other.nq_ = 0;
+  other.nv_ = 0;
+  other.na_ = 0;
+  other.timestep_ = 0.0;
+  return *this;
+}
 
 MuJoCoDynamics::MuJoCoDynamics(const MuJoCoDynamics& other) { *this = other; }
 
 MuJoCoDynamics& MuJoCoDynamics::operator=(const MuJoCoDynamics& other) {
   if (this == &other) return *this;
-  if (!other.impl_) {
+  if (!other.impl_ || !other.impl_->model) {
     impl_.reset();
+    nq_ = 0;
+    nv_ = 0;
+    na_ = 0;
+    nx_ = 0;
+    ndx_ = 0;
+    nu_ = 0;
+    timestep_ = 0.0;
     return *this;
   }
   auto new_impl = std::make_shared<Impl>();
@@ -126,8 +232,9 @@ MuJoCoDynamics MuJoCoDynamics::FromXmlString(const std::string& xml) {
   }
   mj_deleteSpec(spec);
 
+  std::shared_ptr<mjModel> model(raw_model, Impl::ModelDeleter{});
   auto impl = std::make_shared<Impl>();
-  impl->model = std::shared_ptr<mjModel>(raw_model, Impl::ModelDeleter{});
+  impl->model = std::move(model);
   impl->InitData();
   return MuJoCoDynamics(std::move(impl));
 }
@@ -139,8 +246,9 @@ MuJoCoDynamics MuJoCoDynamics::FromXmlPath(const std::string& path) {
   if (!raw_model) {
     throw std::runtime_error(std::string("mj_loadXML failed: ") + err.data());
   }
+  std::shared_ptr<mjModel> model(raw_model, Impl::ModelDeleter{});
   auto impl = std::make_shared<Impl>();
-  impl->model = std::shared_ptr<mjModel>(raw_model, Impl::ModelDeleter{});
+  impl->model = std::move(model);
   impl->InitData();
   return MuJoCoDynamics(std::move(impl));
 }
@@ -154,8 +262,9 @@ MuJoCoDynamics MuJoCoDynamics::FromSpec(mjSpec* spec) {
     const std::string msg = mjs_getError(spec) ? mjs_getError(spec) : "unknown";
     throw std::runtime_error("mj_compile failed: " + msg);
   }
+  std::shared_ptr<mjModel> model(raw_model, Impl::ModelDeleter{});
   auto impl = std::make_shared<Impl>();
-  impl->model = std::shared_ptr<mjModel>(raw_model, Impl::ModelDeleter{});
+  impl->model = std::move(model);
   impl->InitData();
   return MuJoCoDynamics(std::move(impl));
 }
@@ -164,38 +273,55 @@ const mjModel* MuJoCoDynamics::model() const {
   return impl_ ? impl_->model.get() : nullptr;
 }
 mjData* MuJoCoDynamics::data() {
-  return impl_ ? impl_->Workspace().data.get() : nullptr;
+  return (impl_ && impl_->model) ? impl_->Workspace().data.get() : nullptr;
 }
 const mjData* MuJoCoDynamics::data() const {
-  return impl_ ? impl_->Workspace().data.get() : nullptr;
+  return (impl_ && impl_->model) ? impl_->Workspace().data.get() : nullptr;
 }
 
 void MuJoCoDynamics::SetState(const ConstVectorRef& x,
                               const ConstVectorRef& u) {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
   auto& ws = impl_->Workspace();
   mj_setState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
   std::fill_n(ws.data->qacc_warmstart, nv_, 0.0);
-  std::copy_n(u.data(), nu_, ws.data->ctrl);
+  if (nu_ > 0) {
+    std::copy_n(u.data(), nu_, ws.data->ctrl);
+  }
 }
 
 void MuJoCoDynamics::GetState(VectorRef x) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   detail::CheckSize(x, nx_, "x");
   auto& ws = impl_->Workspace();
   mj_getState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
 }
 
-void MuJoCoDynamics::Step(double /*t*/, const ConstVectorRef& x,
+void MuJoCoDynamics::Step(double t, const ConstVectorRef& x,
                           const ConstVectorRef& u, VectorRef x_next,
                           int substeps) {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   detail::CheckPositive(substeps, "substeps");
-  auto& ws = impl_->Workspace();
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
+  detail::CheckSize(x_next, nx_, "x_next");
+  auto& ws = impl_->Workspace();
   mj_setState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
+  if (std::isfinite(t)) {
+    ws.data->time = t;
+  }
   std::fill_n(ws.data->qacc_warmstart, nv_, 0.0);
-  std::copy_n(u.data(), nu_, ws.data->ctrl);
+  if (nu_ > 0) {
+    std::copy_n(u.data(), nu_, ws.data->ctrl);
+  }
   for (int s = 0; s < substeps; ++s) {
     mj_step(impl_->model.get(), ws.data.get());
   }
@@ -206,33 +332,79 @@ void MuJoCoDynamics::Linearize(double t, const ConstVectorRef& x,
                                const ConstVectorRef& u, MatrixRef A,
                                MatrixRef B, double eps, bool centered,
                                int substeps) {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  detail::CheckPositive(substeps, "substeps");
+  if (!std::isfinite(eps) || eps <= 0.0) {
+    throw std::invalid_argument(
+        "MuJoCoDynamics::Linearize: eps must be finite and > 0");
+  }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
   detail::CheckShape(A, nx_, nx_, "A");
   detail::CheckShape(B, nx_, nu_, "B");
   auto& ws = impl_->Workspace();
 
-  if (substeps == 1 && nq_ == nv_) {
-    mj_setState(impl_->model.get(), ws.data.get(), x.data(), kStateSig);
+  const mjModel* m = impl_->model.get();
+  const bool can_transition_fd =
+      (substeps == 1 && nq_ == nv_ && m->opt.integrator != mjINT_RK4 &&
+       m->nhistory == 0 && !(m->opt.enableflags & mjENBL_SLEEP));
+  if (can_transition_fd) {
+    mj_setState(m, ws.data.get(), x.data(), kStateSig);
+    if (std::isfinite(t)) {
+      ws.data->time = t;
+    }
     std::fill_n(ws.data->qacc_warmstart, nv_, 0.0);
-    std::copy_n(u.data(), nu_, ws.data->ctrl);
-    mjd_transitionFD(impl_->model.get(), ws.data.get(), eps, centered ? 1 : 0,
-                     ws.A_rm.data(), ws.B_rm.data(), nullptr, nullptr);
+    if (nu_ > 0) {
+      std::copy_n(u.data(), nu_, ws.data->ctrl);
+    }
+    mjd_transitionFD(m, ws.data.get(), eps, centered ? 1 : 0, ws.A_rm.data(),
+                     ws.B_rm.data(), nullptr, nullptr);
     A = ws.A_rm;
     B = ws.B_rm;
     return;
   }
 
-  ws.fd.set_eps(eps);
-  ws.fd.Linearize(
-      [this, substeps](double tt, const ConstVectorRef& xx,
-                       const ConstVectorRef& uu,
-                       VectorRef xn) { Step(tt, xx, uu, xn, substeps); },
-      t, x, u, A, B);
+  if (nu_ > 0) {
+    ws.fd.set_scheme(centered ? FiniteDiffLinearizer::Scheme::kCentral
+                              : FiniteDiffLinearizer::Scheme::kForward);
+    ws.fd.set_eps(eps);
+    ws.fd.Linearize(
+        [this, substeps](double tt, const ConstVectorRef& xx,
+                         const ConstVectorRef& uu,
+                         VectorRef xn) { Step(tt, xx, uu, xn, substeps); },
+        t, x, u, A, B);
+  } else {
+    ws.x_pert = x;
+    if (!centered) {
+      Step(t, x, u, ws.y_minus, substeps);
+    }
+    for (int j = 0; j < nx_; ++j) {
+      const double h = eps * std::max(1.0, std::abs(x(j)));
+      ws.x_pert(j) = x(j) + h;
+      Step(t, ws.x_pert, u, ws.y_plus, substeps);
+      if (centered) {
+        ws.x_pert(j) = x(j) - h;
+        Step(t, ws.x_pert, u, ws.y_minus, substeps);
+        A.col(j).noalias() = (ws.y_plus - ws.y_minus) / (2.0 * h);
+      } else {
+        A.col(j).noalias() = (ws.y_plus - ws.y_minus) / h;
+      }
+      ws.x_pert(j) = x(j);
+    }
+  }
 }
 
 DiscreteDynamics MuJoCoDynamics::AsDiscreteDynamics(int substeps, double eps) {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   detail::CheckPositive(substeps, "substeps");
+  if (!std::isfinite(eps) || eps <= 0.0) {
+    throw std::invalid_argument(
+        "MuJoCoDynamics::AsDiscreteDynamics: eps must be finite and > 0");
+  }
   MuJoCoDynamics copy = *this;
   return {nx_, nu_,
           [copy, substeps](double t, const ConstVectorRef& x,
@@ -248,6 +420,9 @@ DiscreteDynamics MuJoCoDynamics::AsDiscreteDynamics(int substeps, double eps) {
 }
 
 int MuJoCoDynamics::BodyId(const std::string& body_name) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   const int id = mj_name2id(impl_->model.get(), mjOBJ_BODY, body_name.c_str());
   if (id < 0) {
     throw std::invalid_argument("Unknown MuJoCo body: " + body_name);
@@ -257,22 +432,29 @@ int MuJoCoDynamics::BodyId(const std::string& body_name) const {
 
 Vector MuJoCoDynamics::BodyPosition(const ConstVectorRef& q,
                                     int body_id) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   detail::CheckSize(q, nq_, "q");
   if (body_id < 0 || body_id >= impl_->model->nbody) {
     throw std::out_of_range("MuJoCo body_id out of range");
   }
   auto& ws = impl_->Workspace();
-  std::copy_n(q.data(), nq_, ws.data->qpos);
-  mj_kinematics(impl_->model.get(), ws.data.get());
+  std::copy_n(q.data(), nq_, ws.query_data->qpos);
+  mj_kinematics(impl_->model.get(), ws.query_data.get());
   Vector p(3);
-  p << ws.data->xpos[3 * body_id + 0], ws.data->xpos[3 * body_id + 1],
-      ws.data->xpos[3 * body_id + 2];
+  p << ws.query_data->xpos[3 * body_id + 0],
+      ws.query_data->xpos[3 * body_id + 1],
+      ws.query_data->xpos[3 * body_id + 2];
   return p;
 }
 
 void MuJoCoDynamics::BodyPositionAndJacobian(const ConstVectorRef& x,
                                              int body_id, VectorRef p,
                                              MatrixRef J_pos) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(p, 3, "p");
   detail::CheckShape(J_pos, 3, nx_, "J_pos");
@@ -284,13 +466,14 @@ void MuJoCoDynamics::BodyPositionAndJacobian(const ConstVectorRef& x,
     throw std::out_of_range("MuJoCo body_id out of range");
   }
   auto& ws = impl_->Workspace();
-  std::copy_n(x.data(), nq_, ws.data->qpos);
-  mj_kinematics(impl_->model.get(), ws.data.get());
-  mj_comPos(impl_->model.get(), ws.data.get());
-  p << ws.data->xpos[3 * body_id + 0], ws.data->xpos[3 * body_id + 1],
-      ws.data->xpos[3 * body_id + 2];
-  mj_jacBody(impl_->model.get(), ws.data.get(), ws.jacp_rm.data(), nullptr,
-             body_id);
+  std::copy_n(x.data(), nq_, ws.query_data->qpos);
+  mj_kinematics(impl_->model.get(), ws.query_data.get());
+  mj_comPos(impl_->model.get(), ws.query_data.get());
+  p << ws.query_data->xpos[3 * body_id + 0],
+      ws.query_data->xpos[3 * body_id + 1],
+      ws.query_data->xpos[3 * body_id + 2];
+  mj_jacBody(impl_->model.get(), ws.query_data.get(), ws.jacp_rm.data(),
+             nullptr, body_id);
   J_pos.setZero();
   J_pos.leftCols(nv_) = ws.jacp_rm;
 }
@@ -298,6 +481,9 @@ void MuJoCoDynamics::BodyPositionAndJacobian(const ConstVectorRef& x,
 CostTerm MuJoCoDynamics::CreateBodyPositionCost(
     const std::string& body_name, const ConstMatrixRef& Q_pos,
     const ConstVectorRef& p_ref, const ConstMatrixRef& Qf_pos) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   const int bid = BodyId(body_name);
   MuJoCoDynamics copy = *this;
   auto fn = [copy, bid](const ConstVectorRef& x, VectorRef p, MatrixRef J_pos) {
@@ -310,6 +496,9 @@ CostTerm MuJoCoDynamics::CreateBodyPositionCost(
 CostTerm MuJoCoDynamics::CreateBodyPositionTimeVaryingCost(
     const std::string& body_name, const ConstMatrixRef& Q_pos,
     CostTerm::TaskPosRefFn ref_fn, const ConstMatrixRef& Qf_pos) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   const int bid = BodyId(body_name);
   MuJoCoDynamics copy = *this;
   auto fn = [copy, bid](const ConstVectorRef& x, VectorRef p, MatrixRef J_pos) {
@@ -320,22 +509,28 @@ CostTerm MuJoCoDynamics::CreateBodyPositionTimeVaryingCost(
 }
 
 Vector MuJoCoDynamics::GravityBias(const ConstVectorRef& q) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   detail::CheckSize(q, nq_, "q");
   auto& ws = impl_->Workspace();
-  std::copy_n(q.data(), nq_, ws.data->qpos);
-  std::fill_n(ws.data->qvel, nv_, 0.0);
-  mj_forward(impl_->model.get(), ws.data.get());
+  std::copy_n(q.data(), nq_, ws.query_data->qpos);
+  std::fill_n(ws.query_data->qvel, nv_, 0.0);
+  mj_forward(impl_->model.get(), ws.query_data.get());
   Vector bias(nv_);
-  std::copy_n(ws.data->qfrc_bias, nv_, bias.data());
+  std::copy_n(ws.query_data->qfrc_bias, nv_, bias.data());
   return bias;
 }
 
 int MuJoCoDynamics::ContactCount() const {
-  return impl_ ? impl_->Workspace().data->ncon : 0;
+  return (impl_ && impl_->model) ? impl_->Workspace().data->ncon : 0;
 }
 
 bool MuJoCoDynamics::HasGeomContact(const std::string& geom_a,
                                     const std::string& geom_b) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   const int ga = mj_name2id(impl_->model.get(), mjOBJ_GEOM, geom_a.c_str());
   const int gb = mj_name2id(impl_->model.get(), mjOBJ_GEOM, geom_b.c_str());
   if (ga < 0 || gb < 0) return false;
@@ -349,6 +544,9 @@ bool MuJoCoDynamics::HasGeomContact(const std::string& geom_a,
 }
 
 bool MuJoCoDynamics::HasAnyGeomContact(const std::string& geom_name) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
   const int g = mj_name2id(impl_->model.get(), mjOBJ_GEOM, geom_name.c_str());
   if (g < 0) return false;
   const mjData* d = impl_->Workspace().data.get();

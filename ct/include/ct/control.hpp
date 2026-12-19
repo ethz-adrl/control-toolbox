@@ -8,8 +8,8 @@
 
 namespace ct {
 
-/// Scalar PID controller with derivative filtering, anti-windup integral clamp,
-/// and output saturation. Zero heap allocation after construction.
+/// Scalar PID controller with anti-windup integral clamp and output
+/// saturation. Zero heap allocation after construction.
 class PID {
  public:
   struct Parameters {
@@ -37,7 +37,8 @@ class PID {
   void SetSetpoint(double state, double derivative = 0.0);
   [[nodiscard]] const Setpoint& setpoint() const { return setpoint_; }
 
-  void Reset(double initial_state = 0.0, double initial_integral = 0.0);
+  void Reset();
+  void Reset(double initial_state, double initial_integral = 0.0);
 
   /// Computes control output using an externally provided state derivative.
   double Compute(double state, double derivative, double dt = -1.0);

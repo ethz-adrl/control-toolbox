@@ -182,10 +182,16 @@ def main() -> int:
         )
 
     run_ilqr("Py compile_ode iLQR Riccati", ct.LQOCBackend.Riccati, False)
-    run_ilqr("Py compile_ode iLQR HPIPM (unconstrained)", ct.LQOCBackend.HPIPM, False)
-    run_ilqr("Py compile_ode iLQR HPIPM (bounded)", ct.LQOCBackend.HPIPM, True)
+    if ct.LQOCSolver.has_hpipm_support():
+        run_ilqr("Py compile_ode iLQR HPIPM (unconstrained)", ct.LQOCBackend.HPIPM, False)
+        run_ilqr("Py compile_ode iLQR HPIPM (bounded)", ct.LQOCBackend.HPIPM, True)
+    else:
+        run_ilqr("Py compile_ode iLQR BoxRiccati (bounded)", ct.LQOCBackend.BoxRiccati, True)
     run_mpc("Py compile_ode MPC (H=40) Riccati", ct.LQOCBackend.Riccati, False)
-    run_mpc("Py compile_ode MPC (H=40) HPIPM (bounded)", ct.LQOCBackend.HPIPM, True)
+    if ct.LQOCSolver.has_hpipm_support():
+        run_mpc("Py compile_ode MPC (H=40) HPIPM (bounded)", ct.LQOCBackend.HPIPM, True)
+    else:
+        run_mpc("Py compile_ode MPC (H=40) BoxRiccati (bounded)", ct.LQOCBackend.BoxRiccati, True)
 
     for r in rows:
         print(

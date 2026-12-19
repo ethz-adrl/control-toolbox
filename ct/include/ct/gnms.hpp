@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <vector>
 
 #include "ct/constraints.hpp"
@@ -125,10 +126,13 @@ class GNMS {
   void SetControlInitialGuess(const ConstVectorRef& x0,
                               const std::vector<Vector>& u_init,
                               double t0 = 0.0);
+  void SetConstantInitialGuess(const ConstVectorRef& x0,
+                               const ConstVectorRef& u0, double t0 = 0.0);
   void ShiftWarmStart(int shift_steps);
 
   CostModel& cost_model() { return cost_; }
   [[nodiscard]] const CostModel& cost_model() const { return cost_; }
+  [[nodiscard]] const DiscreteDynamics& dynamics() const { return dynamics_; }
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
@@ -153,7 +157,15 @@ class GNMS {
   [[nodiscard]] const Vector& u_ub() const { return u_ub_; }
 
  private:
+  struct WorkerPool;
+
   void AllocateWorkspace();
+  void ResizeConstraintWorkspace();
+  void RebuildWorkers();
+  void SyncWorkerCosts();
+  void RunParallel(int n_threads, void (*fn)(void*, int, int, int),
+                   void* ctx) const;
+  void FillDxBounds(int k, bool use_trust_x, double trust_r);
   void EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
                             const std::vector<Vector>& u_traj,
                             std::vector<Vector>& x_shoot_out,
@@ -196,6 +208,7 @@ class GNMS {
 
   mutable std::vector<DiscreteDynamics> worker_dynamics_;
   mutable std::vector<CostModel> worker_costs_;
+  mutable std::shared_ptr<WorkerPool> worker_pool_;
 
   bool has_u_bounds_ = false;
   Vector u_lb_;

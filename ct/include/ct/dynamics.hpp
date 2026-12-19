@@ -49,6 +49,7 @@ class PhaseSequence {
 
   void Reset(int initial_mode);
   void AddSwitch(double time, int mode);
+  [[nodiscard]] int initial_mode() const { return initial_mode_; }
   [[nodiscard]] int ModeAt(double t) const;
   [[nodiscard]] const std::vector<ModeSwitch>& switches() const {
     return switches_;
@@ -483,12 +484,22 @@ class ODE45Integrator {
   void Step(double t, double dt, const ConstVectorRef& x,
             const ConstVectorRef& u, VectorRef x_next) const;
 
+  /// Propagates discrete sensitivities (A_d, B_d) over [t, t + dt] along the
+  /// adaptive Dormand-Prince steps using jacobian_fn_.
+  void LinearizeStep(double t, double dt, const ConstVectorRef& x,
+                     const ConstVectorRef& u, MatrixRef A, MatrixRef B) const;
+
   [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(
       double dt, double fd_eps = 1e-6,
       FiniteDiffLinearizer::Scheme fd_scheme =
           FiniteDiffLinearizer::Scheme::kForward) const;
 
  private:
+  bool IntegrateImpl(double t0, double t1, const ConstVectorRef& x,
+                     const ConstVectorRef& u, VectorRef x_out,
+                     const StepObserverFn& observer, Matrix* A_out,
+                     Matrix* B_out) const;
+
   int nx_ = 0;
   int nu_ = 0;
   Options opts_{};
@@ -506,6 +517,25 @@ class ODE45Integrator {
   mutable Vector x_next_;
   mutable Vector x_tmp_;
   mutable Vector err_vec_;
+
+  mutable Matrix ac_;
+  mutable Matrix bc_;
+  mutable Matrix phi_x_;
+  mutable Matrix phi_u_;
+  mutable Matrix s1x_;
+  mutable Matrix s2x_;
+  mutable Matrix s3x_;
+  mutable Matrix s4x_;
+  mutable Matrix s5x_;
+  mutable Matrix s6x_;
+  mutable Matrix s1u_;
+  mutable Matrix s2u_;
+  mutable Matrix s3u_;
+  mutable Matrix s4u_;
+  mutable Matrix s5u_;
+  mutable Matrix s6u_;
+  mutable Matrix tmp_xx_;
+  mutable Matrix tmp_xu_;
 };
 
 }  // namespace ct

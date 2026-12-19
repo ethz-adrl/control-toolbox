@@ -6,22 +6,23 @@ else()
   set(CT_LIB_IS_TOP_LEVEL FALSE)
 endif()
 
+if(NOT COMMAND ct_apply_strict_compile_options)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/compilerSettings.cmake)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ct-cmake-helpers.cmake)
+endif()
+
 project(ct VERSION 4.0.0 LANGUAGES CXX)
 
 if(CT_LIB_IS_TOP_LEVEL)
+  if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
+  endif()
   if(NOT DEFINED CMAKE_CXX_STANDARD)
     set(CMAKE_CXX_STANDARD 20)
   endif()
   set(CMAKE_CXX_STANDARD_REQUIRED ON)
   set(CMAKE_CXX_EXTENSIONS OFF)
   set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
-endif()
-
-if(NOT COMMAND ct_apply_strict_compile_options)
-  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/compilerSettings.cmake)
-  include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ct-cmake-helpers.cmake)
-endif()
-if(CT_LIB_IS_TOP_LEVEL)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/clang-cxx-dev-tools.cmake)
 endif()
 
@@ -50,6 +51,7 @@ endif()
 list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio" "/opt/mujoco")
 
 find_package(Eigen3 REQUIRED)
+find_package(Threads REQUIRED)
 set(CT_HAVE_HPIPM FALSE)
 set(CT_HPIPM_LIBS "")
 if(CT_ENABLE_HPIPM)
@@ -179,7 +181,7 @@ target_include_directories(ct PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
-target_link_libraries(ct PUBLIC Eigen3::Eigen PRIVATE ${CMAKE_DL_LIBS})
+target_link_libraries(ct PUBLIC Eigen3::Eigen PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 if(CT_HAVE_HPIPM)
   target_compile_definitions(ct PRIVATE CT_USE_HPIPM)
   target_link_libraries(ct PRIVATE ${CT_HPIPM_LIBS})
@@ -249,7 +251,7 @@ if(CT_BUILD_CLI)
   add_executable(ct-solve tools/ct_solve.cpp)
   target_link_libraries(ct-solve PRIVATE ct)
   ct_apply_strict_compile_options(ct-solve)
-  if(CT_BUILD_PYTHON)
+  if(CT_BUILD_PYTHON AND SKBUILD)
     install(TARGETS ct-solve RUNTIME DESTINATION ct/bin COMPONENT python)
   else()
     install(TARGETS ct-solve RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -317,6 +319,13 @@ if(CT_BUILD_PYTHON)
   find_package(nanobind CONFIG REQUIRED)
 
   nanobind_add_module(_ct python/bindings.cpp)
+  ct_apply_strict_compile_options(_ct)
+  if(CT_STRICT_WARNINGS)
+    # CPython/nanobind macros (NB_MODULE, Py_DECREF) expand to C-style casts.
+    target_compile_options(_ct PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wno-old-style-cast -Wno-cast-qual>
+    )
+  endif()
   target_link_libraries(_ct PRIVATE ct ct_dms)
   set_target_properties(_ct PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
   if(CT_HAVE_MUJOCO)
@@ -331,6 +340,24 @@ if(CT_BUILD_PYTHON)
     target_compile_definitions(_ct PRIVATE CT_USE_IPOPT)
   endif()
   install(TARGETS _ct LIBRARY DESTINATION ct COMPONENT python)
+  if(BUILD_SHARED_LIBS)
+    install(TARGETS ct ct_dms
+      LIBRARY DESTINATION ct COMPONENT python
+      RUNTIME DESTINATION ct COMPONENT python
+    )
+    if(CT_HAVE_MUJOCO)
+      install(TARGETS ct_mujoco
+        LIBRARY DESTINATION ct COMPONENT python
+        RUNTIME DESTINATION ct COMPONENT python
+      )
+    endif()
+    if(CT_HAVE_PINOCCHIO)
+      install(TARGETS ct_pinocchio
+        LIBRARY DESTINATION ct COMPONENT python
+        RUNTIME DESTINATION ct COMPONENT python
+      )
+    endif()
+  endif()
   nanobind_add_stub(
     _ct_stub
     MODULE _ct
@@ -441,7 +468,10 @@ if(BUILD_TESTS)
         $<$<BOOL:${CT_HAVE_HPIPM}>:CT_USE_HPIPM>
         $<$<TARGET_EXISTS:ct_test_dyn_plugin>:CT_TEST_DYN_PLUGIN_PATH="$<TARGET_FILE:ct_test_dyn_plugin>">
       )
-      target_compile_options(ct_rt_no_malloc_test PRIVATE -UNDEBUG)
+      target_compile_options(ct_rt_no_malloc_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>
+      )
       target_link_libraries(ct_rt_no_malloc_test PRIVATE
         Eigen3::Eigen
         ${CT_HPIPM_LIBS}
@@ -495,17 +525,36 @@ if(BUILD_TESTS)
 
     if(CT_HAVE_PINOCCHIO AND
        EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/test/ct_pinocchio_test.cpp")
-      add_executable(ct_pinocchio_test test/ct_pinocchio_test.cpp)
+      add_executable(ct_pinocchio_test
+        test/ct_pinocchio_test.cpp
+        src/pinocchio_bridge.cpp
+        src/pinocchio_aba.cpp
+        src/pinocchio_derivs.cpp
+        ${CT_SOURCES}
+      )
+      target_include_directories(ct_pinocchio_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/include
+      )
       target_compile_definitions(ct_pinocchio_test PRIVATE
         EIGEN_RUNTIME_NO_MALLOC
         $<$<BOOL:${CT_HAVE_HPIPM}>:CT_USE_HPIPM>
       )
-      target_compile_options(ct_pinocchio_test PRIVATE -UNDEBUG)
+      target_compile_options(ct_pinocchio_test PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>
+      )
       target_link_libraries(ct_pinocchio_test PRIVATE
-        ct::pinocchio
+        Eigen3::Eigen
+        pinocchio::pinocchio
+        ${CT_HPIPM_LIBS}
+        Threads::Threads
+        ${CMAKE_DL_LIBS}
         GTest::gtest_main
       )
       ct_apply_strict_compile_options(ct_pinocchio_test)
+      if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        target_compile_options(ct_pinocchio_test PRIVATE -Wno-psabi -g0)
+      endif()
       add_test(NAME ct_pinocchio_test COMMAND ct_pinocchio_test)
     endif()
 

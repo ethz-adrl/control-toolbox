@@ -86,7 +86,9 @@ void FDQuadraticizeStage(const CostTerm::StageCostFn& fn, int nx, int nu,
                          MatrixRef P, VectorRef q, VectorRef r) {
   const double c0 = fn(t, x, u);
   x_pert = x;
-  u_pert = u;
+  if (nu > 0) {
+    u_pert = u;
+  }
   Q.setZero();
   R.setZero();
   P.setZero();
@@ -260,11 +262,12 @@ void So3LogAndLeftJacobianInv(const Matrix& R, Vector& r_out,
     const double comp = std::sqrt(diag);
     std::array<double, 3> ax = {0.0, 0.0, 0.0};
     if (comp > 1e-12) {
-      ax[max_i] = comp;
+      ax[static_cast<std::size_t>(max_i)] = comp;
       const double inv_2comp = 0.5 / comp;
       for (int j = 0; j < 3; ++j) {
         if (j != max_i) {
-          ax[j] = 0.5 * (R(max_i, j) + R(j, max_i)) * inv_2comp;
+          ax[static_cast<std::size_t>(j)] =
+              0.5 * (R(max_i, j) + R(j, max_i)) * inv_2comp;
         }
       }
       const double norm =
@@ -327,12 +330,19 @@ Matrix NormalizeWeight3x3(const ConstMatrixRef& W, const char* name) {
     return Matrix::Zero(3, 3);
   }
   detail::CheckShape(W, 3, 3, name);
-  return Matrix(W);
+  detail::CheckFinite(W, name);
+  Matrix out(W);
+  detail::SymmetrizeInPlace(out);
+  return out;
 }
 
 }  // namespace
 
 TimeActivation TimeActivation::Constant(double weight) {
+  if (!std::isfinite(weight)) {
+    throw std::invalid_argument(
+        "TimeActivation::Constant weight must be finite");
+  }
   TimeActivation a;
   a.kind_ = Kind::kConstant;
   a.p1_ = weight;
@@ -341,9 +351,11 @@ TimeActivation TimeActivation::Constant(double weight) {
 
 TimeActivation TimeActivation::Single(double t_start, double t_end,
                                       double weight) {
-  if (!std::isfinite(t_start) || !std::isfinite(t_end) || t_end < t_start) {
+  if (!std::isfinite(t_start) || !std::isfinite(t_end) || t_end < t_start ||
+      !std::isfinite(weight)) {
     throw std::invalid_argument(
-        "TimeActivation::Single requires finite t_start <= t_end");
+        "TimeActivation::Single requires finite t_start <= t_end and finite "
+        "weight");
   }
   TimeActivation a;
   a.kind_ = Kind::kSingle;
@@ -356,9 +368,10 @@ TimeActivation TimeActivation::Single(double t_start, double t_end,
 TimeActivation TimeActivation::Barrier(double t_start, double t_end,
                                        double steepness, double weight) {
   if (!std::isfinite(t_start) || !std::isfinite(t_end) || t_end < t_start ||
-      steepness <= 0.0) {
+      !std::isfinite(steepness) || steepness <= 0.0 || !std::isfinite(weight)) {
     throw std::invalid_argument(
-        "TimeActivation::Barrier requires t_start <= t_end and steepness > 0");
+        "TimeActivation::Barrier requires finite t_start <= t_end, steepness "
+        "> 0, and finite weight");
   }
   TimeActivation a;
   a.kind_ = Kind::kBarrier;
@@ -372,9 +385,10 @@ TimeActivation TimeActivation::Barrier(double t_start, double t_end,
 TimeActivation TimeActivation::Linear(double t_start, double t_end,
                                       double v_start, double v_end,
                                       bool clamp) {
-  if (!std::isfinite(t_start) || !std::isfinite(t_end) || t_end <= t_start) {
+  if (!std::isfinite(t_start) || !std::isfinite(t_end) || t_end <= t_start ||
+      !std::isfinite(v_start) || !std::isfinite(v_end)) {
     throw std::invalid_argument(
-        "TimeActivation::Linear requires finite t_start < t_end");
+        "TimeActivation::Linear requires finite t_start < t_end and values");
   }
   TimeActivation a;
   a.kind_ = Kind::kLinear;
@@ -389,9 +403,12 @@ TimeActivation TimeActivation::Linear(double t_start, double t_end,
 TimeActivation TimeActivation::Periodic(double period, double duty,
                                         double phase, double active_weight,
                                         double inactive_weight) {
-  if (!std::isfinite(period) || period <= 0.0 || duty < 0.0 || duty > 1.0) {
+  if (!std::isfinite(period) || period <= 0.0 || !std::isfinite(duty) ||
+      duty < 0.0 || duty > 1.0 || !std::isfinite(phase) ||
+      !std::isfinite(active_weight) || !std::isfinite(inactive_weight)) {
     throw std::invalid_argument(
-        "TimeActivation::Periodic requires period > 0 and duty in [0, 1]");
+        "TimeActivation::Periodic requires finite period > 0, duty in [0, 1], "
+        "and finite weights");
   }
   TimeActivation a;
   a.kind_ = Kind::kPeriodic;
@@ -450,12 +467,18 @@ double TimeActivation::Eval(double t) const {
       return p3_ + s * (p4_ - p3_);
     }
     case Kind::kPeriodic: {
+      const double inactive_w = weights_.empty() ? 0.0 : weights_[0];
+      if (p2_ >= 1.0) {
+        return p4_;
+      }
+      if (p2_ <= 0.0) {
+        return inactive_w;
+      }
       double rem = std::fmod(t - p3_, p1_);
       if (rem < 0.0) {
         rem += p1_;
       }
       const double frac = rem / p1_;
-      const double inactive_w = weights_.empty() ? 0.0 : weights_[0];
       return (frac < p2_) ? p4_ : inactive_w;
     }
     case Kind::kRBFGauss: {
@@ -555,8 +578,8 @@ CostTerm CostTerm::SmoothAbs(const ConstVectorRef& weights_x,
   } else if (u_ref.size() > 0) {
     nu = static_cast<int>(u_ref.size());
   }
-  if (alpha <= 0.0) {
-    throw std::invalid_argument("CostTerm::SmoothAbs alpha must be > 0");
+  if (!std::isfinite(alpha) || alpha <= 0.0) {
+    throw std::invalid_argument("CostTerm::SmoothAbs alpha must be finite > 0");
   }
 
   CostTerm term;
@@ -581,11 +604,12 @@ CostTerm CostTerm::StateBarrier(const ConstVectorRef& lb,
                                 double margin, double softness) {
   const int nx = static_cast<int>(lb.size());
   detail::CheckPositive(nx, "lb size");
-  detail::CheckSize(ub, nx, "ub");
-  if (weight < 0.0 || margin < 0.0 || softness <= 0.0) {
+  detail::CheckBounds(lb, ub, nx, "StateBarrier");
+  if (!std::isfinite(weight) || weight < 0.0 || !std::isfinite(margin) ||
+      margin < 0.0 || !std::isfinite(softness) || softness <= 0.0) {
     throw std::invalid_argument(
-        "CostTerm::StateBarrier requires weight >= 0, margin >= 0, softness > "
-        "0");
+        "CostTerm::StateBarrier requires finite weight >= 0, margin >= 0, "
+        "softness > 0");
   }
 
   CostTerm term;
@@ -605,10 +629,11 @@ CostTerm CostTerm::ControlBarrier(const ConstVectorRef& lb,
                                   double margin, double softness) {
   const int nu = static_cast<int>(lb.size());
   detail::CheckPositive(nu, "lb size");
-  detail::CheckSize(ub, nu, "ub");
-  if (weight < 0.0 || margin < 0.0 || softness <= 0.0) {
+  detail::CheckBounds(lb, ub, nu, "ControlBarrier");
+  if (!std::isfinite(weight) || weight < 0.0 || !std::isfinite(margin) ||
+      margin < 0.0 || !std::isfinite(softness) || softness <= 0.0) {
     throw std::invalid_argument(
-        "CostTerm::ControlBarrier requires weight >= 0, margin >= 0, "
+        "CostTerm::ControlBarrier requires finite weight >= 0, margin >= 0, "
         "softness > 0");
   }
 
@@ -826,6 +851,7 @@ CostTerm CostTerm::FeedforwardControl(int nx, int nu, const ConstMatrixRef& R,
   detail::CheckPositive(nx, "nx");
   detail::CheckPositive(nu, "nu");
   detail::CheckShape(R, nu, nu, "R");
+  detail::CheckFinite(R, "R");
   if (!u_ff_fn) {
     throw std::invalid_argument(
         "CostTerm::FeedforwardControl requires non-empty u_ff_fn");
@@ -835,6 +861,7 @@ CostTerm CostTerm::FeedforwardControl(int nx, int nu, const ConstMatrixRef& R,
   term.nx_ = nx;
   term.nu_ = nu;
   term.R_ = R;
+  detail::SymmetrizeInPlace(term.R_);
   term.use_ff_jac_ = use_state_jacobian;
   term.ff_ctrl_fn_ = std::move(u_ff_fn);
   term.u_ref_buf_ = Vector::Zero(nu);

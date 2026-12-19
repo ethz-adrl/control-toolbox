@@ -203,6 +203,10 @@ class DisturbanceObserver {
   };
 
   DisturbanceObserver() = default;
+  DisturbanceObserver(const DisturbanceObserver& other);
+  DisturbanceObserver& operator=(const DisturbanceObserver& other);
+  DisturbanceObserver(DisturbanceObserver&&) noexcept = default;
+  DisturbanceObserver& operator=(DisturbanceObserver&&) noexcept = default;
 
   void Configure(DiscreteDynamics dynamics, int ny, MeasurementFn h_fn,
                  const ConstMatrixRef& Q_x, const ConstMatrixRef& Q_d,
@@ -251,6 +255,10 @@ class DisturbanceObserver {
     MeasurementFn nom_h_fn;
     MeasurementJacobianFn nom_dh_dx_fn;
     Matrix Bd;
+    Matrix Q_x;
+    Matrix Q_d;
+    Matrix R;
+    double fd_eps = 1e-6;
     Vector u_eff;
     Matrix A_nom;
     Matrix B_nom;

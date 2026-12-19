@@ -13,6 +13,7 @@ endfunction()
 
 set(_ct_format_globs
   "${_CT_DEV_ROOT}/ct/include/*.hpp"
+  "${_CT_DEV_ROOT}/ct/src/*.hpp"
   "${_CT_DEV_ROOT}/ct/src/*.cpp"
   "${_CT_DEV_ROOT}/ct/tools/*.cpp"
   "${_CT_DEV_ROOT}/ct/examples/*.cpp"
@@ -44,12 +45,44 @@ if(CLANG_FORMAT_BIN AND NOT TARGET clang-format)
   )
 endif()
 
-file(GLOB_RECURSE _CT_TIDY_FILES
-  "${_CT_DEV_ROOT}/ct/src/*.cpp"
-  "${_CT_DEV_ROOT}/ct/tools/*.cpp"
-  "${_CT_DEV_ROOT}/ct/examples/*.cpp"
-  "${_CT_DEV_ROOT}/ct/benchmarks/*.cpp"
-)
+set(_CT_TIDY_FILES "")
+file(GLOB_RECURSE _CT_CORE_TIDY_FILES "${_CT_DEV_ROOT}/ct/src/*.cpp")
+foreach(_f IN LISTS _CT_CORE_TIDY_FILES)
+  if(_f MATCHES "/mujoco_bridge\\.cpp$" AND NOT CT_HAVE_MUJOCO)
+    continue()
+  endif()
+  if(_f MATCHES "/pinocchio_.*\\.cpp$" AND NOT CT_HAVE_PINOCCHIO)
+    continue()
+  endif()
+  list(APPEND _CT_TIDY_FILES "${_f}")
+endforeach()
+if(CT_BUILD_CLI AND TARGET ct-solve)
+  file(GLOB_RECURSE _CT_CLI_TIDY_FILES "${_CT_DEV_ROOT}/ct/tools/*.cpp")
+  list(APPEND _CT_TIDY_FILES ${_CT_CLI_TIDY_FILES})
+endif()
+if(CT_BUILD_EXAMPLES)
+  file(GLOB_RECURSE _CT_EX_TIDY_FILES "${_CT_DEV_ROOT}/ct/examples/*.cpp")
+  foreach(_f IN LISTS _CT_EX_TIDY_FILES)
+    if(_f MATCHES "/mujoco_.*\\.cpp$" AND NOT CT_HAVE_MUJOCO)
+      continue()
+    endif()
+    if(_f MATCHES "/(0[345]_|06_).*\\.cpp$")
+      if(_f MATCHES "/06_" AND NOT (CT_HAVE_MUJOCO AND CT_BUILD_MODELS))
+        continue()
+      elseif(_f MATCHES "/0[345]_" AND NOT (CT_HAVE_PINOCCHIO AND CT_BUILD_MODELS))
+        continue()
+      endif()
+    elseif(_f MATCHES "/0[12]_" AND NOT CT_BUILD_MODELS)
+      continue()
+    endif()
+    list(APPEND _CT_TIDY_FILES "${_f}")
+  endforeach()
+endif()
+if(CT_BUILD_BENCHMARKS)
+  file(GLOB_RECURSE _CT_BENCH_TIDY_FILES "${_CT_DEV_ROOT}/ct/benchmarks/*.cpp")
+  list(APPEND _CT_TIDY_FILES ${_CT_BENCH_TIDY_FILES})
+endif()
+
 find_program(CLANG_TIDY_BIN NAMES clang-tidy clang-tidy-21 clang-tidy-18)
 find_program(XARGS_BIN NAMES xargs)
 if(CLANG_TIDY_BIN AND NOT TARGET clang-tidy)
@@ -63,7 +96,7 @@ if(CLANG_TIDY_BIN AND NOT TARGET clang-tidy)
     string(REPLACE ";" "\n" _CT_TIDY_NEWLINES "${_CT_TIDY_FILES}")
     file(WRITE "${CMAKE_BINARY_DIR}/ct_tidy_files.txt" "${_CT_TIDY_NEWLINES}\n")
     add_custom_target(clang-tidy
-      COMMAND /bin/sh -c "\"${XARGS_BIN}\" -n 1 -P ${_CT_NPROC} \"${CLANG_TIDY_BIN}\" -p \"${CMAKE_BINARY_DIR}\" --config-file=\"${_CT_DEV_ROOT}/.clang-tidy\" --quiet < \"${CMAKE_BINARY_DIR}/ct_tidy_files.txt\""
+      COMMAND /bin/sh -c "tr '\\n' '\\0' < \"${CMAKE_BINARY_DIR}/ct_tidy_files.txt\" | \"${XARGS_BIN}\" -0 -n 1 -P ${_CT_NPROC} \"${CLANG_TIDY_BIN}\" -p \"${CMAKE_BINARY_DIR}\" --config-file=\"${_CT_DEV_ROOT}/.clang-tidy\" --quiet"
       COMMENT "Running clang-tidy (${_CT_NPROC} parallel jobs) on ct::ct targets"
       VERBATIM
     )

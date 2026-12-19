@@ -111,7 +111,7 @@ Plane PlaneEstimator::Estimate(const ConstMatrixRef& points_nx3,
     throw std::runtime_error("PlaneEstimator eigendecomposition failed");
   }
   const auto& evals = eig.eigenvalues();
-  if (evals(1) <= 1e-12 * std::max(1.0, evals(2))) {
+  if (evals(2) <= 0.0 || evals(1) <= 1e-12 * evals(2)) {
     throw std::invalid_argument(
         "PlaneEstimator points are collinear or degenerate");
   }
@@ -149,14 +149,19 @@ Ellipsoid Ellipsoid::FromRadii(const ConstVectorRef& center,
   const Eigen::Vector3d c = ToVec3(center, "center");
   const Eigen::Vector3d r = ToVec3(radii, "radii");
   for (int i = 0; i < 3; ++i) {
-    if (r(i) <= 0.0) {
-      throw std::invalid_argument("Ellipsoid radii must be > 0");
+    if (!std::isfinite(r(i)) || r(i) <= 0.0) {
+      throw std::invalid_argument("Ellipsoid radii must be finite and > 0");
     }
   }
   Eigen::Matrix3d R = Eigen::Matrix3d::Identity();
   if (rotation.size() > 0) {
     detail::CheckShape(rotation, 3, 3, "rotation");
     detail::CheckFinite(rotation, "rotation");
+    if ((rotation.transpose() * rotation - Eigen::Matrix3d::Identity())
+            .cwiseAbs()
+            .maxCoeff() > 1e-5) {
+      throw std::invalid_argument("Ellipsoid rotation must be orthogonal");
+    }
     R = rotation;
   }
   const Eigen::Vector3d inv_sq = r.cwiseInverse().array().square();
@@ -178,6 +183,10 @@ Ellipsoid Ellipsoid::FromPrecision(const ConstVectorRef& center,
   Ellipsoid e;
   e.center_ = ToVec3(center, "center");
   e.Q_e_ = 0.5 * (Q_e + Q_e.transpose());
+  Eigen::LLT<Eigen::Matrix3d> llt(e.Q_e_);
+  if (llt.info() != Eigen::Success) {
+    throw std::invalid_argument("Ellipsoid Q_e must be positive definite");
+  }
   return e;
 }
 

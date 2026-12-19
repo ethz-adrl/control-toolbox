@@ -52,6 +52,13 @@ elif [[ "$(uname -s)" == "Darwin" ]] && command -v brew >/dev/null 2>&1; then
   )
 fi
 
+case "${PINOCCHIO_PREFIX}" in
+  ""|"/"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/home")
+    echo "Refusing to wipe shared system prefix '${PINOCCHIO_PREFIX}'; use a dedicated prefix like /opt/pinocchio." >&2
+    exit 1
+    ;;
+esac
+
 if [[ -d "${PINOCCHIO_PREFIX}" ]]; then
   find "${PINOCCHIO_PREFIX}" -mindepth 1 -maxdepth 1 -exec ${SUDO_PREFIX} rm -rf {} +
 else
