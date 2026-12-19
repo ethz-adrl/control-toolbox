@@ -46,7 +46,7 @@ All flagship examples follow a consistent, self-documenting structure (`Config` 
     <td align="center" width="50%">
       <a href="ct/examples/01_zero_to_mpc_pendulum.cpp"><img src="docs/media/pendulum_mpc.gif" alt="Zero-to-MPC Pendulum Swing-Up"/></a><br/>
       <b>01 · Constrained Double Pendulum Swing-Up</b> (<a href="ct/examples/01_zero_to_mpc_pendulum.cpp">C++</a> · <a href="ct/python/examples/01_zero_to_mpc_pendulum.py">Python</a>)<br/>
-      <code>GnmsMPC</code> + <code>BoxRiccati</code> (|τ₁|≤2.8, |τ₂|≤1.1 Nm, <code>125/160</code> saturated)
+      <code>GnmsMPC</code> + HPIPM (|τ₁|≤2.8, |τ₂|≤1.1 Nm, <code>125/160</code> saturated)
     </td>
   </tr>
 </table>
@@ -71,12 +71,12 @@ python3 ct/python/examples/04_dual_arm_handover.py
 
 | Example | Model (`ct_models`) | Core CT Features Demonstrated | Tunable `Config` Knobs |
 | --- | --- | --- | --- |
-| [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `double_pendulum` | 4-state `double_pendulum.hpp`, `GnmsMPC`, `BoxRiccati` bounds | `tau1_max`, `tau2_max`, `horizon`, `dt` |
+| [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `double_pendulum` | 4-state `double_pendulum.hpp`, `GnmsMPC`, HPIPM bounds | `tau1_max`, `tau2_max`, `horizon`, `dt` |
 | [`02_quadrotor_swung_load.cpp`](ct/examples/02_quadrotor_swung_load.cpp) | `quadrotor_with_load` | 16-state coupled ODE, multi-threaded `GNMS`, `HPIPM` | `goal_x/y/z`, `horizon`, `u_lb/u_ub` |
 | [`03_panda_taskspace_mpc.cpp`](ct/examples/03_panda_taskspace_mpc.cpp) | `panda` | `PinocchioDynamics`, `TaskSpacePoseTimeVarying`, `GnmsMPC` | `w_lissajous`, `q_pos`, `q_rot`, `horizon` |
 | [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | `FromUrdfString`, `FromSwitched`, `PhaseSequence`, `RBFGauss` | `payload_mass_kg`, `t_handover`, `q_meet` |
 | [`05_anymal_canyon_jump.cpp`](ct/examples/05_anymal_canyon_jump.cpp) | `anymal_c` | Free-flyer Pinocchio ABA, `TerrainKind::kCanyon`, `StateBarrier` | `canyon_x0/x1`, `x_land`, `t_takeoff/land` |
-| [`06_mujoco_panda_push.cpp`](ct/examples/06_mujoco_panda_push.cpp) | `panda` | MuJoCo `FromSpec` URDF, `mjd_transitionFD`, `BodyPositionAndJacobian` | `goal_x/y`, `horizon`, `mpc_max_iters` |
+| [`06_mujoco_panda_push.cpp`](ct/examples/06_mujoco_panda_push.cpp) | `panda` | MuJoCo `FromSpec` URDF, `mjd_transitionFD`, `BodyPositionAndJacobian` | `goal_x/y`, `horizon` |
 
 Minimal single-file starters are also included in `ct/examples/` (and `ct/python/examples/`): [`lqr_pendulum.cpp`](ct/examples/lqr_pendulum.cpp) (`ct_ex_lqr_pendulum`), [`ilqr_box_pendulum.cpp`](ct/examples/ilqr_box_pendulum.cpp) (`ct_ex_ilqr_box_pendulum`), [`mujoco_cartpole_mpc.cpp`](ct/examples/mujoco_cartpole_mpc.cpp) (`ct_ex_mujoco_cartpole_mpc`), [`ekf_diff_drive.cpp`](ct/examples/ekf_diff_drive.cpp) / [`.py`](ct/python/examples/ekf_diff_drive.py) (`ct_ex_ekf_diff_drive`), and [`dob_stiction_robot.cpp`](ct/examples/dob_stiction_robot.cpp) / [`.py`](ct/python/examples/dob_stiction_robot.py) (`ct_ex_dob_stiction_robot`).
 
@@ -87,7 +87,7 @@ Minimal single-file starters are also included in `ct/examples/` (and `ct/python
 ## Modules
 - **`ct::ct`** (`ct/`): Modern compiled C++20 optimal control core:
   - **Modeling & Integration**: `DiscreteDynamics`, `RK4Integrator` (variational Jacobians), `SemiImplicitEulerIntegrator`, `ImplicitEulerIntegrator`, `ODE45Integrator`, `SwitchedDiscreteDynamics`, `PhaseSequence`, `ExactDiscretize`, `FiniteDiffLinearizer`, `FromCLibrary`, and stack-allocated AD (`ct/ad.hpp`: `Dual<N>`, `MakeAutoDiffOde`, `MakeAutoDiffDiscrete`).
-  - **Optimal Control & MPC**: `Lqr`/`Dlqr`/`CARE`/`DARE`/`FHDTLQR`, `LQOCSolver` (Riccati + HPIPM IPM with `SolveWithFixedFactorization`), `ILQR`, **`GNMS`** (multi-threaded Gauss-Newton Multiple Shooting with **Funnel + 1-step SOC** globalization, `Options::Offline()`, `Mpc()`, `MpcRti()`), **`DmsSolver`** (sparse IPOPT DMS), `MPC`, and **`GnmsMPC`** (split `Prepare`/`Feedback` RTI + bounded Funnel MPC).
+  - **Optimal Control & MPC**: `Lqr`/`Dlqr`/`CARE`/`DARE`/`FHDTLQR`, `LQOCSolver` (unconstrained Riccati + constrained HPIPM IPM with `SolveWithFixedFactorization`), `ILQR`, **`GNMS`** (multi-threaded Gauss-Newton Multiple Shooting with `Options::Offline()` and RTI `Mpc()`, plus toggleable **Funnel + 1-step SOC** globalization), **`DmsSolver`** (sparse IPOPT DMS), `MPC`, and **`GnmsMPC`** (split `Prepare`/`Feedback` RTI + optional Funnel MPC).
   - **Composite Time-Varying & Task-Space Costs**: `CostModel::Composite`, `TimeActivation` (`Constant`, `Single`, `Barrier`, `Linear`, `Periodic`, `RBFGauss`, `Custom`), `CostTerm` (`Quadratic`, `QuadraticTimeVarying`, `SmoothAbs`, `StateBarrier`, `ControlBarrier`, `Mixed`, `Linear`, **`TaskSpacePosition`**, **`TaskSpacePose`** using exact $SO(3)$ left inverse Jacobian, `Custom`), and `ConstraintSet`.
   - **Control & Estimation**: `PID`, `StateFeedbackPolicy`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`, `DisturbanceObserver`.
 - **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`): Optional **Pinocchio v3** bridge (`PinocchioDynamics`) supporting URDF and MJCF models (`FromUrdf`, `FromUrdfString`, `FromMjcf`), **analytical `computeABADerivatives`** + exact free-flyer quaternion chain rule + smooth multi-terrain contact model (`TerrainKind::kFlat`, `kCanyon`, `kStairs`, `kCustom`) + operational frame `CreateTaskSpacePositionCost` / `CreateTaskSpacePoseCost`.

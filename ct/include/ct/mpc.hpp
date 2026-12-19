@@ -48,9 +48,6 @@ class GnmsMPC {
   [[nodiscard]] static GNMS::Options DefaultOptions() {
     return GNMS::Options::Mpc();
   }
-  [[nodiscard]] static GNMS::Options DefaultRtiOptions() {
-    return GNMS::Options::MpcRti();
-  }
 
   GnmsMPC() = default;
   GnmsMPC(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt);
