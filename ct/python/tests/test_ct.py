@@ -164,6 +164,15 @@ def test_mujoco_freejoint_task_space_and_step_safety():
     res, _ = gnms.solve(x0)
     assert res.converged
 
+    # Verify introspection & ContactDetails bindings on a floor-contact model.
+    rng = mj.actuator_ctrl_ranges()
+    assert rng.shape == (mj.nu, 2) and np.all(np.isinf(rng))
+    M_act = mj.actuator_moment_matrix(mj.qpos0())
+    assert M_act.shape == (mj.nu, mj.nv)
+    assert len(mj.body_names()) == 2 and mj.site_names() == ["ee"]
+    A_nan, _ = mj.linearize(0.0, np.full(mj.nx, np.nan), np.zeros(mj.nu))
+    assert not np.all(np.isfinite(A_nan))
+
 
 def test_python_callback_validation_and_stubs():
     import pathlib
