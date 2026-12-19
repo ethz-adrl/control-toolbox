@@ -55,10 +55,8 @@ def main() -> None:
         x_ref=np.array([np.pi, 0.0, 0.0, 0.0]),
     )
 
-    # 3. Box-constrained GnmsMPC (BoxRiccati QP backend)
+    # 3. Box-constrained GnmsMPC (RTI default; HPIPM active when bounds are set)
     opts = ct.GnmsMPC.default_options()
-    opts.qp_backend = ct.LQOCBackend.BoxRiccati
-    opts.max_iterations = 4
     opts.num_threads = 2
     mpc = ct.GnmsMPC(dyn, cost, HORIZON, DT, opts)
     mpc.set_input_bounds(-U_LIMIT, U_LIMIT)

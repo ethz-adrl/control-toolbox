@@ -149,6 +149,9 @@ class ILQR {
     int hpipm_max_iter = 100;
     double hpipm_tol = 1e-8;
     bool hpipm_warm_start = true;
+    bool soft_x_bounds = false;
+    double x_slack_l1 = 1e4;
+    double x_slack_l2 = 1e3;
     double constraint_tolerance = 1e-4;
     double al_rho_init = 10.0;
     double al_rho_factor = 10.0;

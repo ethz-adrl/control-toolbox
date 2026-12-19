@@ -9,7 +9,7 @@ For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::c
   - `ct::Lqr` / `ct::Dlqr` / `ct::CARE` / `ct::DARE` / `ct::FHDTLQR`: linear regulation.
   - `ct::LQOCSolver` (`kAuto`, `kRiccati`, `kHpipm`, `SolveWithFixedFactorization`): linear-quadratic OCPs.
   - `ct::ILQR` & `ct::MPC`: multi-threaded Phase 1 DDP/iLQR (`num_threads`), closed-loop nominal & candidate rollouts, and warm-started single-shooting MPC.
-  - **`ct::GNMS` & `ct::GnmsMPC`**: multi-threaded Gauss-Newton Multiple Shooting with **`kFunnel` + 1-step SOC** globalization (`Options::Offline()`, `Options::Mpc()`, `Options::MpcRti()`).
+  - **`ct::GNMS` & `ct::GnmsMPC`**: multi-threaded Gauss-Newton Multiple Shooting with `Options::Offline()` (`kFunnel` + 1-step SOC) and RTI `Options::Mpc()` (toggleable `globalization`).
   - `ct::DmsSolver`: banded sparse Direct Multiple Shooting backed by IPOPT (`CT_USE_IPOPT`).
 - **Estimation & disturbance rejection (`ct/include/ct/filter.hpp`)**:
   - `ct::ExtendedKalmanFilter`, `ct::UnscentedKalmanFilter`, `ct::SteadyStateKalmanFilter`, and `ct::DisturbanceObserver` (`kStateDisturbance`, `kInputDisturbance`, `kAffineDisturbance`) allocate zero heap memory in `Predict()`/`Update()`.

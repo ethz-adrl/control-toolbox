@@ -318,7 +318,14 @@ if(CT_BUILD_PYTHON)
   list(APPEND CMAKE_PREFIX_PATH "${NB_DIR}")
   find_package(nanobind CONFIG REQUIRED)
 
-  nanobind_add_module(_ct python/bindings.cpp)
+  nanobind_add_module(_ct NB_SUPPRESS_WARNINGS python/bindings.cpp)
+  ct_apply_strict_compile_options(_ct)
+  if(CT_STRICT_WARNINGS)
+    # CPython/nanobind macros (NB_MODULE, Py_DECREF) expand to C-style casts.
+    target_compile_options(_ct PRIVATE
+      $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wno-old-style-cast -Wno-cast-qual>
+    )
+  endif()
   target_link_libraries(_ct PRIVATE ct ct_dms)
   set_target_properties(_ct PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
   if(CT_HAVE_MUJOCO)
