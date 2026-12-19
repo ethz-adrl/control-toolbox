@@ -843,3 +843,29 @@ def test_issue226_python_bindings_jit_filters_and_lqoc():
         dms = ct.DmsSolver(dms_dyn, dms_cost, 3, 0.1)
         with pytest.raises(RuntimeError, match="py_dms_boom"):
             dms.solve(np.array([1.0]))
+
+
+def test_feedforward_and_generic_gravity_comp():
+    # Generic state-dependent feedforward term without any rigid-body engine
+    ff = ct.CostTerm.feedforward_control(
+        2, 1, np.array([[2.0]]),
+        lambda t, x: (np.array([np.sin(x[0])]), np.array([[np.cos(x[0]), 0.0]])),
+        use_state_jacobian=True,
+    )
+    assert ff.evaluate_stage(0.0, np.array([0.5, 0.0]), np.array([np.sin(0.5)])) < 1e-12
+
+    # Multi-robot gravity comp verification: double_pendulum (fixed) and anymal_c (floating)
+    if ct.HAS_PINOCCHIO:
+        dp = ct.PinocchioDynamics.from_urdf(ct.models.urdf_path("double_pendulum"))
+        q_dp = np.array([0.6, -0.4])
+        g_dp = dp.gravity_torque(q_dp)
+        assert np.max(np.abs(dp.evaluate(0.0, np.concatenate([q_dp, [0.0, 0.0]]), g_dp))) < 1e-10
+        dp_cost = dp.create_gravity_comp_cost(np.eye(dp.nu) * 0.5, include_jacobian=True)
+        assert dp_cost.evaluate_stage(0.0, np.concatenate([q_dp, [0.0, 0.0]]), g_dp) < 1e-12
+
+        any_pin = ct.PinocchioDynamics.from_urdf(ct.models.urdf_path("anymal_c"), floating_base=True)
+        q_any = any_pin.neutral_configuration()
+        g_any = any_pin.gravity_torque(q_any)
+        assert g_any.shape == (any_pin.nu,)
+        any_cost = any_pin.create_gravity_comp_cost(np.eye(any_pin.nu), include_jacobian=True)
+        assert any_cost.evaluate_stage(0.0, any_pin.neutral_state(), g_any) < 1e-12

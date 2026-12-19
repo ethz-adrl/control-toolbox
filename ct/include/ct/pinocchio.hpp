@@ -143,6 +143,9 @@ class PinocchioDynamics {
   [[nodiscard]] Vector FramePosition(const ConstVectorRef& q,
                                      int frame_id) const;
 
+  /// Generalized gravity torques g(q) projected onto actuated controls (nu).
+  [[nodiscard]] Vector GravityTorque(const ConstVectorRef& q) const;
+
   /// Evaluates world-aligned geometric Jacobian wrt full state x = [q, v]
   /// (3 x nx matrices: spatial velocity cols over q-part mapped via T(q),
   /// zeros over v-part). Suitable for CostTerm::TaskSpacePosition / Pose.
@@ -179,6 +182,12 @@ class PinocchioDynamics {
       const ConstMatrixRef& Q_rot, CostTerm::TaskPoseRefFn ref_fn,
       const ConstMatrixRef& Qf_pos = Matrix(),
       const ConstMatrixRef& Qf_rot = Matrix()) const;
+
+  /// Builds a thread-safe Gauss-Newton gravity-compensated effort cost:
+  ///   0.5 * (u - g(q))^T R (u - g(q))
+  /// for any fixed-base or floating-base Pinocchio model.
+  [[nodiscard]] CostTerm CreateGravityCompCost(
+      const ConstMatrixRef& R, bool include_jacobian = true) const;
 
   /// Continuous forward dynamics x_dot = f(t, x, u). Zero runtime allocations.
   void Evaluate(double t, const ConstVectorRef& x, const ConstVectorRef& u,
