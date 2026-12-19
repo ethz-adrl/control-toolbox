@@ -224,6 +224,7 @@ jobs:
           ./build/ct/ct_ex_03_panda_mpc
           ./build/ct/ct_ex_04_dual_arm_mpc
           ./build/ct/ct_ex_06_mujoco_panda_push
+          ./build/ct/ct_ex_07_panda_gaze
           ./build/ct/ct/ct_ex_ekf_diff_drive
           ./build/ct/ct/ct_ex_dob_stiction_robot
 

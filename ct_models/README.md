@@ -1,6 +1,6 @@
 # ct_models — Curated Robotics Asset & Benchmark Model Library
 
-`ct_models` is a lightweight, RobCoGen-free collection of **7 standard optimal control & robotics models**, combining standalone analytical ODEs/Jacobians (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`) with self-contained URDF + MJCF descriptions for Pinocchio and MuJoCo (`panda`, `anymal_c`, `humanoid_dual_arm`).
+`ct_models` is a lightweight collection of **7 standard optimal control & robotics models**, combining standalone analytical ODEs/Jacobians (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`) with self-contained URDF + MJCF descriptions for Pinocchio and MuJoCo (`panda`, `anymal_c`, `humanoid_dual_arm`).
 
 | Model | Domain | State (`nx`) | Control (`nu`) | Formats | Key Operational Frames |
 | --- | --- | :---: | :---: | --- | --- |

@@ -14,6 +14,13 @@ All flagship examples follow a consistent, self-documenting structure (`Config` 
 
 <table>
   <tr>
+    <td align="center" colspan="2">
+      <a href="ct/examples/07_panda_gaze_mpc.cpp"><img src="docs/media/panda_gaze.gif" alt="Franka Panda Reactive Visual Gaze Tracking and Range Corridor" width="76%"/></a><br/>
+      <b>07 · Franka Panda Reactive Visual Gaze + Hard Range Corridor</b> (<a href="ct/examples/07_panda_gaze_mpc.cpp">C++</a>)<br/>
+      7-DOF arm · Causal <code>GnmsMPC</code> optical aiming on stochastic 3D target + HPIPM <code>[0.28, 0.44] m</code> corridor (<code>8.6 ms</code> med, <code>0.30°</code> RMS gaze)
+    </td>
+  </tr>
+  <tr>
     <td align="center" width="50%">
       <a href="ct/examples/06_mujoco_panda_push.cpp"><img src="docs/media/mujoco_panda_push.gif" alt="MuJoCo Panda URDF Tabletop Crate Push"/></a><br/>
       <b>06 · MuJoCo Panda Cluttered Tabletop Push</b> (<a href="ct/examples/06_mujoco_panda_push.cpp">C++</a>)<br/>
@@ -62,6 +69,7 @@ cmake --preset ct && cmake --build --preset ct
 ./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF Unitree G1 switched-system 2 kg handover
 ./build/ct/ct_ex_05_anymal_canyon     # 37-state ANYmal C 1.1 m canyon jump
 ./build/ct/ct_ex_06_mujoco_panda_push  # Real Panda URDF cluttered pushing in MuJoCo (mjd_transitionFD)
+./build/ct/ct_ex_07_panda_gaze         # 7-DOF Panda causal optical gaze + HPIPM [0.28, 0.44] m corridor
 
 # Python equivalents (after installing the Python package)
 python3 ct/python/examples/01_zero_to_mpc_pendulum.py
@@ -77,10 +85,11 @@ python3 ct/python/examples/04_dual_arm_handover.py
 | [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | `FromUrdfString`, `FromSwitched`, `PhaseSequence`, `RBFGauss` | `payload_mass_kg`, `t_handover`, `q_meet` |
 | [`05_anymal_canyon_jump.cpp`](ct/examples/05_anymal_canyon_jump.cpp) | `anymal_c` | Free-flyer Pinocchio ABA, `TerrainKind::kCanyon`, `StateBarrier` | `canyon_x0/x1`, `x_land`, `t_takeoff/land` |
 | [`06_mujoco_panda_push.cpp`](ct/examples/06_mujoco_panda_push.cpp) | `panda` | MuJoCo `FromSpec` URDF, `mjd_transitionFD`, `BodyPositionAndJacobian` | `goal_x/y`, `horizon` |
+| [`07_panda_gaze_mpc.cpp`](ct/examples/07_panda_gaze_mpc.cpp) | `panda` | `PinocchioDynamics`, `CostTerm::Custom` Gauss-Newton gaze, `HPIPM` range path constraints | `d_min/d_max`, `w_gaze_xy`, `seed`, `horizon` |
 
 Minimal single-file starters are also included in `ct/examples/` (and `ct/python/examples/`): [`lqr_pendulum.cpp`](ct/examples/lqr_pendulum.cpp) (`ct_ex_lqr_pendulum`), [`ilqr_box_pendulum.cpp`](ct/examples/ilqr_box_pendulum.cpp) (`ct_ex_ilqr_box_pendulum`), [`mujoco_cartpole_mpc.cpp`](ct/examples/mujoco_cartpole_mpc.cpp) (`ct_ex_mujoco_cartpole_mpc`), [`ekf_diff_drive.cpp`](ct/examples/ekf_diff_drive.cpp) / [`.py`](ct/python/examples/ekf_diff_drive.py) (`ct_ex_ekf_diff_drive`), and [`dob_stiction_robot.cpp`](ct/examples/dob_stiction_robot.cpp) / [`.py`](ct/python/examples/dob_stiction_robot.py) (`ct_ex_dob_stiction_robot`).
 
-> **Pinocchio vs Legacy RobCoGen Performance:** On the 2.6 s (`N = 260`) quadruped 1.1 m canyon jump benchmark, `PinocchioDynamics` loading `anymal_c.urdf` at runtime with analytical `computeABADerivatives` + analytical contact derivatives solves in **`~21.5 s`** vs **`35.72 s`** for the earlier compiled RobCoGen + finite-difference HyQ baseline — faster with zero codegen.
+> **Pinocchio Analytical Contact Dynamics (`ct::pinocchio`):** On the 2.6 s (`N = 260`) quadruped 1.1 m canyon jump benchmark (`05_anymal_canyon_jump`), `PinocchioDynamics` loading `anymal_c.urdf` at runtime with analytical `computeABADerivatives` + analytical contact derivatives solves in **`~21.5 s`** with zero codegen.
 >
 > **MuJoCo Contact Physics (`ct::mujoco`):** `06_mujoco_panda_push` parses `panda.urdf` via `mj_parseXML` into an `mjSpec` cluttered tabletop with 3 physical obstacle pillars (`nx=18, nu=7`) and runs `GnmsMPC` at **`15.2 ms/step`** (`2.7 cm` goal error, `0` obstacle hits) using thread-local `mjd_transitionFD` workspaces. Solver scope: out-of-contact steps have `||d(crate)/du|| == 0`, so pushing tasks need explicit end-effector-to-object alignment costs plus soft contact compliance (`solref[0] >= 3*dt`).
 
@@ -92,7 +101,7 @@ Minimal single-file starters are also included in `ct/examples/` (and `ct/python
   - **Control & Estimation**: `PID`, `StateFeedbackPolicy`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`, `DisturbanceObserver`.
 - **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`): Optional **Pinocchio v3** bridge (`PinocchioDynamics`) supporting URDF and MJCF models (`FromUrdf`, `FromUrdfString`, `FromMjcf`), **analytical `computeABADerivatives`** + exact free-flyer quaternion chain rule + smooth multi-terrain contact model (`TerrainKind::kFlat`, `kCanyon`, `kStairs`, `kCustom`) + operational frame `CreateTaskSpacePositionCost` / `CreateTaskSpacePoseCost`.
 - **`ct::mujoco`** (`ct/include/ct/mujoco.hpp`): Optional native MuJoCo bridge (`mj_step` + `mjd_transitionFD`).
-- **`ct::models`** (`ct_models/`): Lightweight, RobCoGen-free **Example Asset Library** of 7 models (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`) with standalone C++20 headers plus self-contained URDF + MJCF descriptions and `ct.models` in Python.
+- **`ct::models`** (`ct_models/`): Lightweight, self-contained **Example Asset Library** of 7 models (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`) with standalone C++20 headers plus URDF + MJCF descriptions and `ct.models` in Python.
 - **`ct` Python package**: `nanobind` bindings for NumPy with `.pyi` stubs plus `ct.compile_ode` / `ct.compile_discrete_dynamics` (supports `auto_jacobian=True`).
 - **`ct-solve`**: Standalone zero-dependency JSON CLI for `lqr`, `dlqr`, and `lqoc`.
 

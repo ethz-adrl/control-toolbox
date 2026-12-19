@@ -20,6 +20,10 @@ if(TARGET ct AND TARGET ct_models)
     add_executable(ct_ex_05_anymal_canyon ct/examples/05_anymal_canyon_jump.cpp)
     target_link_libraries(ct_ex_05_anymal_canyon PRIVATE ct::pinocchio ct::models)
     ct_apply_strict_compile_options(ct_ex_05_anymal_canyon)
+
+    add_executable(ct_ex_07_panda_gaze ct/examples/07_panda_gaze_mpc.cpp)
+    target_link_libraries(ct_ex_07_panda_gaze PRIVATE ct::pinocchio ct::models)
+    ct_apply_strict_compile_options(ct_ex_07_panda_gaze)
   endif()
 
   if(TARGET ct_mujoco)
