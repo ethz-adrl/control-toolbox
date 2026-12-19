@@ -1585,8 +1585,7 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
       const int nbx_k = w.nbx_arr[k];
       const int total_c = nbu_k + nbx_k + w.ng_arr[k];
       for (int c = 0; c < total_c; ++c) {
-        w.idxs_rev[k][c] =
-            (c >= nbu_k && c < nbu_k + nbx_k) ? (c - nbu_k) : -1;
+        w.idxs_rev[k][c] = (c >= nbu_k && c < nbu_k + nbx_k) ? (c - nbu_k) : -1;
       }
       w.Zl_buf[k].setConstant(opts_.x_slack_l2);
       w.Zu_buf[k].setConstant(opts_.x_slack_l2);
