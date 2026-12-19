@@ -109,6 +109,62 @@ def test_mujoco_cartpole_mpc():
     assert abs(x[1]) < 0.05
 
 
+@pytest.mark.skipif(not ct.HAS_MUJOCO, reason="MuJoCo support not built")
+def test_mujoco_freejoint_task_space_and_step_safety():
+    xml = """
+    <mujoco>
+      <option timestep="0.02"/>
+      <worldbody>
+        <body name="base" pos="0 0 0.6">
+          <freejoint name="root"/>
+          <geom type="box" size="0.1 0.1 0.05" mass="1.2"/>
+          <site name="ee" pos="0.1 0 -0.2" size="0.02"/>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor name="fz" joint="root" gear="0 0 1 0 0 0"/>
+        <motor name="tx" joint="root" gear="0 0 0 1 0 0"/>
+        <motor name="ty" joint="root" gear="0 0 0 0 1 0"/>
+      </actuator>
+    </mujoco>
+    """
+    mj = ct.MuJoCoDynamics.from_xml_string(xml)
+    assert mj.nq == 7 and mj.nv == 6 and mj.nx == 13 and mj.nu == 3
+    assert np.isclose(mj.total_mass, 1.2)
+    sid = mj.site_id("ee")
+    x = np.array([0.1, -0.1, 0.7, 0.9, 0.2, -0.1, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    p_s, J_s = mj.site_position_and_jacobian(x, sid)
+    assert J_s.shape == (3, mj.nx)
+    eps = 1e-6
+    for i in range(mj.nq):
+        xp = x.copy(); xp[i] += eps
+        xm = x.copy(); xm[i] -= eps
+        fd = (mj.site_position(xp[: mj.nq], sid) - mj.site_position(xm[: mj.nq], sid)) / (2 * eps)
+        assert np.max(np.abs(J_s[:, i] - fd)) < 1e-6
+
+    xn_bad = mj.step(0.0, np.full(mj.nx, np.nan), np.zeros(mj.nu))
+    assert not np.all(np.isfinite(xn_bad))
+
+    dyn = mj.as_discrete_dynamics()
+    cost = ct.CostModel.composite(mj.nx, mj.nu)
+    goal = np.array([0.1, 0.0, 0.4])
+    cost.add_stage_term(mj.create_body_pose_cost(
+        "base", np.zeros((3, 3)), np.eye(3) * 15.0,
+        np.array([0.0, 0.0, 0.6]), np.eye(3), np.zeros((3, 3)), np.eye(3) * 40.0
+    ))
+    cost.add_stage_term(mj.create_site_position_cost("ee", np.eye(3) * 30.0, goal, np.eye(3) * 150.0))
+    Q_v = np.zeros((mj.nx, mj.nx))
+    Q_v[mj.nq :, mj.nq :] = np.eye(mj.nv) * 0.2
+    u_hover = np.array([mj.total_mass * 9.81, 0.0, 0.0])
+    cost.add_stage_term(ct.CostTerm.quadratic(Q_v, np.eye(mj.nu) * 0.01, np.zeros(mj.nx), u_hover))
+
+    gnms = ct.GNMS(dyn, cost, 25, mj.timestep)
+    x0 = np.array([0.0, 0.0, 0.75, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    gnms.set_initial_guess([x0.copy() for _ in range(26)], [u_hover.copy() for _ in range(25)])
+    res, _ = gnms.solve(x0)
+    assert res.converged
+
+
 def test_python_callback_validation_and_stubs():
     import pathlib
     import subprocess

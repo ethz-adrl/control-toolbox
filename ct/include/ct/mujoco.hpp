@@ -41,6 +41,7 @@ class MuJoCoDynamics {
   [[nodiscard]] int nv() const { return nv_; }
   [[nodiscard]] int na() const { return na_; }
   [[nodiscard]] double timestep() const { return timestep_; }
+  [[nodiscard]] double TotalMass() const;
 
   void SetState(const ConstVectorRef& x, const ConstVectorRef& u);
   void GetState(VectorRef x) const;
@@ -58,12 +59,33 @@ class MuJoCoDynamics {
   /// Returns MuJoCo body index or throws if `body_name` does not exist.
   [[nodiscard]] int BodyId(const std::string& body_name) const;
 
+  /// Returns MuJoCo site index or throws if `site_name` does not exist.
+  [[nodiscard]] int SiteId(const std::string& site_name) const;
+
   /// Evaluates world position (R^3) of `body_id` for configuration `q` (R^nq).
   [[nodiscard]] Vector BodyPosition(const ConstVectorRef& q, int body_id) const;
 
-  /// Evaluates analytical body position and Jacobian via mj_jacBody for
-  /// configurations where nq == nv.
+  /// Evaluates world pose (p in R^3, R in SO(3)) of `body_id` for `q`.
+  void BodyPose(const ConstVectorRef& q, int body_id, VectorRef p,
+                MatrixRef R) const;
+
+  /// Evaluates world position (R^3) of `site_id` for configuration `q` (R^nq).
+  [[nodiscard]] Vector SitePosition(const ConstVectorRef& q, int site_id) const;
+
+  /// Evaluates analytical body position and Jacobian via mj_jacBody (supports
+  /// hinge, slide, ball, and free joints).
   void BodyPositionAndJacobian(const ConstVectorRef& x, int body_id,
+                               VectorRef p, MatrixRef J_pos) const;
+
+  /// Evaluates analytical SE(3) body pose and world-aligned geometric Jacobian
+  /// (supports hinge, slide, ball, and free joints).
+  void BodyPoseAndJacobian(const ConstVectorRef& x, int body_id, VectorRef p,
+                           MatrixRef R, MatrixRef J_pos,
+                           MatrixRef J_rot) const;
+
+  /// Evaluates analytical site position and Jacobian via mj_jacSite (supports
+  /// hinge, slide, ball, and free joints).
+  void SitePositionAndJacobian(const ConstVectorRef& x, int site_id,
                                VectorRef p, MatrixRef J_pos) const;
 
   /// Builds a Gauss-Newton task-space position CostTerm backed by mj_jacBody.
@@ -74,6 +96,31 @@ class MuJoCoDynamics {
 
   [[nodiscard]] CostTerm CreateBodyPositionTimeVaryingCost(
       const std::string& body_name, const ConstMatrixRef& Q_pos,
+      CostTerm::TaskPosRefFn ref_fn,
+      const ConstMatrixRef& Qf_pos = Matrix()) const;
+
+  /// Builds a Gauss-Newton SE(3) task-space pose CostTerm backed by mj_jacBody.
+  [[nodiscard]] CostTerm CreateBodyPoseCost(
+      const std::string& body_name, const ConstMatrixRef& Q_pos,
+      const ConstMatrixRef& Q_rot, const ConstVectorRef& p_ref = Vector(),
+      const ConstMatrixRef& R_ref = Matrix(),
+      const ConstMatrixRef& Qf_pos = Matrix(),
+      const ConstMatrixRef& Qf_rot = Matrix()) const;
+
+  [[nodiscard]] CostTerm CreateBodyPoseTimeVaryingCost(
+      const std::string& body_name, const ConstMatrixRef& Q_pos,
+      const ConstMatrixRef& Q_rot, CostTerm::TaskPoseRefFn ref_fn,
+      const ConstMatrixRef& Qf_pos = Matrix(),
+      const ConstMatrixRef& Qf_rot = Matrix()) const;
+
+  /// Builds a Gauss-Newton task-space position CostTerm backed by mj_jacSite.
+  [[nodiscard]] CostTerm CreateSitePositionCost(
+      const std::string& site_name, const ConstMatrixRef& Q_pos,
+      const ConstVectorRef& p_ref,
+      const ConstMatrixRef& Qf_pos = Matrix()) const;
+
+  [[nodiscard]] CostTerm CreateSitePositionTimeVaryingCost(
+      const std::string& site_name, const ConstMatrixRef& Q_pos,
       CostTerm::TaskPosRefFn ref_fn,
       const ConstMatrixRef& Qf_pos = Matrix()) const;
 
