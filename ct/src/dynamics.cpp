@@ -1288,12 +1288,10 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
     }
   }
 
-  const auto shared_modes =
-      std::make_shared<const std::vector<DiscreteDynamics>>(std::move(modes));
   return {nx, nu,
-          [shared_modes, schedule, num_modes](double t, const ConstVectorRef& x,
-                                              const ConstVectorRef& u,
-                                              VectorRef x_next) {
+          [modes_eval = modes, schedule, num_modes](
+              double t, const ConstVectorRef& x, const ConstVectorRef& u,
+              VectorRef x_next) {
             if (!std::isfinite(t)) {
               throw std::invalid_argument(
                   "Switched DiscreteDynamics time t must be finite");
@@ -1302,12 +1300,11 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
             if (idx < 0 || idx >= num_modes) {
               throw std::out_of_range("Switched mode index out of range");
             }
-            (*shared_modes)[static_cast<std::size_t>(idx)].Evaluate(t, x, u,
-                                                                    x_next);
+            modes_eval[static_cast<std::size_t>(idx)].Evaluate(t, x, u, x_next);
           },
-          [shared_modes, schedule, num_modes](double t, const ConstVectorRef& x,
-                                              const ConstVectorRef& u,
-                                              MatrixRef A, MatrixRef B) {
+          [modes_lin = std::move(modes), schedule, num_modes](
+              double t, const ConstVectorRef& x, const ConstVectorRef& u,
+              MatrixRef A, MatrixRef B) {
             if (!std::isfinite(t)) {
               throw std::invalid_argument(
                   "Switched DiscreteDynamics time t must be finite");
@@ -1316,8 +1313,7 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
             if (idx < 0 || idx >= num_modes) {
               throw std::out_of_range("Switched mode index out of range");
             }
-            (*shared_modes)[static_cast<std::size_t>(idx)].Linearize(t, x, u, A,
-                                                                     B);
+            modes_lin[static_cast<std::size_t>(idx)].Linearize(t, x, u, A, B);
           }};
 }
 
