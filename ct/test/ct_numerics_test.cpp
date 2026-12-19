@@ -126,7 +126,7 @@ TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
   Matrix B(2, 1);
   B << 0.005, 0.1;
 
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = A;
     prob.B[k] = B;
     prob.b[k] << 0.0, 0.02;
@@ -134,25 +134,26 @@ TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
     prob.R[k] = Matrix::Constant(1, 1, 0.1);
     prob.q[k] << -1.0, 0.0;
   }
-  prob.Q[N] = Matrix::Identity(2, 2) * 5.0;
-  prob.q[N] << -2.0, 0.0;
+  const auto N_sz = static_cast<std::size_t>(N);
+  prob.Q[N_sz] = Matrix::Identity(2, 2) * 5.0;
+  prob.q[N_sz] << -2.0, 0.0;
 
   prob.has_x_bounds = true;
-  for (int k = 1; k <= N; ++k) {
+  for (std::size_t k = 1; k <= N_sz; ++k) {
     prob.dx_lb[k] << -10.0, -10.0;
     prob.dx_ub[k] << 0.12, 10.0;
   }
   prob.has_general_constraints = true;
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     prob.C[k] << 0.0, 1.0;
     prob.D[k] << 0.5;
     prob.d_lb[k] << -0.25;
     prob.d_ub[k] << 0.25;
   }
-  prob.C[N] << 0.0, 1.0;
-  prob.D[N] << 0.0;
-  prob.d_lb[N] << -0.25;
-  prob.d_ub[N] << 0.25;
+  prob.C[N_sz] << 0.0, 1.0;
+  prob.D[N_sz] << 0.0;
+  prob.d_lb[N_sz] << -0.25;
+  prob.d_ub[N_sz] << 0.25;
 
   LQOCSolver solver;
   LQOCProblem::Solution sol;
@@ -163,17 +164,17 @@ TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
   const double g0 = (prob.C[0] * sol.dx[0] + prob.D[0] * sol.du[0])(0);
   EXPECT_GE(g0, -0.25 - 1e-6);
   EXPECT_LE(g0, 0.25 + 1e-6);
-  for (int k = 1; k <= N; ++k) {
+  for (std::size_t k = 1; k <= N_sz; ++k) {
     EXPECT_GE(sol.dx[k](0), -10.0 - 1e-6);
     EXPECT_LE(sol.dx[k](0), 0.12 + 1e-6);
-    if (k < N) {
+    if (k < N_sz) {
       const double g = (prob.C[k] * sol.dx[k] + prob.D[k] * sol.du[k])(0);
       EXPECT_GE(g, -0.25 - 1e-6);
       EXPECT_LE(g, 0.25 + 1e-6);
       const Vector dx_next = A * sol.dx[k] + B * sol.du[k] + prob.b[k];
       EXPECT_LT((sol.dx[k + 1] - dx_next).norm(), 1e-9);
     } else {
-      const double gN = (prob.C[N] * sol.dx[N])(0);
+      const double gN = (prob.C[N_sz] * sol.dx[N_sz])(0);
       EXPECT_GE(gN, -0.25 - 1e-6);
       EXPECT_LE(gN, 0.25 + 1e-6);
     }
@@ -400,11 +401,11 @@ TEST(NumericsTest, CustomCostRecoversCoupledHessian) {
 TEST(NumericsTest, LqocValidationAndFreezeAllocations) {
   LQOCProblem prob;
   prob.Resize(2, 1, 4, 1);
-  for (int k = 0; k <= 4; ++k) {
+  for (std::size_t k = 0; k <= 4; ++k) {
     prob.Q[k] = Matrix::Identity(2, 2);
     prob.q[k].setZero();
   }
-  for (int k = 0; k < 4; ++k) {
+  for (std::size_t k = 0; k < 4; ++k) {
     prob.A[k] = Matrix::Identity(2, 2);
     prob.B[k] = Vector::Unit(2, 1);
     prob.R[k] = Matrix::Identity(1, 1);
@@ -425,8 +426,8 @@ TEST(NumericsTest, LqocValidationAndFreezeAllocations) {
   // malloc.
   LQOCProblem bad_h;
   bad_h.Resize(2, 1, 5);
-  for (int k = 0; k <= 5; ++k) bad_h.Q[k] = Matrix::Identity(2, 2);
-  for (int k = 0; k < 5; ++k) {
+  for (std::size_t k = 0; k <= 5; ++k) bad_h.Q[k] = Matrix::Identity(2, 2);
+  for (std::size_t k = 0; k < 5; ++k) {
     bad_h.A[k] = Matrix::Identity(2, 2);
     bad_h.B[k] = Vector::Unit(2, 1);
     bad_h.R[k] = Matrix::Identity(1, 1);
@@ -1271,7 +1272,7 @@ TEST(Phase4OptimalControlTest, ControlBarrierAnalyticAndRiccatiReuse) {
   const int nx = 3, nu = 2, N = 8;
   LQOCProblem prob;
   prob.Resize(nx, nu, N);
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = Matrix::Identity(nx, nx) + 0.05 * Matrix::Ones(nx, nx);
     prob.B[k] = Matrix::Ones(nx, nu) * 0.2;
     prob.B[k](0, 1) = -0.1;
@@ -1282,8 +1283,9 @@ TEST(Phase4OptimalControlTest, ControlBarrierAnalyticAndRiccatiReuse) {
     prob.q[k] = Vector::LinSpaced(nx, 0.1, -0.2);
     prob.r[k] = Vector::LinSpaced(nu, -0.05, 0.15);
   }
-  prob.Q[N] = Matrix::Identity(nx, nx) * 6.0;
-  prob.q[N] = Vector::LinSpaced(nx, -0.3, 0.2);
+  const auto N_sz = static_cast<std::size_t>(N);
+  prob.Q[N_sz] = Matrix::Identity(nx, nx) * 6.0;
+  prob.q[N_sz] = Vector::LinSpaced(nx, -0.3, 0.2);
 
   LQOCSolver::Options lq_opts;
   lq_opts.backend = LQOCSolver::Backend::kRiccati;
@@ -1294,22 +1296,22 @@ TEST(Phase4OptimalControlTest, ControlBarrierAnalyticAndRiccatiReuse) {
   ASSERT_TRUE(reuse_solver.Solve(prob, sol_init));
 
   // Modify only RHS terms (b, q, r) as done during SOC.
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     prob.b[k] *= -1.4;
     prob.b[k](0) += 0.25;
     prob.q[k](1) -= 0.7;
     prob.r[k](0) += 0.3;
   }
-  prob.q[N](2) += 0.4;
+  prob.q[N_sz](2) += 0.4;
   ASSERT_TRUE(reuse_solver.SolveWithFixedFactorization(prob, sol_reuse));
   ASSERT_TRUE(ref_solver.Solve(prob, sol_ref));
   EXPECT_NEAR(sol_reuse.cost, sol_ref.cost, 1e-11);
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     EXPECT_LT((sol_reuse.dx[k] - sol_ref.dx[k]).norm(), 1e-11);
     EXPECT_LT((sol_reuse.du[k] - sol_ref.du[k]).norm(), 1e-11);
     EXPECT_LT((sol_reuse.lam[k] - sol_ref.lam[k]).norm(), 1e-11);
   }
-  EXPECT_LT((sol_reuse.dx[N] - sol_ref.dx[N]).norm(), 1e-11);
+  EXPECT_LT((sol_reuse.dx[N_sz] - sol_ref.dx[N_sz]).norm(), 1e-11);
 }
 
 TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
@@ -1485,10 +1487,11 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
   LQOCProblem prob;
   prob.Resize(nx, nu, N, 0);
   prob.has_u_bounds = true;
-  for (int k = 0; k < N; ++k) {
+  const auto N_sz = static_cast<std::size_t>(N);
+  for (std::size_t k = 0; k < N_sz; ++k) {
     prob.Q[k] = Matrix::Identity(nx, nx) * 10.0;
     prob.R[k] = (Matrix(2, 2) << 2.0, 0.7, 0.7, 2.0).finished();
-    prob.q[k] << -1.0 * (k % 3), 2.0, -0.5, 0.3;
+    prob.q[k] << -1.0 * static_cast<double>(k % 3), 2.0, -0.5, 0.3;
     prob.r[k] << (k < 12 ? 8.0 : -8.0), (k % 2 == 0 ? 5.0 : -5.0);
     prob.A[k] = Matrix::Identity(nx, nx);
     prob.A[k](0, 2) = 0.05;
@@ -1498,8 +1501,8 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
     prob.du_lb[k] << -1.5, -1.0;
     prob.du_ub[k] << 1.2, 1.0;
   }
-  prob.Q[N] = Matrix::Identity(nx, nx) * 50.0;
-  prob.q[N] << -20.0, 15.0, -5.0, 3.0;
+  prob.Q[N_sz] = Matrix::Identity(nx, nx) * 50.0;
+  prob.q[N_sz] << -20.0, 15.0, -5.0, 3.0;
 
   LQOCSolver s_hpipm;
   LQOCSolver::Options o_h;
@@ -1516,7 +1519,7 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
   ASSERT_TRUE(s_hpipm.Solve(prob, sol_h));
   ASSERT_TRUE(s_box.Solve(prob, sol_b));
   EXPECT_NEAR(sol_b.cost, sol_h.cost, 1e-6);
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     EXPECT_LT((sol_b.du[k] - sol_h.du[k]).cwiseAbs().maxCoeff(), 1e-6);
     EXPECT_LT((sol_b.dx[k + 1] - sol_h.dx[k + 1]).cwiseAbs().maxCoeff(), 1e-6);
     EXPECT_LT((sol_b.lam[k + 1] - sol_h.lam[k + 1]).cwiseAbs().maxCoeff(),
@@ -1584,7 +1587,7 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
       }
       EXPECT_NEAR(ri.final_cost, ref_ilqr_cost, 1e-4);
       EXPECT_NEAR(rg.final_cost, ref_ilqr_cost, 1e-4);
-      for (int k = 0; k < 30; ++k) {
+      for (std::size_t k = 0; k < 30; ++k) {
         EXPECT_LE(ilqr.u_trajectory()[k](0), u_ub(0) + 1e-6);
         EXPECT_GE(ilqr.u_trajectory()[k](0), u_lb(0) - 1e-6);
         EXPECT_LE(gnms.u_trajectory()[k](0), u_ub(0) + 1e-6);
@@ -2359,11 +2362,11 @@ TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
   if (LQOCSolver::HasHpipmSupport()) {
     LQOCProblem prob;
     prob.Resize(1, 1, 2, 0);
-    for (int k = 0; k <= 2; ++k) {
+    for (std::size_t k = 0; k <= 2; ++k) {
       prob.Q[k] << 1.0;
       prob.q[k] << 0.0;
     }
-    for (int k = 0; k < 2; ++k) {
+    for (std::size_t k = 0; k < 2; ++k) {
       prob.A[k] << 1.0;
       prob.B[k] << 1.0;
       prob.b[k] << 0.0;
@@ -2391,13 +2394,13 @@ TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
     // #22: freeze_allocations survives has_general_constraints toggling.
     LQOCProblem p_gen;
     p_gen.Resize(1, 1, 2, 1);
-    for (int k = 0; k <= 2; ++k) {
+    for (std::size_t k = 0; k <= 2; ++k) {
       p_gen.Q[k] << 1.0;
       p_gen.C[k] << 1.0;
       p_gen.d_lb[k] << -5.0;
       p_gen.d_ub[k] << 5.0;
     }
-    for (int k = 0; k < 2; ++k) {
+    for (std::size_t k = 0; k < 2; ++k) {
       p_gen.A[k] << 1.0;
       p_gen.B[k] << 1.0;
       p_gen.R[k] << 1.0;
@@ -2517,7 +2520,7 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
         (Vector(1) << -0.5).finished(), (Vector(1) << 0.5).finished());
     auto res_box_al = gnms.Solve(x0, policy);
     EXPECT_LE(res_box_al.max_constraint_violation, 1e-3);
-    for (int k = 0; k < 12; ++k) {
+    for (std::size_t k = 0; k < 12; ++k) {
       EXPECT_LE(std::abs(gnms.u_trajectory()[k](0)), 0.5 + 1e-3);
     }
 
@@ -2582,7 +2585,7 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
     Vector x0(1);
     x0 << 0.0;
     std::vector<Vector> u_guess(10);
-    for (int k = 0; k < 10; ++k) {
+    for (std::size_t k = 0; k < 10; ++k) {
       u_guess[k] = (Vector(1) << static_cast<double>(k + 1)).finished();
     }
     mpc.Reset(x0, u_guess, 0.0);
