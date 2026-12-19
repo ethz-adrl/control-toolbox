@@ -2288,6 +2288,23 @@ NB_MODULE(_ct, m) {
 
 #ifdef CT_USE_MUJOCO
   m.attr("HAS_MUJOCO") = true;
+  nb::class_<ct::MuJoCoContactInfo>(m, "MuJoCoContactInfo")
+      .def_ro("geom1", &ct::MuJoCoContactInfo::geom1)
+      .def_ro("geom2", &ct::MuJoCoContactInfo::geom2)
+      .def_ro("body1", &ct::MuJoCoContactInfo::body1)
+      .def_ro("body2", &ct::MuJoCoContactInfo::body2)
+      .def_ro("dist", &ct::MuJoCoContactInfo::dist)
+      .def_prop_ro("pos",
+                   [](const ct::MuJoCoContactInfo& c) {
+                     ct::Vector p(3);
+                     p << c.pos[0], c.pos[1], c.pos[2];
+                     return p;
+                   })
+      .def_prop_ro("force_world", [](const ct::MuJoCoContactInfo& c) {
+        ct::Vector f(3);
+        f << c.force_world[0], c.force_world[1], c.force_world[2];
+        return f;
+      });
   nb::class_<ct::MuJoCoDynamics>(m, "MuJoCoDynamics",
                                  "Native C++ MuJoCo dynamics wrapper with "
                                  "in-process mjd_transitionFD linearization.")
@@ -2449,7 +2466,19 @@ NB_MODULE(_ct, m) {
           },
           "site_name"_a, "Q_pos"_a, "ref_fn"_a, "Qf_pos"_a = ct::Matrix{})
       .def("gravity_bias", &ct::MuJoCoDynamics::GravityBias, "q"_a)
+      .def("qpos0", &ct::MuJoCoDynamics::Qpos0)
+      .def("actuator_moment_matrix", &ct::MuJoCoDynamics::ActuatorMomentMatrix,
+           "q"_a)
+      .def("actuator_ctrl_ranges", &ct::MuJoCoDynamics::ActuatorCtrlRanges)
+      .def("lower_position_limits", &ct::MuJoCoDynamics::LowerPositionLimits)
+      .def("upper_position_limits", &ct::MuJoCoDynamics::UpperPositionLimits)
+      .def("body_positions", &ct::MuJoCoDynamics::BodyPositions, "q"_a)
+      .def("body_names", &ct::MuJoCoDynamics::BodyNames)
+      .def("site_names", &ct::MuJoCoDynamics::SiteNames)
+      .def("joint_names", &ct::MuJoCoDynamics::JointNames)
+      .def("actuator_names", &ct::MuJoCoDynamics::ActuatorNames)
       .def("contact_count", &ct::MuJoCoDynamics::ContactCount)
+      .def("contact_details", &ct::MuJoCoDynamics::ContactDetails)
       .def("has_geom_contact", &ct::MuJoCoDynamics::HasGeomContact, "geom_a"_a,
            "geom_b"_a)
       .def("has_any_geom_contact", &ct::MuJoCoDynamics::HasAnyGeomContact,

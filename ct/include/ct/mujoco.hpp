@@ -1,7 +1,9 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "ct/cost.hpp"
 #include "ct/dynamics.hpp"
@@ -15,6 +17,17 @@ using mjData = mjData_;
 using mjSpec = mjSpec_;
 
 namespace ct {
+
+/// Active contact point and world-frame force extracted from mjData.
+struct MuJoCoContactInfo {
+  std::string geom1;
+  std::string geom2;
+  std::string body1;
+  std::string body2;
+  std::array<double, 3> pos{0.0, 0.0, 0.0};
+  std::array<double, 3> force_world{0.0, 0.0, 0.0};
+  double dist = 0.0;
+};
 
 /// Bridges a MuJoCo mjModel/mjData physics model into ct::DiscreteDynamics for
 /// real-time iLQR, GNMS, MPC, and Kalman filtering.
@@ -42,6 +55,7 @@ class MuJoCoDynamics {
   [[nodiscard]] int na() const { return na_; }
   [[nodiscard]] double timestep() const { return timestep_; }
   [[nodiscard]] double TotalMass() const;
+  [[nodiscard]] Vector Qpos0() const;
 
   void SetState(const ConstVectorRef& x, const ConstVectorRef& u);
   void GetState(VectorRef x) const;
@@ -127,8 +141,29 @@ class MuJoCoDynamics {
   /// Returns MuJoCo passive/gravity bias forces (qfrc_bias in R^nv) at `q`.
   [[nodiscard]] Vector GravityBias(const ConstVectorRef& q) const;
 
+  /// Returns actuator moment matrix (nu x nv) at `q` satisfying tau = M_act^T u.
+  [[nodiscard]] Matrix ActuatorMomentMatrix(const ConstVectorRef& q) const;
+
+  /// Returns actuator control bounds (nu x 2: [lb, ub], +/-inf if unlimited).
+  [[nodiscard]] Matrix ActuatorCtrlRanges() const;
+
+  /// Returns generalized position bounds (R^nq, +/-inf if unlimited).
+  [[nodiscard]] Vector LowerPositionLimits() const;
+  [[nodiscard]] Vector UpperPositionLimits() const;
+
+  /// Evaluates world positions (nbody x 3) of all bodies for configuration `q`.
+  [[nodiscard]] Matrix BodyPositions(const ConstVectorRef& q) const;
+
+  [[nodiscard]] std::vector<std::string> BodyNames() const;
+  [[nodiscard]] std::vector<std::string> SiteNames() const;
+  [[nodiscard]] std::vector<std::string> JointNames() const;
+  [[nodiscard]] std::vector<std::string> ActuatorNames() const;
+
   /// Number of active contacts in this thread's mjData after Step().
   [[nodiscard]] int ContactCount() const;
+
+  /// Per-contact geometry, position, and world force vector after Step().
+  [[nodiscard]] std::vector<MuJoCoContactInfo> ContactDetails() const;
 
   /// True if `geom_a` and `geom_b` are in contact in this thread's mjData.
   [[nodiscard]] bool HasGeomContact(const std::string& geom_a,

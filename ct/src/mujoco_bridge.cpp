@@ -84,6 +84,38 @@ void ReadWorldFrameKinematics(const mjData* d, bool is_site, int id,
   }
 }
 
+std::string ObjNameOrFallback(const mjModel* m, mjtObj obj_type, int idx,
+                              const char* prefix) {
+  const char* name = mj_id2name(m, obj_type, idx);
+  if (name && name[0] != '\0') {
+    return std::string(name);
+  }
+  return std::string(prefix) + "_" + std::to_string(idx);
+}
+
+std::vector<std::string> ExtractObjNames(const mjModel* m, mjtObj obj_type,
+                                         int count, const char* prefix) {
+  std::vector<std::string> out;
+  out.reserve(static_cast<std::size_t>(count));
+  for (int i = 0; i < count; ++i) {
+    out.push_back(ObjNameOrFallback(m, obj_type, i, prefix));
+  }
+  return out;
+}
+
+Vector ExtractPositionLimits(const mjModel* m, bool upper) {
+  const double inf = std::numeric_limits<double>::infinity();
+  Vector lim = Vector::Constant(static_cast<int>(m->nq), upper ? inf : -inf);
+  const int offset = upper ? 1 : 0;
+  for (int j = 0; j < m->njnt; ++j) {
+    const int jtype = m->jnt_type[j];
+    if ((jtype == mjJNT_HINGE || jtype == mjJNT_SLIDE) && m->jnt_limited[j]) {
+      lim(m->jnt_qposadr[j]) = m->jnt_range[2 * j + offset];
+    }
+  }
+  return lim;
+}
+
 }  // namespace
 
 struct MuJoCoDynamics::Impl {
@@ -424,6 +456,11 @@ void MuJoCoDynamics::Linearize(double t, const ConstVectorRef& x,
   detail::CheckSize(u, nu_, "u");
   detail::CheckShape(A, nx_, nx_, "A");
   detail::CheckShape(B, nx_, nu_, "B");
+  if (!x.allFinite() || !u.allFinite()) {
+    A.setConstant(std::numeric_limits<double>::quiet_NaN());
+    B.setConstant(std::numeric_limits<double>::quiet_NaN());
+    return;
+  }
   auto& ws = impl_->Workspace();
 
   const mjModel* m = impl_->model.get();
@@ -509,6 +546,15 @@ double MuJoCoDynamics::TotalMass() const {
     mass += m->body_mass[i];
   }
   return mass;
+}
+
+Vector MuJoCoDynamics::Qpos0() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  Vector q0(nq_);
+  std::copy_n(impl_->model->qpos0, nq_, q0.data());
+  return q0;
 }
 
 int MuJoCoDynamics::BodyId(const std::string& body_name) const {
@@ -776,6 +822,9 @@ Vector MuJoCoDynamics::GravityBias(const ConstVectorRef& q) const {
   detail::CheckSize(q, nq_, "q");
   auto& ws = impl_->Workspace();
   std::copy_n(q.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(impl_->model.get(), ws.query_data->qpos);
+  }
   std::fill_n(ws.query_data->qvel, nv_, 0.0);
   mj_forward(impl_->model.get(), ws.query_data.get());
   Vector bias(nv_);
@@ -783,8 +832,151 @@ Vector MuJoCoDynamics::GravityBias(const ConstVectorRef& q) const {
   return bias;
 }
 
+Matrix MuJoCoDynamics::ActuatorMomentMatrix(const ConstVectorRef& q) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  detail::CheckSize(q, nq_, "q");
+  auto& ws = impl_->Workspace();
+  const mjModel* m = impl_->model.get();
+  mjData* d = ws.query_data.get();
+  std::copy_n(q.data(), nq_, d->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(m, d->qpos);
+  }
+  std::fill_n(d->qvel, nv_, 0.0);
+  mj_forward(m, d);
+  Matrix M_act = Matrix::Zero(nu_, nv_);
+  for (int i = 0; i < nu_; ++i) {
+    const int nnz = d->moment_rownnz[i];
+    const int adr = d->moment_rowadr[i];
+    for (int k = 0; k < nnz; ++k) {
+      const int col = d->moment_colind[adr + k];
+      M_act(i, col) = d->actuator_moment[adr + k];
+    }
+  }
+  return M_act;
+}
+
+Matrix MuJoCoDynamics::ActuatorCtrlRanges() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const mjModel* m = impl_->model.get();
+  Matrix ranges(nu_, 2);
+  const double inf = std::numeric_limits<double>::infinity();
+  for (int i = 0; i < nu_; ++i) {
+    if (m->actuator_ctrllimited[i] != 0) {
+      ranges(i, 0) = m->actuator_ctrlrange[2 * i + 0];
+      ranges(i, 1) = m->actuator_ctrlrange[2 * i + 1];
+    } else {
+      ranges(i, 0) = -inf;
+      ranges(i, 1) = inf;
+    }
+  }
+  return ranges;
+}
+
+Vector MuJoCoDynamics::LowerPositionLimits() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  return ExtractPositionLimits(impl_->model.get(), false);
+}
+
+Vector MuJoCoDynamics::UpperPositionLimits() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  return ExtractPositionLimits(impl_->model.get(), true);
+}
+
+Matrix MuJoCoDynamics::BodyPositions(const ConstVectorRef& q) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  detail::CheckSize(q, nq_, "q");
+  auto& ws = impl_->Workspace();
+  const mjModel* m = impl_->model.get();
+  std::copy_n(q.data(), nq_, ws.query_data->qpos);
+  if (nq_ != nv_) {
+    mj_normalizeQuat(m, ws.query_data->qpos);
+  }
+  mj_kinematics(m, ws.query_data.get());
+  Matrix pos(m->nbody, 3);
+  for (int i = 0; i < m->nbody; ++i) {
+    pos(i, 0) = ws.query_data->xpos[3 * i + 0];
+    pos(i, 1) = ws.query_data->xpos[3 * i + 1];
+    pos(i, 2) = ws.query_data->xpos[3 * i + 2];
+  }
+  return pos;
+}
+
+std::vector<std::string> MuJoCoDynamics::BodyNames() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  return ExtractObjNames(impl_->model.get(), mjOBJ_BODY,
+                         static_cast<int>(impl_->model->nbody), "body");
+}
+
+std::vector<std::string> MuJoCoDynamics::SiteNames() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  return ExtractObjNames(impl_->model.get(), mjOBJ_SITE,
+                         static_cast<int>(impl_->model->nsite), "site");
+}
+
+std::vector<std::string> MuJoCoDynamics::JointNames() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  return ExtractObjNames(impl_->model.get(), mjOBJ_JOINT,
+                         static_cast<int>(impl_->model->njnt), "joint");
+}
+
+std::vector<std::string> MuJoCoDynamics::ActuatorNames() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  return ExtractObjNames(impl_->model.get(), mjOBJ_ACTUATOR,
+                         static_cast<int>(impl_->model->nu), "actuator");
+}
+
 int MuJoCoDynamics::ContactCount() const {
   return (impl_ && impl_->model) ? impl_->Workspace().data->ncon : 0;
+}
+
+std::vector<MuJoCoContactInfo> MuJoCoDynamics::ContactDetails() const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("MuJoCoDynamics is unconfigured");
+  }
+  const mjModel* m = impl_->model.get();
+  const mjData* d = impl_->Workspace().data.get();
+  std::vector<MuJoCoContactInfo> out;
+  out.reserve(static_cast<std::size_t>(d->ncon));
+  for (int c = 0; c < d->ncon; ++c) {
+    const mjContact& con = d->contact[c];
+    std::array<mjtNum, 6> cf{};
+    mj_contactForce(m, d, c, cf.data());
+    MuJoCoContactInfo info;
+    info.geom1 = ObjNameOrFallback(m, mjOBJ_GEOM, con.geom1, "geom");
+    info.geom2 = ObjNameOrFallback(m, mjOBJ_GEOM, con.geom2, "geom");
+    info.body1 =
+        ObjNameOrFallback(m, mjOBJ_BODY, m->geom_bodyid[con.geom1], "body");
+    info.body2 =
+        ObjNameOrFallback(m, mjOBJ_BODY, m->geom_bodyid[con.geom2], "body");
+    info.pos = {con.pos[0], con.pos[1], con.pos[2]};
+    for (int k = 0; k < 3; ++k) {
+      info.force_world[static_cast<std::size_t>(k)] =
+          cf[0] * con.frame[k] + cf[1] * con.frame[3 + k] +
+          cf[2] * con.frame[6 + k];
+    }
+    info.dist = con.dist;
+    out.push_back(std::move(info));
+  }
+  return out;
 }
 
 bool MuJoCoDynamics::HasGeomContact(const std::string& geom_a,

@@ -384,5 +384,70 @@ TEST(MuJoCoBridgeTest, FreeJointAndBallJointTaskSpaceJacobiansAndStepSafety) {
   EXPECT_LT((p_ee_end - p_goal).norm(), 0.05);
 }
 
+TEST(MuJoCoBridgeTest, IntrospectionLimitsContactForceAndLinearizeSafety) {
+  const char* kGroundHopperXml = R"(
+    <mujoco>
+      <option timestep="0.01"/>
+      <worldbody>
+        <geom name="floor" type="plane" size="5 5 0.1"/>
+        <body name="body" pos="0 0 0.5">
+          <freejoint name="root"/>
+          <geom name="torso_g" type="box" size="0.1 0.1 0.05" mass="2.0"/>
+          <body name="leg" pos="0 0 -0.25">
+            <joint name="knee" type="slide" axis="0 0 -1" limited="true" range="-0.15 0.2"/>
+            <geom name="foot_g" type="sphere" pos="0 0 -0.22" size="0.03" mass="0.5"/>
+          </body>
+        </body>
+      </worldbody>
+      <actuator>
+        <motor name="leg_motor" joint="knee" gear="1" ctrllimited="false"/>
+      </actuator>
+    </mujoco>
+  )";
+
+  auto mj = MuJoCoDynamics::FromXmlString(kGroundHopperXml);
+  EXPECT_EQ(mj.BodyNames().size(), 3u);
+  EXPECT_EQ(mj.ActuatorNames(), std::vector<std::string>{"leg_motor"});
+
+  const Matrix ctrl_rng = mj.ActuatorCtrlRanges();
+  ASSERT_EQ(ctrl_rng.rows(), 1);
+  EXPECT_TRUE(std::isinf(ctrl_rng(0, 0)) && ctrl_rng(0, 0) < 0.0);
+  EXPECT_TRUE(std::isinf(ctrl_rng(0, 1)) && ctrl_rng(0, 1) > 0.0);
+
+  const Vector qlb = mj.LowerPositionLimits();
+  const Vector qub = mj.UpperPositionLimits();
+  EXPECT_TRUE(std::isinf(qlb(0)));
+  EXPECT_NEAR(qlb(7), -0.15, 1e-12);
+  EXPECT_NEAR(qub(7), 0.20, 1e-12);
+
+  const Vector q0 = mj.Qpos0();
+  const Matrix M_act = mj.ActuatorMomentMatrix(q0);
+  ASSERT_EQ(M_act.rows(), 1);
+  ASSERT_EQ(M_act.cols(), mj.nv());
+  EXPECT_NEAR(M_act(0, 6), 1.0, 1e-12);
+
+  // Drop slightly onto floor so ContactDetails() reports non-zero upward force.
+  Vector x = Vector::Zero(mj.nx());
+  x.head(mj.nq()) = q0;
+  Vector u = Vector::Zero(mj.nu());
+  Vector xn(mj.nx());
+  for (int k = 0; k < 12; ++k) {
+    mj.Step(k * mj.timestep(), x, u, xn);
+    x = xn;
+  }
+  const auto contacts = mj.ContactDetails();
+  ASSERT_GE(contacts.size(), 1u);
+  EXPECT_GT(contacts[0].force_world[2], 1.0);
+  EXPECT_EQ(contacts[0].geom1, "floor");
+  EXPECT_EQ(contacts[0].geom2, "foot_g");
+
+  // Linearize returns NaN cleanly when given non-finite state.
+  Matrix A(mj.nx(), mj.nx()), B(mj.nx(), mj.nu());
+  Vector x_nan = x;
+  x_nan(0) = std::numeric_limits<double>::quiet_NaN();
+  mj.Linearize(0.0, x_nan, u, MatrixRef(A), MatrixRef(B));
+  EXPECT_FALSE(A.allFinite());
+}
+
 }  // namespace
 }  // namespace ct
