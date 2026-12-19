@@ -74,6 +74,14 @@ TEST(NumericsTest, DareHandlesSingularDelaySystemAndRandomSystems) {
   Matrix ric_res = Q + A.transpose() * res.P * A -
                    BT_P_A.transpose() * H.llt().solve(BT_P_A) - res.P;
   EXPECT_LT(ric_res.cwiseAbs().maxCoeff(), 1e-11);
+  // #99: Verify PSD symmetric P and stabilizing closed-loop eigenvalues.
+  EXPECT_LT((res.P - res.P.transpose()).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_GE(res.P.selfadjointView<Eigen::Lower>().eigenvalues().minCoeff(),
+            -1e-11);
+  const Eigen::VectorXcd d_eigs = (A - B * res.K).eigenvalues();
+  for (Eigen::Index i = 0; i < d_eigs.size(); ++i) {
+    EXPECT_LT(std::abs(d_eigs(i)), 1.0 - 1e-6);
+  }
 
   std::mt19937 rng(42);
   std::normal_distribution<double> dist(0.0, 0.4);
@@ -93,10 +101,19 @@ TEST(NumericsTest, DareHandlesSingularDelaySystemAndRandomSystems) {
   Matrix c_res = Ac.transpose() * cres.P + cres.P * Ac -
                  cres.P * Bc * Rc.llt().solve(Bc.transpose() * cres.P) + Qc;
   EXPECT_LT(c_res.cwiseAbs().maxCoeff(), 1e-8);
+  EXPECT_LT((cres.P - cres.P.transpose()).cwiseAbs().maxCoeff(), 1e-12);
+  EXPECT_GE(cres.P.selfadjointView<Eigen::Lower>().eigenvalues().minCoeff(),
+            -1e-10);
+  const Eigen::VectorXcd c_eigs = (Ac - Bc * cres.K).eigenvalues();
+  for (Eigen::Index i = 0; i < c_eigs.size(); ++i) {
+    EXPECT_LT(c_eigs(i).real(), -1e-6);
+  }
 }
 
 TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
-#ifdef CT_USE_HPIPM
+#ifndef CT_USE_HPIPM
+  GTEST_SKIP() << "HPIPM backend disabled";
+#else
   const int nx = 2;
   const int nu = 1;
   const int N = 12;
@@ -109,7 +126,7 @@ TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
   Matrix B(2, 1);
   B << 0.005, 0.1;
 
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = A;
     prob.B[k] = B;
     prob.b[k] << 0.0, 0.02;
@@ -117,38 +134,49 @@ TEST(NumericsTest, LqocStateBoundsAndGeneralConstraintsKkt) {
     prob.R[k] = Matrix::Constant(1, 1, 0.1);
     prob.q[k] << -1.0, 0.0;
   }
-  prob.Q[N] = Matrix::Identity(2, 2) * 5.0;
-  prob.q[N] << -2.0, 0.0;
+  const auto N_sz = static_cast<std::size_t>(N);
+  prob.Q[N_sz] = Matrix::Identity(2, 2) * 5.0;
+  prob.q[N_sz] << -2.0, 0.0;
 
   prob.has_x_bounds = true;
-  for (int k = 1; k <= N; ++k) {
+  for (std::size_t k = 1; k <= N_sz; ++k) {
     prob.dx_lb[k] << -10.0, -10.0;
     prob.dx_ub[k] << 0.12, 10.0;
   }
   prob.has_general_constraints = true;
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     prob.C[k] << 0.0, 1.0;
     prob.D[k] << 0.5;
     prob.d_lb[k] << -0.25;
     prob.d_ub[k] << 0.25;
   }
-  prob.C[N] << 0.0, 1.0;
-  prob.D[N] << 0.0;
-  prob.d_lb[N] << -0.25;
-  prob.d_ub[N] << 0.25;
+  prob.C[N_sz] << 0.0, 1.0;
+  prob.D[N_sz] << 0.0;
+  prob.d_lb[N_sz] << -0.25;
+  prob.d_ub[N_sz] << 0.25;
 
   LQOCSolver solver;
   LQOCProblem::Solution sol;
   ASSERT_TRUE(solver.Solve(prob, sol));
 
-  for (int k = 1; k <= N; ++k) {
+  // #99: Check stages k = 0..N (including k=0, k=N) and lower/upper bounds.
+  EXPECT_LT(sol.dx[0].norm(), 1e-12);
+  const double g0 = (prob.C[0] * sol.dx[0] + prob.D[0] * sol.du[0])(0);
+  EXPECT_GE(g0, -0.25 - 1e-6);
+  EXPECT_LE(g0, 0.25 + 1e-6);
+  for (std::size_t k = 1; k <= N_sz; ++k) {
+    EXPECT_GE(sol.dx[k](0), -10.0 - 1e-6);
     EXPECT_LE(sol.dx[k](0), 0.12 + 1e-6);
-    if (k < N) {
-      double g = (prob.C[k] * sol.dx[k] + prob.D[k] * sol.du[k])(0);
+    if (k < N_sz) {
+      const double g = (prob.C[k] * sol.dx[k] + prob.D[k] * sol.du[k])(0);
       EXPECT_GE(g, -0.25 - 1e-6);
       EXPECT_LE(g, 0.25 + 1e-6);
-      Vector dx_next = A * sol.dx[k] + B * sol.du[k] + prob.b[k];
+      const Vector dx_next = A * sol.dx[k] + B * sol.du[k] + prob.b[k];
       EXPECT_LT((sol.dx[k + 1] - dx_next).norm(), 1e-9);
+    } else {
+      const double gN = (prob.C[N_sz] * sol.dx[N_sz])(0);
+      EXPECT_GE(gN, -0.25 - 1e-6);
+      EXPECT_LE(gN, 0.25 + 1e-6);
     }
   }
 #endif
@@ -373,11 +401,11 @@ TEST(NumericsTest, CustomCostRecoversCoupledHessian) {
 TEST(NumericsTest, LqocValidationAndFreezeAllocations) {
   LQOCProblem prob;
   prob.Resize(2, 1, 4, 1);
-  for (int k = 0; k <= 4; ++k) {
+  for (std::size_t k = 0; k <= 4; ++k) {
     prob.Q[k] = Matrix::Identity(2, 2);
     prob.q[k].setZero();
   }
-  for (int k = 0; k < 4; ++k) {
+  for (std::size_t k = 0; k < 4; ++k) {
     prob.A[k] = Matrix::Identity(2, 2);
     prob.B[k] = Vector::Unit(2, 1);
     prob.R[k] = Matrix::Identity(1, 1);
@@ -398,8 +426,8 @@ TEST(NumericsTest, LqocValidationAndFreezeAllocations) {
   // malloc.
   LQOCProblem bad_h;
   bad_h.Resize(2, 1, 5);
-  for (int k = 0; k <= 5; ++k) bad_h.Q[k] = Matrix::Identity(2, 2);
-  for (int k = 0; k < 5; ++k) {
+  for (std::size_t k = 0; k <= 5; ++k) bad_h.Q[k] = Matrix::Identity(2, 2);
+  for (std::size_t k = 0; k < 5; ++k) {
     bad_h.A[k] = Matrix::Identity(2, 2);
     bad_h.B[k] = Vector::Unit(2, 1);
     bad_h.R[k] = Matrix::Identity(1, 1);
@@ -796,25 +824,26 @@ TEST(Phase1ModelingTest, SwitchedDiscreteDynamicsAndPhaseSequence) {
       {DiscreteDynamics::FromLTI(A0, B0), DiscreteDynamics::FromLTI(A1, B1)},
       seq);
 
+  // #96: Use non-degenerate (x=3, u=2) so Mode 0 (5.0) != Mode 1 (5.5).
   Vector x(1), u(1), xn(1);
-  x << 2.0;
-  u << 1.0;
+  x << 3.0;
+  u << 2.0;
   Matrix A(1, 1), B(1, 1);
 
   switched.Evaluate(0.2, x, u, xn);
-  EXPECT_DOUBLE_EQ(xn(0), 3.0);
+  EXPECT_DOUBLE_EQ(xn(0), 5.0);
   switched.Linearize(0.2, x, u, A, B);
   EXPECT_DOUBLE_EQ(A(0, 0), 1.0);
   EXPECT_DOUBLE_EQ(B(0, 0), 1.0);
 
   switched.Evaluate(0.5, x, u, xn);
-  EXPECT_DOUBLE_EQ(xn(0), 3.0);  // 0.5*2 + 2*1 = 3
+  EXPECT_DOUBLE_EQ(xn(0), 5.5);  // 0.5*3 + 2*2 = 5.5
   switched.Linearize(0.5, x, u, A, B);
   EXPECT_DOUBLE_EQ(A(0, 0), 0.5);
   EXPECT_DOUBLE_EQ(B(0, 0), 2.0);
 
   switched.Evaluate(1.2, x, u, xn);
-  EXPECT_DOUBLE_EQ(xn(0), 3.0);
+  EXPECT_DOUBLE_EQ(xn(0), 5.0);
   switched.Linearize(1.2, x, u, A, B);
   EXPECT_DOUBLE_EQ(A(0, 0), 1.0);
 }
@@ -1243,7 +1272,7 @@ TEST(Phase4OptimalControlTest, ControlBarrierAnalyticAndRiccatiReuse) {
   const int nx = 3, nu = 2, N = 8;
   LQOCProblem prob;
   prob.Resize(nx, nu, N);
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = Matrix::Identity(nx, nx) + 0.05 * Matrix::Ones(nx, nx);
     prob.B[k] = Matrix::Ones(nx, nu) * 0.2;
     prob.B[k](0, 1) = -0.1;
@@ -1254,8 +1283,9 @@ TEST(Phase4OptimalControlTest, ControlBarrierAnalyticAndRiccatiReuse) {
     prob.q[k] = Vector::LinSpaced(nx, 0.1, -0.2);
     prob.r[k] = Vector::LinSpaced(nu, -0.05, 0.15);
   }
-  prob.Q[N] = Matrix::Identity(nx, nx) * 6.0;
-  prob.q[N] = Vector::LinSpaced(nx, -0.3, 0.2);
+  const auto N_sz = static_cast<std::size_t>(N);
+  prob.Q[N_sz] = Matrix::Identity(nx, nx) * 6.0;
+  prob.q[N_sz] = Vector::LinSpaced(nx, -0.3, 0.2);
 
   LQOCSolver::Options lq_opts;
   lq_opts.backend = LQOCSolver::Backend::kRiccati;
@@ -1266,22 +1296,22 @@ TEST(Phase4OptimalControlTest, ControlBarrierAnalyticAndRiccatiReuse) {
   ASSERT_TRUE(reuse_solver.Solve(prob, sol_init));
 
   // Modify only RHS terms (b, q, r) as done during SOC.
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     prob.b[k] *= -1.4;
     prob.b[k](0) += 0.25;
     prob.q[k](1) -= 0.7;
     prob.r[k](0) += 0.3;
   }
-  prob.q[N](2) += 0.4;
+  prob.q[N_sz](2) += 0.4;
   ASSERT_TRUE(reuse_solver.SolveWithFixedFactorization(prob, sol_reuse));
   ASSERT_TRUE(ref_solver.Solve(prob, sol_ref));
   EXPECT_NEAR(sol_reuse.cost, sol_ref.cost, 1e-11);
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     EXPECT_LT((sol_reuse.dx[k] - sol_ref.dx[k]).norm(), 1e-11);
     EXPECT_LT((sol_reuse.du[k] - sol_ref.du[k]).norm(), 1e-11);
     EXPECT_LT((sol_reuse.lam[k] - sol_ref.lam[k]).norm(), 1e-11);
   }
-  EXPECT_LT((sol_reuse.dx[N] - sol_ref.dx[N]).norm(), 1e-11);
+  EXPECT_LT((sol_reuse.dx[N_sz] - sol_ref.dx[N_sz]).norm(), 1e-11);
 }
 
 TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
@@ -1457,10 +1487,11 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
   LQOCProblem prob;
   prob.Resize(nx, nu, N, 0);
   prob.has_u_bounds = true;
-  for (int k = 0; k < N; ++k) {
+  const auto N_sz = static_cast<std::size_t>(N);
+  for (std::size_t k = 0; k < N_sz; ++k) {
     prob.Q[k] = Matrix::Identity(nx, nx) * 10.0;
     prob.R[k] = (Matrix(2, 2) << 2.0, 0.7, 0.7, 2.0).finished();
-    prob.q[k] << -1.0 * (k % 3), 2.0, -0.5, 0.3;
+    prob.q[k] << -1.0 * static_cast<double>(k % 3), 2.0, -0.5, 0.3;
     prob.r[k] << (k < 12 ? 8.0 : -8.0), (k % 2 == 0 ? 5.0 : -5.0);
     prob.A[k] = Matrix::Identity(nx, nx);
     prob.A[k](0, 2) = 0.05;
@@ -1470,8 +1501,8 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
     prob.du_lb[k] << -1.5, -1.0;
     prob.du_ub[k] << 1.2, 1.0;
   }
-  prob.Q[N] = Matrix::Identity(nx, nx) * 50.0;
-  prob.q[N] << -20.0, 15.0, -5.0, 3.0;
+  prob.Q[N_sz] = Matrix::Identity(nx, nx) * 50.0;
+  prob.q[N_sz] << -20.0, 15.0, -5.0, 3.0;
 
   LQOCSolver s_hpipm;
   LQOCSolver::Options o_h;
@@ -1488,7 +1519,7 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
   ASSERT_TRUE(s_hpipm.Solve(prob, sol_h));
   ASSERT_TRUE(s_box.Solve(prob, sol_b));
   EXPECT_NEAR(sol_b.cost, sol_h.cost, 1e-6);
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < N_sz; ++k) {
     EXPECT_LT((sol_b.du[k] - sol_h.du[k]).cwiseAbs().maxCoeff(), 1e-6);
     EXPECT_LT((sol_b.dx[k + 1] - sol_h.dx[k + 1]).cwiseAbs().maxCoeff(), 1e-6);
     EXPECT_LT((sol_b.lam[k + 1] - sol_h.lam[k + 1]).cwiseAbs().maxCoeff(),
@@ -1556,7 +1587,7 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
       }
       EXPECT_NEAR(ri.final_cost, ref_ilqr_cost, 1e-4);
       EXPECT_NEAR(rg.final_cost, ref_ilqr_cost, 1e-4);
-      for (int k = 0; k < 30; ++k) {
+      for (std::size_t k = 0; k < 30; ++k) {
         EXPECT_LE(ilqr.u_trajectory()[k](0), u_ub(0) + 1e-6);
         EXPECT_GE(ilqr.u_trajectory()[k](0), u_lb(0) - 1e-6);
         EXPECT_LE(gnms.u_trajectory()[k](0), u_ub(0) + 1e-6);
@@ -1687,9 +1718,11 @@ TEST(CostModelTest, TaskSpacePoseGradientAndOptimization) {
   const auto res = ilqr.Solve(x0, pol);
   EXPECT_TRUE(res.converged);
   Vector p_end(3);
-  pose_fn(ilqr.x_trajectory().back(), VectorRef(p_end), MatrixRef(R_reach),
+  Matrix R_end(3, 3);
+  pose_fn(ilqr.x_trajectory().back(), VectorRef(p_end), MatrixRef(R_end),
           MatrixRef(Jp_tmp), MatrixRef(Jr_tmp));
   EXPECT_LT((p_end - p_reach).norm(), 0.05);
+  EXPECT_LT((R_end - R_reach).norm(), 0.05);
 }
 
 TEST(CostModelTest, TaskSpaceTimeVarying) {
@@ -1833,6 +1866,7 @@ TEST(GeometryAndNoiseTest, EllipsoidLevelSetGradientAndGnmsObstacleAvoidance) {
         J_pos(1, 1) = 1.0;
       },
       0.05);
+  cs.Resize(4, 2, horizon);
   // Register same ellipsoid path constraint directly on GNMS.
   gnms.AddPathConstraint(
       1,
@@ -1873,10 +1907,717 @@ TEST(GeometryAndNoiseTest, EllipsoidLevelSetGradientAndGnmsObstacleAvoidance) {
   EXPECT_LT(
       cs.ComputeViolation(0.0, dt, gnms.x_trajectory(), gnms.u_trajectory()),
       1e-4);
+  // #98: Directly test Ellipsoid::AddPathConstraint's analytical Jacobian.
+  {
+    Vector x_probe(4), u_probe(2), g0(1), gp(1), gm(1);
+    x_probe << 0.7, 0.3, 0.0, 0.0;
+    u_probe.setZero();
+    Matrix C_obs(1, 4), D_obs(1, 2);
+    cs.EvalStage(0.0, x_probe, u_probe, g0, C_obs, D_obs, true);
+    for (int i = 0; i < 4; ++i) {
+      Vector xp = x_probe, xm = x_probe;
+      xp(i) += 1e-6;
+      xm(i) -= 1e-6;
+      cs.EvalStage(0.0, xp, u_probe, gp, C_obs, D_obs, false);
+      cs.EvalStage(0.0, xm, u_probe, gm, C_obs, D_obs, false);
+      EXPECT_NEAR(C_obs(0, i), (gp(0) - gm(0)) / 2e-6, 1e-6);
+    }
+    EXPECT_EQ(D_obs.cwiseAbs().maxCoeff(), 0.0);
+  }
   for (const auto& xk : gnms.x_trajectory()) {
     Vector p3(3);
     p3 << xk(0), xk(1), 0.0;
     EXPECT_FALSE(obs.IsInside(p3));
+  }
+}
+
+TEST(Issue226CriticalTest, FhdtlqrPolicyIsStabilizingNegativeFeedback) {
+  Matrix A = Matrix::Zero(1, 1);
+  Matrix B = Matrix::Ones(1, 1);
+  Matrix Q = Matrix::Ones(1, 1);
+  Matrix R = Matrix::Ones(1, 1);
+  Matrix Qf = Matrix::Ones(1, 1);
+  FHDTLQR fh(1, 1);
+  const auto res = fh.Solve(A, B, Q, R, Qf, 0.0, 1.0, 20);
+  ASSERT_TRUE(res.converged);
+  Vector x = Vector::Constant(1, 1.0);
+  Vector u = Vector::Zero(1);
+  res.policy.Evaluate(0.0, x, u);
+  EXPECT_LT(u(0), -0.5);
+  EXPECT_NEAR(u(0), -res.K.front()(0, 0) * x(0), 1e-12);
+}
+
+TEST(Issue226CriticalTest, CostModelUpgradePreservesStageAndTerminalTerms) {
+  Matrix Q = Matrix::Identity(2, 2);
+  Matrix R = Matrix::Identity(1, 1) * 0.5;
+  Matrix Qf = Matrix::Identity(2, 2) * 3.0;
+  Vector x_ref(2), u_ref(1), x_term(2);
+  x_ref << 1.0, 0.0;
+  u_ref << 0.5;
+  x_term << 2.0, -1.0;
+
+  Vector x(2), u(1);
+  x << 3.0, 1.0;
+  u << 2.5;
+
+  CostModel c1 = CostModel::Quadratic(Q, R, Qf, x_ref, u_ref);
+  c1.SetTerminalReference(x_term);
+  const double s0 = c1.EvaluateStage(0, 0.0, x, u);
+  const double t0 = c1.EvaluateTerminal(1.0, x);
+  Vector q_lin = Vector::Zero(2), r_lin = Vector::Zero(1);
+  c1.AddStageTerm(CostTerm::Linear(q_lin, r_lin));
+  EXPECT_NEAR(c1.EvaluateStage(0, 0.0, x, u), s0, 1e-12);
+  EXPECT_NEAR(c1.EvaluateTerminal(1.0, x), t0, 1e-12);
+
+  CostModel c2 = CostModel::Quadratic(Q, R, Qf, x_ref, u_ref);
+  c2.SetTerminalReference(x_term);
+  c2.AddTerminalTerm(CostTerm::Linear(q_lin));
+  EXPECT_NEAR(c2.EvaluateStage(0, 0.0, x, u), s0, 1e-12);
+  EXPECT_NEAR(c2.EvaluateTerminal(1.0, x), t0, 1e-12);
+}
+
+TEST(Issue226CriticalTest, IlqrConstraintEditsPreserveBoundsAndInitialGuess) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.05);
+  CostModel cost =
+      CostModel::Quadratic(Matrix::Identity(2, 2), Matrix::Identity(1, 1) * 0.1,
+                           Matrix::Identity(2, 2));
+  ILQR ilqr(lti, cost, 8, 0.05);
+  ilqr.SetInputBounds(Vector::Constant(1, -0.5), Vector::Constant(1, 0.5));
+  ilqr.SetConstantInitialGuess(Vector::Constant(1, 0.3));
+  ilqr.AddPathConstraint(
+      1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef g) {
+        g(0) = x(0);
+      },
+      Vector::Constant(1, -10.0), Vector::Constant(1, 10.0));
+  EXPECT_NEAR(ilqr.u_trajectory().front()(0), 0.3, 1e-12);
+  StateFeedbackPolicy pol;
+  (void)ilqr.Solve((Vector(2) << 2.0, 0.0).finished(), pol);
+  for (const auto& u : ilqr.u_trajectory()) {
+    EXPECT_GE(u(0), -0.5 - 1e-8);
+    EXPECT_LE(u(0), 0.5 + 1e-8);
+  }
+  ilqr.ClearConstraints();
+  EXPECT_EQ(ilqr.num_path_constraints(), 0);
+  // Configure must clear constraints from previous setup.
+  ilqr.AddPathConstraint(
+      1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef g) {
+        g(0) = x(0);
+      },
+      Vector::Constant(1, -10.0), Vector::Constant(1, 10.0));
+  ilqr.Configure(lti, cost, 8, 0.05, ILQR::Options{});
+  EXPECT_EQ(ilqr.num_path_constraints(), 0);
+}
+
+TEST(Issue226CriticalTest, GnmsMultiThreadSyncsCostAndReconfiguresCleanly) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.05);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2),
+                                        Matrix::Identity(1, 1) * 0.05,
+                                        Matrix::Identity(2, 2) * 2.0);
+  GNMS::Options opts1;
+  opts1.num_threads = 1;
+  GNMS g1(lti, cost, 8, 0.05, opts1);
+  GNMS::Options opts2;
+  opts2.num_threads = 3;
+  GNMS g2(lti, cost, 8, 0.05, opts2);
+
+  Vector x_ref(2), u_ref(1);
+  x_ref << 0.8, 0.0;
+  u_ref << 0.0;
+  g1.cost_model().SetReference(x_ref, u_ref);
+  g2.cost_model().SetReference(x_ref, u_ref);
+
+  StateFeedbackPolicy p1, p2;
+  const auto r1 = g1.Solve(Vector::Zero(2), p1);
+  const auto r2 = g2.Solve(Vector::Zero(2), p2);
+  EXPECT_TRUE(r1.converged);
+  EXPECT_TRUE(r2.converged);
+  EXPECT_NEAR(g1.u_trajectory().front()(0), g2.u_trajectory().front()(0), 1e-6);
+
+  // Re-configure across dimension changes (2,1) -> (4,2) must resize cost and
+  // clear stale bounds/constraints.
+  g2.SetInputBounds(Vector::Constant(1, -1.0), Vector::Constant(1, 1.0));
+  DiscreteDynamics dyn4 = DiscreteDynamics::FromLTI(
+      Matrix::Identity(4, 4), Matrix::Identity(4, 2) * 0.1);
+  CostModel cost4 = CostModel::Quadratic(
+      Matrix::Identity(4, 4), Matrix::Identity(2, 2), Matrix::Identity(4, 4));
+  g2.Configure(dyn4, cost4, 6, 0.05, opts2);
+  EXPECT_EQ(g2.nx(), 4);
+  EXPECT_EQ(g2.nu(), 2);
+  EXPECT_EQ(g2.cost_model().nx(), 4);
+  EXPECT_EQ(g2.cost_model().nu(), 2);
+  EXPECT_FALSE(g2.has_u_bounds());
+}
+
+TEST(Issue226CriticalTest, GnmsMultiThreadPropagatesExceptionsSafely) {
+  DiscreteDynamics bad_dyn(
+      2, 1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef xn) {
+        xn = x;
+        if (x(0) > 100.0) {
+          throw std::runtime_error("boom");
+        }
+      },
+      [](double, const ConstVectorRef&, const ConstVectorRef&, MatrixRef A,
+         MatrixRef B) {
+        A.setIdentity();
+        B.setZero();
+      });
+  CostModel cost = CostModel::Quadratic(
+      Matrix::Identity(2, 2), Matrix::Identity(1, 1), Matrix::Identity(2, 2));
+  GNMS::Options opts;
+  opts.num_threads = 3;
+  GNMS gnms(bad_dyn, cost, 8, 0.05, opts);
+  std::vector<Vector> x_bad(9, Vector::Zero(2));
+  x_bad[6](0) = 200.0;  // Triggers inside worker thread (not thread 0).
+  gnms.SetInitialGuess(x_bad, std::vector<Vector>(8, Vector::Zero(1)));
+  StateFeedbackPolicy pol;
+  EXPECT_THROW((void)gnms.Solve(Vector::Zero(2), pol), std::runtime_error);
+}
+
+TEST(Issue226CriticalTest, GnmsMpcPrepareFeedbackClosesLoopWithMeasurement) {
+  DiscreteDynamics lti = DiscreteDynamics::FromSecondOrder(1, 1.0, 0.1, 0.1);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2) * 2.0,
+                                        Matrix::Identity(1, 1) * 0.05,
+                                        Matrix::Identity(2, 2) * 5.0);
+  GnmsMPC mpc(lti, cost, 10, 0.1, GnmsMPC::DefaultOptions());
+  Vector u(1);
+  (void)mpc.Prepare(0.0);
+  Vector x_meas(2);
+  x_meas << 4.0, 0.0;
+  mpc.Feedback(x_meas, u);
+  (void)mpc.Prepare(0.1);
+  // x_nom[0] at t=0.1 must be propagated from measured x_meas (near 4.0),
+  // NOT stuck near 0.0.
+  EXPECT_GT(mpc.solver().x_trajectory().front()(0), 2.5);
+}
+
+TEST(Issue226BatchBTest, SymmetrizeAndAdAndMathFixes) {
+  // #11: Asymmetric matrix symmetrization without aliasing corruption.
+  Matrix M(2, 2);
+  M << 1.0, 10.0, 0.0, 1.0;
+  detail::SymmetrizeInPlace(M);
+  EXPECT_DOUBLE_EQ(M(0, 1), 5.0);
+  EXPECT_DOUBLE_EQ(M(1, 0), 5.0);
+
+  // #15, #68, #86: AD edge cases, division scaling, and mixed types.
+  using D2 = Dual<2>;
+  const D2 x0 = D2::Seed(0.0, 0);
+  const D2 neg2 = D2::Seed(-2.0, 0);
+  const D2 exp2(2.0);
+  EXPECT_DOUBLE_EQ(ad::pow(neg2, exp2).grad[0], -4.0);
+  EXPECT_DOUBLE_EQ(ad::pow(neg2, exp2).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::pow(x0, exp2).grad[0], 0.0);
+  EXPECT_DOUBLE_EQ(ad::pow(x0, exp2).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::pow(x0, 0.0).grad[0], 0.0);
+  EXPECT_DOUBLE_EQ(ad::sqrt(x0).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::atan2(x0, D2::Seed(0.0, 1)).grad[0], 0.0);
+  EXPECT_DOUBLE_EQ(ad::atan2(x0, D2::Seed(0.0, 1)).grad[1], 0.0);
+  EXPECT_DOUBLE_EQ(ad::atan2(1.0, D2::Seed(1.0, 0)).grad[0], -0.5);
+  EXPECT_DOUBLE_EQ(ad::atan2(D2::Seed(1.0, 0), 1.0).grad[0], 0.5);
+  EXPECT_NEAR(ad::pow(2.0, D2::Seed(3.0, 1)).grad[1], 8.0 * std::log(2.0),
+              1e-12);
+  // #68: Dual /= under extreme denominator scales.
+  const D2 big = D2::Seed(1e200, 0);
+  const D2 big_d = D2::Seed(2e200, 1);
+  const D2 q_big = big / big_d;
+  EXPECT_DOUBLE_EQ(q_big.val, 0.5);
+  EXPECT_TRUE(std::isfinite(q_big.grad[0]));
+}
+
+TEST(Issue226BatchBTest, PidControlPolicyAndIoFixes) {
+  // #16: Negative ki anti-windup.
+  PID::Parameters pp;
+  pp.kp = 0.0;
+  pp.ki = -10.0;
+  pp.u_min = -1.0;
+  pp.u_max = 1.0;
+  pp.dt = 0.1;
+  PID pid(pp);
+  pid.SetSetpoint(0.0);
+  // error = -5 -> raw_u = +5 > u_max; ki * error = +50 > 0 -> freezes integral.
+  for (int i = 0; i < 20; ++i) {
+    EXPECT_DOUBLE_EQ(pid.Compute(5.0, 0.0, 0.1), 1.0);
+  }
+  EXPECT_LE(std::abs(pid.integral_error()), 0.6);
+
+  // #65, #66: Default Reset() has no derivative kick; dt=0/NaN throws.
+  PID::Parameters pp2;
+  pp2.kd = 1.0;
+  pp2.dt = 0.1;
+  PID pid2(pp2);
+  pid2.Reset();
+  EXPECT_DOUBLE_EQ(pid2.ComputeFromState(10.0, 0.1), 0.0);
+  EXPECT_THROW((void)pid2.Compute(0.0, 0.0, 0.0), std::invalid_argument);
+  EXPECT_THROW(
+      (void)pid2.Compute(0.0, 0.0, std::numeric_limits<double>::quiet_NaN()),
+      std::invalid_argument);
+
+  // #12: Policy NaN rejection.
+  StateFeedbackPolicy pol(1, 1, 2, InterpolationType::kLinear);
+  pol.SetTimeStep(0, 0.0, Vector::Zero(1), Vector::Zero(1), Matrix::Zero(1, 1));
+  pol.SetTimeStep(1, 1.0, Vector::Zero(1), Vector::Zero(1), Matrix::Zero(1, 1));
+  Vector u_out(1);
+  EXPECT_THROW(pol.Evaluate(std::numeric_limits<double>::quiet_NaN(),
+                            Vector::Zero(1), u_out),
+               std::invalid_argument);
+
+  // #17, #73: IO validation and JSON control char escaping.
+  io::TrajectoryRecord bad_rec;
+  bad_rec.x = {Vector::Zero(2), Vector::Zero(1)};
+  bad_rec.u = {Vector::Zero(1)};
+  EXPECT_THROW((void)io::TrajectoryToCsv(bad_rec), std::invalid_argument);
+  io::TrajectoryRecord good_rec;
+  good_rec.x = {Vector::Zero(2)};
+  io::DiagnosticsRecord diag;
+  diag.solver = std::string("s\b\f\x01");
+  const std::string json_s = io::TrajectoryToJson(good_rec, &diag);
+  EXPECT_NE(json_s.find("\\b\\f\\u0001"), std::string::npos);
+}
+
+TEST(Issue226BatchBTest, DynamicsIntegratorsFiltersAndGeometryFixes) {
+  // #13: FromSwitched validates initial_mode even when early switch <= -1e300.
+  DiscreteDynamics m0 =
+      DiscreteDynamics::FromLTI(Matrix::Identity(2, 2), Matrix::Ones(2, 1));
+  PhaseSequence bad_seq(99);
+  bad_seq.AddSwitch(-1e308, 0);
+  EXPECT_THROW((void)DiscreteDynamics::FromSwitched(2, 1, {m0}, bad_seq),
+               std::out_of_range);
+
+  // #14: FromLTI in-place Evaluate(t, x, u, x) with swap matrix.
+  Matrix A_swap(2, 2);
+  A_swap << 0.0, 1.0, 1.0, 0.0;
+  DiscreteDynamics swap_dyn =
+      DiscreteDynamics::FromLTI(A_swap, Matrix::Zero(2, 1));
+  Vector x_inplace(2);
+  x_inplace << 1.0, 2.0;
+  swap_dyn.Evaluate(0.0, x_inplace, Vector::Zero(1), x_inplace);
+  EXPECT_DOUBLE_EQ(x_inplace(0), 2.0);
+  EXPECT_DOUBLE_EQ(x_inplace(1), 1.0);
+
+  // #18: ExactDiscretize rejects non-finite A_c / B_c.
+  Matrix A_inf =
+      Matrix::Constant(2, 2, std::numeric_limits<double>::infinity());
+  EXPECT_THROW((void)ExactDiscretize(A_inf, Matrix::Zero(2, 1), 0.1),
+               std::invalid_argument);
+
+  // #19: ODE45 analytic Jacobian propagation + non-finite t1 + stiff min_dt.
+  ODE45Integrator ode45(
+      1, 1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+         VectorRef dx) { dx(0) = -x(0) + u(0); },
+      [](double, const ConstVectorRef&, const ConstVectorRef&, MatrixRef A,
+         MatrixRef B) {
+        A(0, 0) = -1.0;
+        B(0, 0) = 1.0;
+      });
+  DiscreteDynamics d45 = ode45.AsDiscreteDynamics(0.1);
+  EXPECT_TRUE(d45.has_analytic_jacobian());
+  Matrix A45(1, 1), B45(1, 1);
+  d45.Linearize(0.0, Vector::Constant(1, 1.0), Vector::Constant(1, 0.5), A45,
+                B45);
+  EXPECT_NEAR(A45(0, 0), std::exp(-0.1), 1e-6);
+  EXPECT_NEAR(B45(0, 0), 1.0 - std::exp(-0.1), 1e-6);
+  Vector x45_out(1);
+  EXPECT_THROW(
+      (void)ode45.Integrate(0.0, std::numeric_limits<double>::infinity(),
+                            Vector::Zero(1), Vector::Zero(1), x45_out),
+      std::invalid_argument);
+
+  // #64, #69, #70, #72, #71: Filters & Geometry.
+  DisturbanceObserver dob;
+  dob.ConfigureLinear(Matrix::Identity(1, 1), Matrix::Identity(1, 1),
+                      Matrix::Identity(1, 1), Matrix::Identity(1, 1) * 0.01,
+                      Matrix::Identity(1, 1) * 0.1,
+                      Matrix::Identity(1, 1) * 0.01, Vector::Zero(1),
+                      Vector::Zero(1), Matrix::Identity(2, 2));
+  DisturbanceObserver dob_copy = dob;
+  dob_copy.Predict(0.0, Vector::Constant(1, 1.0));
+  dob_copy.Update(0.0, Vector::Constant(1, 1.5));
+  EXPECT_DOUBLE_EQ(dob.state()(0), 0.0);
+
+  UnscentedKalmanFilter::Options uopts;
+  uopts.alpha = 1e-9;
+  UnscentedKalmanFilter ukf;
+  EXPECT_NO_THROW(ukf.Configure(
+      m0, 1,
+      [](double, const ConstVectorRef& x, VectorRef y) { y = x.head(1); },
+      Matrix::Identity(2, 2), Matrix::Identity(1, 1), Vector::Zero(2),
+      Matrix::Identity(2, 2), uopts));
+
+  SteadyStateKalmanFilter sskf;
+  EXPECT_TRUE(sskf.Configure(Matrix::Identity(1, 1), Matrix::Identity(1, 1),
+                             Matrix::Identity(1, 1), Matrix::Identity(1, 1),
+                             Matrix::Identity(1, 1), Vector::Zero(1)));
+  EXPECT_FALSE(sskf.Configure(
+      Matrix::Identity(1, 1) * 2.0, Matrix::Identity(1, 1), Matrix::Zero(1, 1),
+      Matrix::Identity(1, 1), Matrix::Identity(1, 1), Vector::Zero(1)));
+  EXPECT_NO_THROW((void)sskf.Update(Vector::Constant(1, 0.5)));
+
+  QuantizationNoise qn(0.1);
+  EXPECT_THROW((void)qn.Apply(std::numeric_limits<double>::quiet_NaN(), 0),
+               std::invalid_argument);
+  EXPECT_TRUE(std::isfinite(qn.Apply(0.15, 0)));
+
+  Matrix tiny_pts(3, 3);
+  tiny_pts << 0.0, 0.0, 0.0, 1e-8, 0.0, 1e-8, 0.0, 1e-8, 2e-8;
+  EXPECT_NO_THROW((void)PlaneEstimator::Estimate(tiny_pts));
+}
+
+TEST(Issue226BatchCTest, CostConstraintsLqrAndLqocHpipmFixes) {
+  // #20: CostTerm::Custom with nu == 0 must work without Eigen size assertion.
+  CostTerm x_only = CostTerm::Custom(
+      2, 0, [](double, const ConstVectorRef& x, const ConstVectorRef&) {
+        return 0.5 * x.squaredNorm();
+      });
+  CostModel cm_comp = CostModel::Composite(2, 1);
+  cm_comp.AddStageTerm(x_only);
+  cm_comp.Resize(2, 1, 2);
+  Matrix Q2(2, 2), R1(1, 1), P12(1, 2);
+  Vector q2(2), r1(1);
+  cm_comp.QuadraticizeStage(0, 0.0, Vector::Ones(2), Vector::Ones(1), Q2, R1,
+                            P12, q2, r1);
+  EXPECT_NEAR(q2(0), 1.0, 1e-4);
+
+  // #54: Asymmetric 3x3 TaskSpacePosition weight symmetrization.
+  Matrix W_asym(3, 3);
+  W_asym << 2.0, 4.0, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0;
+  CostTerm ts_asym = CostTerm::TaskSpacePosition(
+      3, 1,
+      [](const ConstVectorRef& x, VectorRef p, MatrixRef J) {
+        p = x;
+        J.setIdentity();
+      },
+      W_asym, Vector::Zero(3));
+  Matrix Q3(3, 3), R3(1, 1), P3(1, 3);
+  Vector q3(3), r3(1);
+  Vector x3(3);
+  x3 << 1.0, 2.0, 0.0;
+  ts_asym.QuadraticizeStage(0.0, x3, Vector::Zero(1), Q3, R3, P3, q3, r3);
+  EXPECT_DOUBLE_EQ(Q3(0, 1), 2.0);
+  EXPECT_DOUBLE_EQ(Q3(1, 0), 2.0);
+
+  // #85: TimeActivation::Periodic duty=1.0 never returns inactive_weight.
+  TimeActivation per_full = TimeActivation::Periodic(1.0, 1.0, 0.0, 1.0, 0.0);
+  EXPECT_DOUBLE_EQ(per_full.Eval(-1e-17), 1.0);
+  EXPECT_DOUBLE_EQ(per_full.Eval(1.0), 1.0);
+
+  // #52: ConstraintSet AL equality Gauss-Newton Hessian when lam +
+  // rho*(g-b)==0.
+  ConstraintSet cs_eq;
+  cs_eq.AddPathConstraint(
+      1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef g) {
+        g(0) = x(0);
+      },
+      Vector::Zero(1), Vector::Zero(1),
+      [](double, const ConstVectorRef&, const ConstVectorRef&, MatrixRef C,
+         MatrixRef D) {
+        C(0, 0) = 1.0;
+        D.setZero();
+      });
+  cs_eq.Resize(1, 1, 2);
+  Matrix Q_eq = Matrix::Zero(1, 1), R_eq = Matrix::Zero(1, 1),
+         P_eq = Matrix::Zero(1, 1);
+  Vector q_eq = Vector::Zero(1), r_eq = Vector::Zero(1);
+  cs_eq.AddAugmentedLagrangianStageQuad(0, 0.0, 10.0, Vector::Zero(1),
+                                        Vector::Zero(1), Q_eq, R_eq, P_eq, q_eq,
+                                        r_eq);
+  EXPECT_DOUBLE_EQ(Q_eq(0, 0), 10.0);
+
+  // #53: CARE unsymmetrized R uses symmetric part.
+  Matrix A_c = Matrix::Zero(1, 1), B_c = Matrix::Ones(1, 1),
+         Q_c = Matrix::Ones(1, 1);
+  Matrix R_c_asym(2, 2);
+  R_c_asym << 2.0, 2.0, 0.0,
+      2.0;  // sym = [[2,1],[1,2]] (SPD!), lower = [[2,0],[0,2]]
+  Matrix B2_c(1, 2);
+  B2_c << 1.0, 0.0;
+  Matrix K2_c(2, 1), P1_c(1, 1);
+  CARE care(1, 2);
+  ASSERT_TRUE(care.Solve(A_c, B2_c, Q_c, R_c_asym, K2_c, P1_c));
+  Matrix R_c_sym = 0.5 * (R_c_asym + R_c_asym.transpose());
+  Matrix K2_ref(2, 1), P1_ref(1, 1);
+  ASSERT_TRUE(care.Solve(A_c, B2_c, Q_c, R_c_sym, K2_ref, P1_ref));
+  EXPECT_LT((K2_c - K2_ref).cwiseAbs().maxCoeff(), 1e-10);
+
+  // #25: DARE r_regularization consistent in Doubling & ValueIteration even
+  // with R = 0.
+  DARE dare(1, 1);
+  DARE::Options d_opts;
+  d_opts.r_regularization = 0.25;
+  Matrix Kd_doub(1, 1), Pd_doub(1, 1), Kd_vi(1, 1), Pd_vi(1, 1);
+  ASSERT_TRUE(dare.Solve(Matrix::Ones(1, 1), Matrix::Ones(1, 1),
+                         Matrix::Ones(1, 1), Matrix::Zero(1, 1), Kd_doub,
+                         Pd_doub, d_opts));
+  d_opts.method = DARE::Method::kValueIteration;
+  ASSERT_TRUE(dare.Solve(Matrix::Ones(1, 1), Matrix::Ones(1, 1),
+                         Matrix::Ones(1, 1), Matrix::Zero(1, 1), Kd_vi, Pd_vi,
+                         d_opts));
+  EXPECT_NEAR(Pd_doub(0, 0), Pd_vi(0, 0), 1e-8);
+  EXPECT_NEAR(Kd_doub(0, 0), Kd_vi(0, 0), 1e-8);
+
+  // #21-#24, #55, #57: LQOC & HPIPM fixes.
+  if (LQOCSolver::HasHpipmSupport()) {
+    LQOCProblem prob;
+    prob.Resize(1, 1, 2, 0);
+    for (std::size_t k = 0; k <= 2; ++k) {
+      prob.Q[k] << 1.0;
+      prob.q[k] << 0.0;
+    }
+    for (std::size_t k = 0; k < 2; ++k) {
+      prob.A[k] << 1.0;
+      prob.B[k] << 1.0;
+      prob.b[k] << 0.0;
+      prob.R[k] << 1.0;
+      prob.r[k] << 1.0;
+    }
+    LQOCSolver ric_s, hp_s;
+    LQOCSolver::Options o_r, o_h;
+    o_r.backend = LQOCSolver::Backend::kRiccati;
+    o_h.backend = LQOCSolver::Backend::kHpipm;
+    o_r.regularization = 10.0;
+    o_h.regularization = 10.0;
+    ric_s.SetOptions(o_r);
+    hp_s.SetOptions(o_h);
+    LQOCProblem::Solution s_r, s_h;
+    s_r.Resize(1, 1, 2);
+    s_h.Resize(1, 1, 2);
+    ASSERT_TRUE(ric_s.Solve(prob, s_r));
+    ASSERT_TRUE(hp_s.Solve(prob, s_h));
+    // #21: regularization adds only to R[k].
+    EXPECT_NEAR(s_h.du[0](0), s_r.du[0](0), 1e-5);
+    // #23: lam[0] matches Riccati lam[0].
+    EXPECT_NEAR(s_h.lam[0](0), s_r.lam[0](0), 1e-5);
+
+    // #22: freeze_allocations survives has_general_constraints toggling.
+    LQOCProblem p_gen;
+    p_gen.Resize(1, 1, 2, 1);
+    for (std::size_t k = 0; k <= 2; ++k) {
+      p_gen.Q[k] << 1.0;
+      p_gen.C[k] << 1.0;
+      p_gen.d_lb[k] << -5.0;
+      p_gen.d_ub[k] << 5.0;
+    }
+    for (std::size_t k = 0; k < 2; ++k) {
+      p_gen.A[k] << 1.0;
+      p_gen.B[k] << 1.0;
+      p_gen.R[k] << 1.0;
+      p_gen.D[k] << 1.0;
+    }
+    p_gen.has_general_constraints = true;
+    LQOCSolver hp_freeze;
+    LQOCSolver::Options o_f;
+    o_f.backend = LQOCSolver::Backend::kHpipm;
+    o_f.freeze_allocations = true;
+    hp_freeze.SetOptions(o_f);
+    hp_freeze.Resize(1, 1, 2, 1);
+    LQOCProblem::Solution s_f;
+    s_f.Resize(1, 1, 2);
+    EXPECT_TRUE(hp_freeze.Solve(p_gen, s_f));
+    p_gen.has_general_constraints = false;
+    EXPECT_TRUE(hp_freeze.Solve(p_gen, s_f));
+    p_gen.has_general_constraints = true;
+    EXPECT_TRUE(hp_freeze.Solve(p_gen, s_f));
+
+    // #24: N == 1 with active terminal state bound yields accurate L[0].
+    LQOCProblem p1;
+    p1.Resize(1, 1, 1, 0);
+    p1.Q[0] << 1.0;
+    p1.Q[1] << 0.0;
+    p1.A[0] << 1.0;
+    p1.B[0] << 1.0;
+    p1.b[0] << 1.0;
+    p1.R[0] << 1.0;
+    p1.has_x_bounds = true;
+    p1.dx_lb[1] << -0.5;
+    p1.dx_ub[1] << 0.0;  // active upper bound at x_1 = 0 => dx_1 = -dx_0
+    LQOCSolver s1;
+    LQOCSolver::Options o1;
+    o1.backend = LQOCSolver::Backend::kHpipm;
+    s1.SetOptions(o1);
+    LQOCProblem::Solution sol1;
+    sol1.Resize(1, 1, 1);
+    ASSERT_TRUE(s1.Solve(p1, sol1));
+    EXPECT_NEAR(sol1.L[0](0, 0), -1.0, 1e-4);
+  }
+}
+
+TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
+  auto dyn = DiscreteDynamics::FromLTI((Matrix(1, 1) << 1.0).finished(),
+                                       (Matrix(1, 1) << 0.1).finished());
+  CostModel cost = CostModel::Quadratic((Matrix(1, 1) << 10.0).finished(),
+                                        (Matrix(1, 1) << 0.1).finished(),
+                                        (Matrix(1, 1) << 20.0).finished());
+
+  // #59 / #61: Solver option & bound validation on Configure/SetOptions.
+  {
+    ILQR ilqr;
+    ILQR::Options bad_opts;
+    bad_opts.line_search_decay = 1.5;
+    EXPECT_THROW(ilqr.Configure(dyn, cost, 10, 0.1, bad_opts),
+                 std::invalid_argument);
+    ILQR::Options nan_opts;
+    nan_opts.cost_tolerance = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(ilqr.Configure(dyn, cost, 10, 0.1, nan_opts),
+                 std::invalid_argument);
+    EXPECT_THROW(ilqr.Configure(dyn, cost, 10, 0.0, ILQR::Options{}),
+                 std::invalid_argument);
+
+    ilqr.Configure(dyn, cost, 10, 0.1, ILQR::Options{});
+    Vector lb(1), ub(1);
+    lb << 2.0;
+    ub << 1.0;
+    EXPECT_THROW(ilqr.SetInputBounds(lb, ub), std::invalid_argument);
+    EXPECT_THROW(ilqr.SetStateBounds(lb, ub), std::invalid_argument);
+
+    GNMS gnms;
+    GNMS::Options bad_gnms;
+    bad_gnms.funnel_decay = 1.0;
+    EXPECT_THROW(gnms.Configure(dyn, cost, 10, 0.1, bad_gnms),
+                 std::invalid_argument);
+    bad_gnms = GNMS::Options{};
+    bad_gnms.al_rho_init = 0.0;
+    EXPECT_THROW(gnms.Configure(dyn, cost, 10, 0.1, bad_gnms),
+                 std::invalid_argument);
+    bad_gnms = GNMS::Options{};
+    bad_gnms.dx_trust_radius = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_THROW(gnms.Configure(dyn, cost, 10, 0.1, bad_gnms),
+                 std::invalid_argument);
+
+    // #61: Warm-start preservation after AddPathConstraint & ClearConstraints.
+    gnms.Configure(dyn, cost, 6, 0.1, GNMS::Options::Offline());
+    Vector x0_warm(1);
+    x0_warm << 0.5;
+    std::vector<Vector> u_guess(6, (Vector(1) << 0.42).finished());
+    gnms.SetControlInitialGuess(x0_warm, u_guess);
+    gnms.AddPathConstraint(
+        1,
+        [](double, const ConstVectorRef&, const ConstVectorRef& u,
+           VectorRef g) { g(0) = u(0); },
+        (Vector(1) << -5.0).finished(), (Vector(1) << 5.0).finished());
+    EXPECT_NEAR(gnms.u_trajectory()[0](0), 0.42, 1e-12);
+    gnms.ClearConstraints();
+    EXPECT_NEAR(gnms.u_trajectory()[0](0), 0.42, 1e-12);
+  }
+
+  // #26 / #27 / #29 / #60: BoxRiccati with general constraints -> AL path,
+  // non-latching across Solve() calls when switching back to kAuto.
+  {
+    Vector x0(1);
+    x0 << 1.0;
+    StateFeedbackPolicy policy;
+    GNMS::Options opts = GNMS::Options::Offline();
+    opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+    opts.al_max_outer_iters = 6;
+    opts.constraint_tolerance = 1e-4;
+    GNMS gnms(dyn, cost, 12, 0.1, opts);
+    gnms.AddPathConstraint(
+        1,
+        [](double, const ConstVectorRef&, const ConstVectorRef& u,
+           VectorRef g) { g(0) = u(0); },
+        (Vector(1) << -0.5).finished(), (Vector(1) << 0.5).finished());
+    auto res_box_al = gnms.Solve(x0, policy);
+    EXPECT_LE(res_box_al.max_constraint_violation, 1e-3);
+    for (std::size_t k = 0; k < 12; ++k) {
+      EXPECT_LE(std::abs(gnms.u_trajectory()[k](0)), 0.5 + 1e-3);
+    }
+
+    // Same setup for ILQR with kBoxRiccati + general constraint (#27, #29,
+    // #60).
+    ILQR::Options iopts;
+    iopts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+    iopts.al_max_outer_iters = 6;
+    iopts.constraint_tolerance = 1e-4;
+    ILQR ilqr(dyn, cost, 12, 0.1, iopts);
+    ilqr.AddPathConstraint(
+        1,
+        [](double, const ConstVectorRef&, const ConstVectorRef& u,
+           VectorRef g) { g(0) = u(0); },
+        (Vector(1) << -0.5).finished(), (Vector(1) << 0.5).finished());
+    auto ires = ilqr.Solve(x0, policy);
+    EXPECT_LE(ires.max_constraint_violation, 1e-3);
+
+    // #26: Switching back to kAuto re-enables direct HPIPM without latching.
+    if (LQOCSolver::HasHpipmSupport()) {
+      opts.qp_backend = LQOCSolver::Backend::kAuto;
+      gnms.SetOptions(opts);
+      auto res_auto = gnms.Solve(x0, policy);
+      EXPECT_LE(res_auto.max_constraint_violation, 1e-4);
+    }
+  }
+
+  // #28 / #61: Funnel small initial threshold + multiple SOC steps on nonlinear
+  // double integrator defect reduction.
+  {
+    auto nl_dyn = DiscreteDynamics(2, 1,
+                                   [](double, const ConstVectorRef& x,
+                                      const ConstVectorRef& u, VectorRef xn) {
+                                     xn(0) = x(0) + 0.05 * x(1);
+                                     xn(1) =
+                                         x(1) + 0.05 * (-std::sin(x(0)) + u(0));
+                                   });
+    CostModel nl_cost =
+        CostModel::Quadratic((Matrix(2, 2) << 2.0, 0.0, 0.0, 0.2).finished(),
+                             (Matrix(1, 1) << 0.05).finished(),
+                             (Matrix(2, 2) << 10.0, 0.0, 0.0, 1.0).finished());
+    GNMS::Options fopts = GNMS::Options::Offline();
+    fopts.globalization = GNMS::GlobalizationMode::kFunnel;
+    fopts.funnel_theta_max_init = 1e-5;  // intentionally tiny -> scaled up
+    fopts.max_soc_steps = 2;
+    GNMS gnms(nl_dyn, nl_cost, 25, 0.05, fopts);
+    Vector x0(2);
+    x0 << 1.2, 0.0;
+    StateFeedbackPolicy policy;
+    auto res = gnms.Solve(x0, policy);
+    EXPECT_TRUE(res.converged);
+    EXPECT_LE(res.final_defect_l1, 1e-5);
+  }
+
+  // #32: High-rate MPC clock accumulation shifts properly without stalling at
+  // 0.
+  {
+    CostModel zero_cost = CostModel::Quadratic(
+        Matrix::Zero(1, 1), Matrix::Zero(1, 1), Matrix::Zero(1, 1));
+    GNMS::Options rti = GNMS::Options::Mpc();
+    GnmsMPC mpc(dyn, zero_cost, 10, 0.1, rti);
+    Vector x0(1);
+    x0 << 0.0;
+    std::vector<Vector> u_guess(10);
+    for (std::size_t k = 0; k < 10; ++k) {
+      u_guess[k] = (Vector(1) << static_cast<double>(k + 1)).finished();
+    }
+    mpc.Reset(x0, u_guess, 0.0);
+    Vector u0(1);
+    for (int i = 1; i <= 8; ++i) {
+      mpc.Step(0.025 * static_cast<double>(i), x0, u0);
+    }
+    // t = 0.20s -> 2 full 0.1s shifts from initial guess starting at 1..10,
+    // so u_trajectory[0] shifted from 1.0 -> 3.0.
+    EXPECT_NEAR(mpc.solver().u_trajectory()[0](0), 3.0, 1e-4);
+    // Bad non-finite timestamp throws cleanly (#32).
+    EXPECT_THROW(mpc.Step(std::numeric_limits<double>::quiet_NaN(), x0, u0),
+                 std::invalid_argument);
+  }
+
+  // #33 / #63: Unconfigured MPC/GnmsMPC and Feedback-before-Prepare throw.
+  {
+    MPC uninit_mpc;
+    Vector x0(1), u0(1);
+    x0 << 0.0;
+    EXPECT_THROW(uninit_mpc.Reset(), std::runtime_error);
+    EXPECT_THROW(uninit_mpc.Step(0.0, x0, u0), std::runtime_error);
+
+    GnmsMPC uninit_gnms;
+    EXPECT_THROW(uninit_gnms.Reset(), std::runtime_error);
+    EXPECT_THROW(uninit_gnms.Prepare(0.0), std::runtime_error);
+    EXPECT_THROW(uninit_gnms.Feedback(x0, u0), std::runtime_error);
+
+    GnmsMPC configured(dyn, cost, 5, 0.1);
+    EXPECT_THROW(configured.Feedback(x0, u0), std::runtime_error);
+    configured.Prepare(0.0);
+    EXPECT_NO_THROW(configured.Feedback(x0, u0));
   }
 }
 
@@ -1919,11 +2660,10 @@ TEST(CostModelTest, FeedforwardControlDerivativesAndIlqrStateBoxRecovery) {
   Vector up(1), um(1);
   up << u(0) + eps;
   um << u(0) - eps;
-  EXPECT_NEAR(
-      r(0),
-      (ff.EvaluateStage(0.0, x, up) - ff.EvaluateStage(0.0, x, um)) /
-          (2.0 * eps),
-      1e-7);
+  EXPECT_NEAR(r(0),
+              (ff.EvaluateStage(0.0, x, up) - ff.EvaluateStage(0.0, x, um)) /
+                  (2.0 * eps),
+              1e-7);
   EXPECT_EQ(ff.EvaluateTerminal(0.0, x), 0.0);
   // P = d(grad_u)/dx and Q is PSD (rank-1 Gauss-Newton).
   EXPECT_GE(Q.eigenvalues().real().minCoeff(), -1e-12);

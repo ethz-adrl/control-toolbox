@@ -19,6 +19,9 @@ using namespace pinocchio_detail;
 void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
                                   const ConstVectorRef& u, MatrixRef A,
                                   MatrixRef B) const {
+  if (!impl_ || !impl_->model) {
+    throw std::logic_error("PinocchioDynamics is unconfigured");
+  }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
   detail::CheckShape(A, nx_, nx_, "A");

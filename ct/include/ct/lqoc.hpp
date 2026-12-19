@@ -105,7 +105,7 @@ class LQOCSolver {
   /// Pre-allocates Riccati, Box-Riccati, and (if enabled) HPIPM workspaces.
   void Resize(int nx, int nu, int horizon, int max_ng = 0);
 
-  void SetOptions(const Options& opts) { opts_ = opts; }
+  void SetOptions(const Options& opts);
   [[nodiscard]] const Options& options() const { return opts_; }
 
   bool Solve(const LQOCProblem& problem, LQOCProblem::Solution& sol);
@@ -170,6 +170,7 @@ class LQOCSolver {
   std::vector<std::vector<std::int8_t>> box_act_;
   std::vector<Vector> box_lb_;
   std::vector<Vector> box_ub_;
+  std::vector<Vector> box_local_reg_;
   std::vector<Vector> box_delta_lb_;
   std::vector<Vector> box_delta_ub_;
   Vector box_delta_x_;

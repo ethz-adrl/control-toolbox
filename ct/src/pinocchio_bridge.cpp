@@ -18,6 +18,70 @@ namespace {
 
 using namespace pinocchio_detail;
 
+void RequireConfigured(const PinocchioDynamics::Impl* impl) {
+  if (!impl || !impl->model) {
+    throw std::logic_error("PinocchioDynamics is unconfigured");
+  }
+}
+
+void EvalFramePoseAndJacobianWithBuffers(
+    const pinocchio::Model& model, pinocchio::Data& data,
+    pinocchio::FrameIndex frame_id, bool floating_base, const ConstVectorRef& x,
+    Eigen::VectorXd& q_buf, Eigen::MatrixXd& J_frame, Eigen::Matrix3d& R_wb,
+    Eigen::Matrix<double, 3, 4>& H_quat, VectorRef p, MatrixRef* R,
+    MatrixRef J_pos, MatrixRef* J_rot) {
+  const int nq = model.nq;
+  std::array<double, 4> qh = {0.0, 0.0, 0.0, 1.0};
+  const double qn =
+      ExtractNormalizedQ(x, nq, floating_base, q_buf, qh.data(), &R_wb);
+  pinocchio::computeJointJacobians(model, data, q_buf);
+  pinocchio::updateFramePlacement(model, data, frame_id);
+
+  const auto& oMf = data.oMf[frame_id];
+  p = oMf.translation();
+  if (R != nullptr) {
+    *R = oMf.rotation();
+  }
+
+  J_frame.setZero();
+  pinocchio::getFrameJacobian(model, data, frame_id,
+                              pinocchio::LOCAL_WORLD_ALIGNED, J_frame);
+
+  J_pos.setZero();
+  if (J_rot != nullptr) {
+    J_rot->setZero();
+  }
+
+  if (!floating_base) {
+    J_pos.leftCols(nq).noalias() = J_frame.topRows<3>();
+    if (J_rot != nullptr) {
+      J_rot->leftCols(nq).noalias() = J_frame.bottomRows<3>();
+    }
+    return;
+  }
+
+  BuildQuatTangentMap(qh.data(), &H_quat);
+  const double scale = 2.0 / qn;
+  const int nj = model.nv - 6;
+
+  J_pos.leftCols<3>().noalias() = J_frame.block<3, 3>(0, 0) * R_wb.transpose();
+  J_pos.block<3, 4>(0, 3).noalias() =
+      J_frame.block<3, 3>(0, 3) * (scale * H_quat);
+  if (nj > 0) {
+    J_pos.block(0, 7, 3, nj).noalias() = J_frame.block(0, 6, 3, nj);
+  }
+
+  if (J_rot != nullptr) {
+    J_rot->leftCols<3>().noalias() =
+        J_frame.block<3, 3>(3, 0) * R_wb.transpose();
+    J_rot->block<3, 4>(0, 3).noalias() =
+        J_frame.block<3, 3>(3, 3) * (scale * H_quat);
+    if (nj > 0) {
+      J_rot->block(0, 7, 3, nj).noalias() = J_frame.block(3, 6, 3, nj);
+    }
+  }
+}
+
 struct TaskFrameWorkspace {
   std::shared_ptr<const pinocchio::Model> model;
   mutable std::unique_ptr<pinocchio::Data> data;
@@ -85,56 +149,9 @@ struct TaskFrameWorkspace {
 
   void EvalPoseAndJacobian(const ConstVectorRef& x, VectorRef p, MatrixRef* R,
                            MatrixRef J_pos, MatrixRef* J_rot) const {
-    std::array<double, 4> qh = {0.0, 0.0, 0.0, 1.0};
-    const double qn =
-        ExtractNormalizedQ(x, nq, floating_base, q_buf, qh.data(), &R_wb);
-    pinocchio::computeJointJacobians(*model, *data, q_buf);
-    pinocchio::updateFramePlacement(*model, *data, frame_id);
-
-    const auto& oMf = data->oMf[frame_id];
-    p = oMf.translation();
-    if (R != nullptr) {
-      *R = oMf.rotation();
-    }
-
-    J_frame.setZero();
-    pinocchio::getFrameJacobian(*model, *data, frame_id,
-                                pinocchio::LOCAL_WORLD_ALIGNED, J_frame);
-
-    J_pos.setZero();
-    if (J_rot != nullptr) {
-      J_rot->setZero();
-    }
-
-    if (!floating_base) {
-      J_pos.leftCols(nq).noalias() = J_frame.topRows<3>();
-      if (J_rot != nullptr) {
-        J_rot->leftCols(nq).noalias() = J_frame.bottomRows<3>();
-      }
-      return;
-    }
-
-    BuildQuatTangentMap(qh.data(), &H_quat);
-    const double scale = 2.0 / qn;
-    const int nj = model->nv - 6;
-
-    J_pos.leftCols<3>().noalias() =
-        J_frame.block<3, 3>(0, 0) * R_wb.transpose();
-    J_pos.block<3, 4>(0, 3).noalias() =
-        J_frame.block<3, 3>(0, 3) * (scale * H_quat);
-    if (nj > 0) {
-      J_pos.block(0, 7, 3, nj).noalias() = J_frame.block(0, 6, 3, nj);
-    }
-
-    if (J_rot != nullptr) {
-      J_rot->leftCols<3>().noalias() =
-          J_frame.block<3, 3>(3, 0) * R_wb.transpose();
-      J_rot->block<3, 4>(0, 3).noalias() =
-          J_frame.block<3, 3>(3, 3) * (scale * H_quat);
-      if (nj > 0) {
-        J_rot->block(0, 7, 3, nj).noalias() = J_frame.block(3, 6, 3, nj);
-      }
-    }
+    EvalFramePoseAndJacobianWithBuffers(*model, *data, frame_id, floating_base,
+                                        x, q_buf, J_frame, R_wb, H_quat, p, R,
+                                        J_pos, J_rot);
   }
 };
 
@@ -332,9 +349,61 @@ PinocchioDynamics::PinocchioDynamics(std::shared_ptr<Impl> impl)
 }
 
 PinocchioDynamics::~PinocchioDynamics() = default;
-PinocchioDynamics::PinocchioDynamics(PinocchioDynamics&&) noexcept = default;
-PinocchioDynamics& PinocchioDynamics::operator=(PinocchioDynamics&&) noexcept =
-    default;
+
+PinocchioDynamics::PinocchioDynamics(PinocchioDynamics&& other) noexcept
+    : impl_(std::move(other.impl_)),
+      contact_(std::move(other.contact_)),
+      joint_damping_(other.joint_damping_),
+      quat_stab_gain_(other.quat_stab_gain_),
+      nq_(other.nq_),
+      nv_(other.nv_),
+      nx_(other.nx_),
+      nu_(other.nu_),
+      floating_base_(other.floating_base_),
+      total_mass_(other.total_mass_),
+      joint_names_(std::move(other.joint_names_)),
+      contact_frame_names_(std::move(other.contact_frame_names_)) {
+  other.joint_damping_ = 0.0;
+  other.quat_stab_gain_ = 10.0;
+  other.nq_ = 0;
+  other.nv_ = 0;
+  other.nx_ = 0;
+  other.nu_ = 0;
+  other.floating_base_ = false;
+  other.total_mass_ = 0.0;
+  other.joint_names_.clear();
+  other.contact_frame_names_.clear();
+}
+
+PinocchioDynamics& PinocchioDynamics::operator=(
+    PinocchioDynamics&& other) noexcept {
+  if (this == &other) {
+    return *this;
+  }
+  impl_ = std::move(other.impl_);
+  contact_ = std::move(other.contact_);
+  joint_damping_ = other.joint_damping_;
+  quat_stab_gain_ = other.quat_stab_gain_;
+  nq_ = other.nq_;
+  nv_ = other.nv_;
+  nx_ = other.nx_;
+  nu_ = other.nu_;
+  floating_base_ = other.floating_base_;
+  total_mass_ = other.total_mass_;
+  joint_names_ = std::move(other.joint_names_);
+  contact_frame_names_ = std::move(other.contact_frame_names_);
+  other.joint_damping_ = 0.0;
+  other.quat_stab_gain_ = 10.0;
+  other.nq_ = 0;
+  other.nv_ = 0;
+  other.nx_ = 0;
+  other.nu_ = 0;
+  other.floating_base_ = false;
+  other.total_mass_ = 0.0;
+  other.joint_names_.clear();
+  other.contact_frame_names_.clear();
+  return *this;
+}
 
 PinocchioDynamics::PinocchioDynamics(const PinocchioDynamics& other) {
   *this = other;
@@ -425,32 +494,39 @@ PinocchioDynamics PinocchioDynamics::FromMjcf(
 }
 
 Vector PinocchioDynamics::NeutralConfiguration() const {
+  RequireConfigured(impl_.get());
   return pinocchio::neutral(*impl_->model);
 }
 
 Vector PinocchioDynamics::NeutralState() const {
+  RequireConfigured(impl_.get());
   Vector x = Vector::Zero(nx_);
   x.head(nq_) = pinocchio::neutral(*impl_->model);
   return x;
 }
 
 Vector PinocchioDynamics::LowerPositionLimits() const {
+  RequireConfigured(impl_.get());
   return impl_->model->lowerPositionLimit.tail(nu_);
 }
 
 Vector PinocchioDynamics::UpperPositionLimits() const {
+  RequireConfigured(impl_.get());
   return impl_->model->upperPositionLimit.tail(nu_);
 }
 
 Vector PinocchioDynamics::VelocityLimits() const {
+  RequireConfigured(impl_.get());
   return impl_->model->velocityLimit.tail(nu_);
 }
 
 Vector PinocchioDynamics::EffortLimits() const {
+  RequireConfigured(impl_.get());
   return impl_->model->effortLimit.tail(nu_);
 }
 
 int PinocchioDynamics::FrameId(const std::string& frame_name) const {
+  RequireConfigured(impl_.get());
   if (impl_->model->existFrame(frame_name, pinocchio::BODY)) {
     return static_cast<int>(
         impl_->model->getFrameId(frame_name, pinocchio::BODY));
@@ -463,6 +539,7 @@ int PinocchioDynamics::FrameId(const std::string& frame_name) const {
 
 void PinocchioDynamics::FramePose(const ConstVectorRef& q, int frame_id,
                                   VectorRef p, MatrixRef R) const {
+  RequireConfigured(impl_.get());
   detail::CheckSize(q, nq_, "q");
   detail::CheckSize(p, 3, "p");
   detail::CheckShape(R, 3, 3, "R");
@@ -491,6 +568,7 @@ void PinocchioDynamics::StateFramePoseAndJacobian(const ConstVectorRef& x,
                                                   int frame_id, VectorRef p,
                                                   MatrixRef R, MatrixRef J_pos,
                                                   MatrixRef J_rot) const {
+  RequireConfigured(impl_.get());
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(p, 3, "p");
   detail::CheckShape(R, 3, 3, "R");
@@ -499,10 +577,12 @@ void PinocchioDynamics::StateFramePoseAndJacobian(const ConstVectorRef& x,
   if (frame_id < 0 || frame_id >= impl_->model->nframes) {
     throw std::out_of_range("Pinocchio frame_id out of range");
   }
-  TaskFrameWorkspace ws(impl_->model,
-                        static_cast<pinocchio::FrameIndex>(frame_id),
-                        floating_base_);
-  ws.EvalPoseAndJacobian(x, p, &R, J_pos, &J_rot);
+  Eigen::Matrix3d R_wb = Eigen::Matrix3d::Identity();
+  Eigen::Matrix<double, 3, 4> H_quat = Eigen::Matrix<double, 3, 4>::Zero();
+  EvalFramePoseAndJacobianWithBuffers(
+      *impl_->model, *impl_->data, static_cast<pinocchio::FrameIndex>(frame_id),
+      floating_base_, x, impl_->q_buf, impl_->J_frame, R_wb, H_quat, p, &R,
+      J_pos, &J_rot);
 }
 
 Vector PinocchioDynamics::ComputeContactForce(
@@ -569,6 +649,7 @@ CostTerm PinocchioDynamics::CreateTaskSpacePoseTimeVaryingCost(
 }
 
 Vector PinocchioDynamics::GravityTorque(const ConstVectorRef& q) const {
+  RequireConfigured(impl_.get());
   detail::CheckSize(q, nq_, "q");
   if (nu_ <= 0) {
     return Vector();
@@ -581,8 +662,9 @@ Vector PinocchioDynamics::GravityTorque(const ConstVectorRef& q) const {
   return impl_->data->g.tail(nu_);
 }
 
-CostTerm PinocchioDynamics::CreateGravityCompCost(
-    const ConstMatrixRef& R, bool include_jacobian) const {
+CostTerm PinocchioDynamics::CreateGravityCompCost(const ConstMatrixRef& R,
+                                                  bool include_jacobian) const {
+  RequireConfigured(impl_.get());
   detail::CheckPositive(nu_, "PinocchioDynamics nu");
   GravityWorkspace ws(impl_->model, nu_, floating_base_);
   auto fn = [ws, include_jacobian](double /*t*/, const ConstVectorRef& x,
@@ -594,6 +676,7 @@ CostTerm PinocchioDynamics::CreateGravityCompCost(
 }
 
 ContinuousOdeFn PinocchioDynamics::AsContinuousOde() const {
+  RequireConfigured(impl_.get());
   PinocchioDynamics copy(*this);
   return [copy = std::move(copy)](double t, const ConstVectorRef& x,
                                   const ConstVectorRef& u, VectorRef x_dot) {
@@ -602,6 +685,7 @@ ContinuousOdeFn PinocchioDynamics::AsContinuousOde() const {
 }
 
 LinearizeFn PinocchioDynamics::AsContinuousLinearizer() const {
+  RequireConfigured(impl_.get());
   PinocchioDynamics copy(*this);
   return [copy = std::move(copy)](
              double t, const ConstVectorRef& x, const ConstVectorRef& u,

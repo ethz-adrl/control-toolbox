@@ -131,6 +131,7 @@ class GNMS {
 
   CostModel& cost_model() { return cost_; }
   [[nodiscard]] const CostModel& cost_model() const { return cost_; }
+  [[nodiscard]] const DiscreteDynamics& dynamics() const { return dynamics_; }
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
@@ -158,6 +159,9 @@ class GNMS {
   struct WorkerPool;
 
   void AllocateWorkspace();
+  void ResizeConstraintWorkspace();
+  void RebuildWorkers();
+  void SyncWorkerCosts();
   void RunParallel(int n_threads, void (*fn)(void*, int, int, int),
                    void* ctx) const;
   void FillDxBounds(int k, bool use_trust_x, double trust_r);

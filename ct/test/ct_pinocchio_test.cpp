@@ -263,9 +263,12 @@ TEST(PinocchioDynamicsTest, FixedBaseAbaDerivativesAndTaskSpaceControl) {
   EXPECT_TRUE(res.converged);
   EXPECT_LT(res.final_defect_l1, 1e-6);
 
-  const Vector p_end =
-      pin.FramePosition(gnms.x_trajectory().back().head(2), pin.FrameId("ee"));
+  Vector p_end(3);
+  Matrix R_end(3, 3);
+  pin.FramePose(gnms.x_trajectory().back().head(2), pin.FrameId("ee"),
+                VectorRef(p_end), MatrixRef(R_end));
   EXPECT_LT((p_end - p_ref).norm(), 0.08);
+  EXPECT_LT((R_end - aa.toRotationMatrix()).norm(), 0.15);
 }
 
 TEST(PinocchioDynamicsTest, FloatingBaseContactDerivativesMatchCentralFD) {
@@ -364,20 +367,18 @@ TEST(PinocchioDynamicsTest, FloatingBaseContactDerivativesMatchCentralFD) {
     Vector xp = x, xm = x;
     xp(j) += kGravEps;
     xm(j) -= kGravEps;
-    const double grad_fd =
-        (grav_cost.EvaluateStage(0.0, xp, u) -
-         grav_cost.EvaluateStage(0.0, xm, u)) /
-        (2.0 * kGravEps);
+    const double grad_fd = (grav_cost.EvaluateStage(0.0, xp, u) -
+                            grav_cost.EvaluateStage(0.0, xm, u)) /
+                           (2.0 * kGravEps);
     EXPECT_NEAR(q_g(j), grad_fd, 1e-5);
   }
   for (int j = 0; j < pin.nu(); ++j) {
     Vector up = u, um = u;
     up(j) += kGravEps;
     um(j) -= kGravEps;
-    const double grad_fd =
-        (grav_cost.EvaluateStage(0.0, x, up) -
-         grav_cost.EvaluateStage(0.0, x, um)) /
-        (2.0 * kGravEps);
+    const double grad_fd = (grav_cost.EvaluateStage(0.0, x, up) -
+                            grav_cost.EvaluateStage(0.0, x, um)) /
+                           (2.0 * kGravEps);
     EXPECT_NEAR(r_g(j), grad_fd, 1e-5);
   }
 
@@ -417,7 +418,13 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
   Matrix Q(pin.nx(), pin.nx()), R(pin.nu(), pin.nu()), P(pin.nu(), pin.nx());
   Vector rg(pin.nu());
 
-  // Warm calls outside guard
+  // Warm calls outside guard (including StateFramePoseAndJacobian #89).
+  const int lf_fid = pin.FrameId("LF_FOOT");
+  Vector p_frame(3);
+  Matrix R_frame(3, 3), Jp_frame(3, pin.nx()), Jr_frame(3, pin.nx());
+  pin.StateFramePoseAndJacobian(x, lf_fid, VectorRef(p_frame),
+                                MatrixRef(R_frame), MatrixRef(Jp_frame),
+                                MatrixRef(Jr_frame));
   pin.Evaluate(0.0, x, u, VectorRef(xd));
   pin.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
   disc.Evaluate(0.0, x, u, VectorRef(xn));
@@ -430,6 +437,9 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
   {
     RealtimeNoMallocGuard guard;
     for (int i = 0; i < 5; ++i) {
+      pin.StateFramePoseAndJacobian(x, lf_fid, VectorRef(p_frame),
+                                    MatrixRef(R_frame), MatrixRef(Jp_frame),
+                                    MatrixRef(Jr_frame));
       pin.Evaluate(0.0, x, u, VectorRef(xd));
       pin.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
       disc.Evaluate(0.0, x, u, VectorRef(xn));
@@ -445,6 +455,26 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
     }
     EXPECT_EQ(g_cpp_alloc_count, 0);
   }
+}
+
+TEST(PinocchioDynamicsTest, MovedFromAndUnconfiguredThrowSafely) {
+  PinocchioDynamics uninit;
+  Vector empty;
+  Matrix empty_m;
+  EXPECT_THROW((void)uninit.NeutralState(), std::logic_error);
+  EXPECT_THROW((void)uninit.FrameId("LF_FOOT"), std::logic_error);
+  EXPECT_THROW(uninit.Evaluate(0.0, empty, empty, empty), std::logic_error);
+  EXPECT_THROW(uninit.Linearize(0.0, empty, empty, empty_m, empty_m),
+               std::logic_error);
+
+  PinocchioDynamics pin =
+      PinocchioDynamics::FromUrdfString(kQuadrupedUrdf, true);
+  PinocchioDynamics moved(std::move(pin));
+  EXPECT_EQ(pin.nx(), 0);
+  EXPECT_EQ(pin.nu(), 0);
+  EXPECT_FALSE(pin.is_floating_base());
+  EXPECT_THROW((void)pin.NeutralConfiguration(), std::logic_error);
+  EXPECT_THROW(pin.Evaluate(0.0, empty, empty, empty), std::logic_error);
 }
 
 }  // namespace

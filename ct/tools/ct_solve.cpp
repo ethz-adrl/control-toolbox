@@ -1,5 +1,7 @@
 #include <cctype>
+#include <cerrno>
 #include <cmath>
+#include <cstdlib>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -58,7 +60,7 @@ struct JsonValue {
 
 class JsonParser {
  public:
-  explicit JsonParser(const std::string& src) : s_(src) {}
+  explicit JsonParser(std::string src) : s_(std::move(src)) {}
 
   JsonValue Parse() {
     SkipWs();
@@ -123,22 +125,92 @@ class JsonParser {
     }
   }
 
+  static void AppendUtf8(std::string& out, unsigned cp) {
+    if (cp <= 0x7Fu) {
+      out += static_cast<char>(cp);
+    } else if (cp <= 0x7FFu) {
+      out += static_cast<char>(0xC0u | ((cp >> 6) & 0x1Fu));
+      out += static_cast<char>(0x80u | (cp & 0x3Fu));
+    } else if (cp <= 0xFFFFu) {
+      out += static_cast<char>(0xE0u | ((cp >> 12) & 0x0Fu));
+      out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+      out += static_cast<char>(0x80u | (cp & 0x3Fu));
+    } else {
+      out += static_cast<char>(0xF0u | ((cp >> 18) & 0x07u));
+      out += static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu));
+      out += static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu));
+      out += static_cast<char>(0x80u | (cp & 0x3Fu));
+    }
+  }
+
+  unsigned ParseHex4() {
+    unsigned code = 0;
+    for (int i = 0; i < 4; ++i) {
+      const char h = Get();
+      code <<= 4;
+      if (h >= '0' && h <= '9') {
+        code |= static_cast<unsigned>(h - '0');
+      } else if (h >= 'a' && h <= 'f') {
+        code |= static_cast<unsigned>(10 + (h - 'a'));
+      } else if (h >= 'A' && h <= 'F') {
+        code |= static_cast<unsigned>(10 + (h - 'A'));
+      } else {
+        throw std::invalid_argument("Invalid \\uXXXX hex escape in JSON");
+      }
+    }
+    return code;
+  }
+
   std::string ParseString() {
     if (Get() != '"') throw std::invalid_argument("Expected quote");
     std::string out;
     while (pos_ < s_.size()) {
-      char c = Get();
+      const auto uc = static_cast<unsigned char>(Get());
+      const char c = static_cast<char>(uc);
       if (c == '"') return out;
+      if (uc < 0x20u) {
+        throw std::invalid_argument(
+            "Unescaped control character in JSON string");
+      }
       if (c == '\\') {
         char esc = Get();
-        if (esc == 'n') {
+        if (esc == '"') {
+          out += '"';
+        } else if (esc == '\\') {
+          out += '\\';
+        } else if (esc == '/') {
+          out += '/';
+        } else if (esc == 'b') {
+          out += '\b';
+        } else if (esc == 'f') {
+          out += '\f';
+        } else if (esc == 'n') {
           out += '\n';
         } else if (esc == 't') {
           out += '\t';
         } else if (esc == 'r') {
           out += '\r';
+        } else if (esc == 'u') {
+          unsigned cp = ParseHex4();
+          if (cp >= 0xD800u && cp <= 0xDBFFu) {
+            if (Get() != '\\' || Get() != 'u') {
+              throw std::invalid_argument(
+                  "Expected low surrogate after high surrogate in JSON");
+            }
+            const unsigned lo = ParseHex4();
+            if (lo < 0xDC00u || lo > 0xDFFFu) {
+              throw std::invalid_argument(
+                  "Invalid low surrogate in JSON string");
+            }
+            cp = 0x10000u + (((cp - 0xD800u) << 10) | (lo - 0xDC00u));
+          } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+            throw std::invalid_argument(
+                "Unpaired low surrogate in JSON string");
+          }
+          AppendUtf8(out, cp);
         } else {
-          out += esc;
+          throw std::invalid_argument(
+              std::string("Invalid JSON escape sequence: \\") + esc);
         }
       } else {
         out += c;
@@ -150,20 +222,55 @@ class JsonParser {
   double ParseNumber() {
     const size_t start = pos_;
     if (pos_ < s_.size() && s_[pos_] == '-') ++pos_;
-    while (pos_ < s_.size() &&
-           (std::isdigit(static_cast<unsigned char>(s_[pos_])) ||
-            s_[pos_] == '.' || s_[pos_] == 'e' || s_[pos_] == 'E' ||
-            s_[pos_] == '+' || s_[pos_] == '-')) {
-      ++pos_;
+    if (pos_ >= s_.size() ||
+        !std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+      throw std::invalid_argument("Invalid JSON number");
     }
-    if (pos_ == start) {
-      throw std::invalid_argument("Expected JSON number");
+    if (s_[pos_] == '0') {
+      ++pos_;
+      if (pos_ < s_.size() &&
+          std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+        throw std::invalid_argument("Leading zero in JSON number");
+      }
+    } else {
+      while (pos_ < s_.size() &&
+             std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+        ++pos_;
+      }
+    }
+    if (pos_ < s_.size() && s_[pos_] == '.') {
+      ++pos_;
+      if (pos_ >= s_.size() ||
+          !std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+        throw std::invalid_argument("Expected digit after decimal point");
+      }
+      while (pos_ < s_.size() &&
+             std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+        ++pos_;
+      }
+    }
+    if (pos_ < s_.size() && (s_[pos_] == 'e' || s_[pos_] == 'E')) {
+      ++pos_;
+      if (pos_ < s_.size() && (s_[pos_] == '+' || s_[pos_] == '-')) {
+        ++pos_;
+      }
+      if (pos_ >= s_.size() ||
+          !std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+        throw std::invalid_argument("Expected digit in JSON exponent");
+      }
+      while (pos_ < s_.size() &&
+             std::isdigit(static_cast<unsigned char>(s_[pos_]))) {
+        ++pos_;
+      }
     }
     const std::string token = s_.substr(start, pos_ - start);
-    size_t consumed = 0;
-    const double val = std::stod(token, &consumed);
-    if (consumed != token.size() || !std::isfinite(val)) {
-      throw std::invalid_argument("Invalid or non-finite JSON number: " +
+    errno = 0;
+    char* end = nullptr;
+    const double val = std::strtod(token.c_str(), &end);
+    // Allow IEEE subnormal underflow to 0.0 (errno == ERANGE with small val),
+    // while rejecting overflow to +-inf.
+    if (end != token.c_str() + token.size() || !std::isfinite(val)) {
+      throw std::invalid_argument("Invalid or overflowing JSON number: " +
                                   token);
     }
     return val;
@@ -211,7 +318,7 @@ class JsonParser {
     return JsonValue{std::move(obj)};
   }
 
-  const std::string& s_;
+  std::string s_;
   size_t pos_ = 0;
 };
 
@@ -255,11 +362,19 @@ ct::Vector ToVector(const JsonValue& v) {
   return vec;
 }
 
+void PrintJsonNumber(std::ostream& os, double v) {
+  if (std::isfinite(v)) {
+    os << v;
+  } else {
+    os << "null";
+  }
+}
+
 void PrintVector(std::ostream& os, const ct::Vector& v) {
   os << "[";
   for (Eigen::Index i = 0; i < v.size(); ++i) {
     if (i > 0) os << ", ";
-    os << v(i);
+    PrintJsonNumber(os, v(i));
   }
   os << "]";
 }
@@ -271,7 +386,7 @@ void PrintMatrix(std::ostream& os, const ct::Matrix& M) {
     os << "[";
     for (Eigen::Index j = 0; j < M.cols(); ++j) {
       if (j > 0) os << ", ";
-      os << M(i, j);
+      PrintJsonNumber(os, M(i, j));
     }
     os << "]";
   }
@@ -339,7 +454,8 @@ int RunLqoc(const JsonObject& obj) {
 
   ct::LQOCProblem prob;
   prob.Resize(nx, nu, horizon);
-  for (int k = 0; k < horizon; ++k) {
+  const auto horizon_sz = static_cast<std::size_t>(horizon);
+  for (std::size_t k = 0; k < horizon_sz; ++k) {
     prob.A[k] = A0;
     prob.B[k] = B0;
     prob.b[k] = bk;
@@ -349,8 +465,8 @@ int RunLqoc(const JsonObject& obj) {
     prob.q[k] = qk;
     prob.r[k] = rk;
   }
-  prob.Q[horizon] = Qf;
-  prob.q[horizon] = qN;
+  prob.Q[horizon_sz] = Qf;
+  prob.q[horizon_sz] = qN;
 
   if (obj.contains("u_lb") || obj.contains("u_ub")) {
     prob.has_u_bounds = true;
@@ -360,7 +476,7 @@ int RunLqoc(const JsonObject& obj) {
     const ct::Vector uu = obj.contains("u_ub") ? ToVector(obj.at("u_ub"))
                                                : ct::Vector::Constant(nu, 1e12);
     ct::detail::CheckBounds(ul, uu, nu, "u_bounds");
-    for (int k = 0; k < horizon; ++k) {
+    for (std::size_t k = 0; k < horizon_sz; ++k) {
       prob.du_lb[k] = ul;
       prob.du_ub[k] = uu;
     }
@@ -373,7 +489,7 @@ int RunLqoc(const JsonObject& obj) {
     const ct::Vector xu = obj.contains("x_ub") ? ToVector(obj.at("x_ub"))
                                                : ct::Vector::Constant(nx, 1e12);
     ct::detail::CheckBounds(xl, xu, nx, "x_bounds");
-    for (int k = 1; k <= horizon; ++k) {
+    for (std::size_t k = 1; k <= horizon_sz; ++k) {
       prob.dx_lb[k] = xl;
       prob.dx_ub[k] = xu;
     }
@@ -384,13 +500,15 @@ int RunLqoc(const JsonObject& obj) {
   const bool ok = solver.Solve(prob, sol);
   std::cout << std::setprecision(15);
   std::cout << "{\n  \"converged\": " << (ok ? "true" : "false")
-            << ",\n  \"cost\": " << sol.cost << ",\n  \"dx\": [";
-  for (int k = 0; k <= horizon; ++k) {
+            << ",\n  \"cost\": ";
+  PrintJsonNumber(std::cout, sol.cost);
+  std::cout << ",\n  \"dx\": [";
+  for (std::size_t k = 0; k <= horizon_sz; ++k) {
     if (k > 0) std::cout << ", ";
     PrintVector(std::cout, sol.dx[k]);
   }
   std::cout << "],\n  \"du\": [";
-  for (int k = 0; k < horizon; ++k) {
+  for (std::size_t k = 0; k < horizon_sz; ++k) {
     if (k > 0) std::cout << ", ";
     PrintVector(std::cout, sol.du[k]);
   }

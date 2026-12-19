@@ -137,6 +137,10 @@ int main(int argc, char** argv) {
   std::ofstream csv;
   if (!csv_path.empty()) {
     csv.open(csv_path);
+    if (!csv.is_open()) {
+      std::cerr << "Failed to open CSV output: " << csv_path << "\n";
+      return 1;
+    }
     WriteCsvHeader(csv);
   }
 

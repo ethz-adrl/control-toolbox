@@ -26,6 +26,12 @@ sudo_for_path() {
 prepare_clean_prefix() {
   local prefix="$1"
   local sudo_cmd="$2"
+  case "${prefix}" in
+    ""|"/"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/home")
+      echo "Refusing to wipe shared system prefix '${prefix}'; use a dedicated prefix like /opt/hpipm." >&2
+      exit 1
+      ;;
+  esac
   if [[ -d "${prefix}" ]]; then
     find "${prefix}" -mindepth 1 -maxdepth 1 -exec ${sudo_cmd} rm -rf {} +
   else

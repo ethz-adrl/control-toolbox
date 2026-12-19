@@ -10,18 +10,22 @@ namespace ct {
 
 namespace {
 
-constexpr double kHpipmFreeBound = 1e12;
 constexpr double kDualClamp = 1e6;
 
-// Powell-Hestenes-Rockafellar (PHR) two-sided inequality Augmented Lagrangian:
-// evaluates effective first-order multiplier s_eff = lam + rho * v and active
-// quadratic penalty weight (rho when shifted violation exceeds 0, else 0).
+// Powell-Hestenes-Rockafellar (PHR) two-sided inequality / equality Augmented
+// Lagrangian: evaluates effective first-order multiplier s_eff = lam + rho * v
+// and active quadratic penalty weight (always rho for equalities lb == ub).
 void ActiveConstraintMultiplierAndWeight(double g, double lb, double ub,
                                          double lam, double rho, double* eff_s,
                                          double* weight) {
   const bool has_ub = std::isfinite(ub);
   const bool has_lb = std::isfinite(lb);
 
+  if (has_lb && has_ub && ub <= lb) {
+    *eff_s = lam + rho * (g - lb);
+    *weight = rho;
+    return;
+  }
   if (has_ub) {
     const double v_up = g - ub;
     const double s_up = lam + rho * v_up;
@@ -48,6 +52,10 @@ double EvalAlScalar(double g, double lb, double ub, double lam, double rho) {
   const bool has_ub = std::isfinite(ub);
   const bool has_lb = std::isfinite(lb);
 
+  if (has_lb && has_ub && ub <= lb) {
+    const double v = g - lb;
+    return lam * v + 0.5 * rho * v * v;
+  }
   if (has_ub) {
     const double v_up = g - ub;
     const double s_up = lam + rho * v_up;
@@ -67,10 +75,13 @@ double EvalAlScalar(double g, double lb, double ub, double lam, double rho) {
 
 double UpdateDualScalar(double g, double lb, double ub, double lam,
                         double rho) {
+  const bool has_ub = std::isfinite(ub);
+  const bool has_lb = std::isfinite(lb);
   double updated = 0.0;
-  if (std::isfinite(ub) && lam + rho * (g - ub) > 0.0) {
+  const bool is_eq = has_lb && has_ub && ub <= lb;
+  if (!is_eq && has_ub && lam + rho * (g - ub) > 0.0) {
     updated = lam + rho * (g - ub);
-  } else if (std::isfinite(lb) && lam + rho * (g - lb) < 0.0) {
+  } else if (has_lb && (is_eq || lam + rho * (g - lb) < 0.0)) {
     updated = lam + rho * (g - lb);
   }
   return std::clamp(updated, -kDualClamp, kDualClamp);
@@ -88,8 +99,8 @@ void ConstraintSet::AddPathConstraint(int ng, StageConstraintFn eval_fn,
     throw std::invalid_argument("AddPathConstraint eval_fn must not be empty");
   }
   detail::CheckBounds(lb, ub, ng, "path constraint");
-  if (fd_eps <= 0.0) {
-    throw std::invalid_argument("fd_eps must be > 0");
+  if (!std::isfinite(fd_eps) || fd_eps <= 0.0) {
+    throw std::invalid_argument("fd_eps must be finite and > 0");
   }
 
   PathEntry e;
@@ -126,8 +137,8 @@ void ConstraintSet::AddTerminalConstraint(int ng, TerminalConstraintFn eval_fn,
         "AddTerminalConstraint eval_fn must not be empty");
   }
   detail::CheckBounds(lb, ub, ng, "terminal constraint");
-  if (fd_eps <= 0.0) {
-    throw std::invalid_argument("fd_eps must be > 0");
+  if (!std::isfinite(fd_eps) || fd_eps <= 0.0) {
+    throw std::invalid_argument("fd_eps must be finite and > 0");
   }
 
   TermEntry e;
@@ -306,13 +317,14 @@ void ConstraintSet::PopulateLQOCProblem(double t0, double dt,
   }
 
   prob.has_general_constraints = true;
+  const double inf = std::numeric_limits<double>::infinity();
   for (int k = 0; k < horizon_; ++k) {
     const double t_k = t0 + static_cast<double>(k) * dt;
     const auto idx = static_cast<std::size_t>(k);
     prob.C[idx].setZero();
     prob.D[idx].setZero();
-    prob.d_lb[idx].setConstant(-kHpipmFreeBound);
-    prob.d_ub[idx].setConstant(kHpipmFreeBound);
+    prob.d_lb[idx].setConstant(-inf);
+    prob.d_ub[idx].setConstant(inf);
 
     int row = 0;
     for (const auto& e : path_entries_) {
@@ -338,8 +350,8 @@ void ConstraintSet::PopulateLQOCProblem(double t0, double dt,
 
   const auto term_idx = static_cast<std::size_t>(horizon_);
   prob.C[term_idx].setZero();
-  prob.d_lb[term_idx].setConstant(-kHpipmFreeBound);
-  prob.d_ub[term_idx].setConstant(kHpipmFreeBound);
+  prob.d_lb[term_idx].setConstant(-inf);
+  prob.d_ub[term_idx].setConstant(inf);
   if (!term_entries_.empty()) {
     const double t_N = t0 + static_cast<double>(horizon_) * dt;
     int row = 0;
@@ -384,12 +396,10 @@ void ConstraintSet::ApplySocBoundOffset(double t0, double dt,
         }
         const double lin = prob.C[idx].row(row + i).dot(sol.dx[idx]) +
                            prob.D[idx].row(row + i).dot(sol.du[idx]);
-        if (std::isfinite(e.lb(i)) &&
-            prob.d_lb[idx](row + i) > -0.5 * kHpipmFreeBound) {
+        if (std::isfinite(e.lb(i)) && std::isfinite(prob.d_lb[idx](row + i))) {
           prob.d_lb[idx](row + i) = e.lb(i) - e.g(i) + lin;
         }
-        if (std::isfinite(e.ub(i)) &&
-            prob.d_ub[idx](row + i) < 0.5 * kHpipmFreeBound) {
+        if (std::isfinite(e.ub(i)) && std::isfinite(prob.d_ub[idx](row + i))) {
           prob.d_ub[idx](row + i) = e.ub(i) - e.g(i) + lin;
         }
       }
@@ -408,11 +418,11 @@ void ConstraintSet::ApplySocBoundOffset(double t0, double dt,
         }
         const double lin = prob.C[term_idx].row(row + i).dot(sol.dx[term_idx]);
         if (std::isfinite(e.lb(i)) &&
-            prob.d_lb[term_idx](row + i) > -0.5 * kHpipmFreeBound) {
+            std::isfinite(prob.d_lb[term_idx](row + i))) {
           prob.d_lb[term_idx](row + i) = e.lb(i) - e.g(i) + lin;
         }
         if (std::isfinite(e.ub(i)) &&
-            prob.d_ub[term_idx](row + i) < 0.5 * kHpipmFreeBound) {
+            std::isfinite(prob.d_ub[term_idx](row + i))) {
           prob.d_ub[term_idx](row + i) = e.ub(i) - e.g(i) + lin;
         }
       }

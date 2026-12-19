@@ -88,6 +88,8 @@ class CostModel {
     TimeActivation activation;
   };
 
+  void UpgradeQuadraticToComposite();
+
   bool is_quadratic_ = true;
   bool is_composite_ = false;
   int nx_ = 0;
@@ -222,6 +224,7 @@ class ILQR {
 
  private:
   void AllocateWorkspace();
+  void ResizeConstraintWorkspace();
   double RolloutNominal(const ConstVectorRef& x0, double t0);
   double RolloutCandidate(const ConstVectorRef& x0, double t0, double alpha);
   double ComputeStateBoundViolation(const std::vector<Vector>& x_traj) const;

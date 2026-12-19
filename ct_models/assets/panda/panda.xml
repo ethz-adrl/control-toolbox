@@ -5,7 +5,7 @@
   <default>
     <default class="panda">
       <material specular="0.5" shininess="0.25" />
-      <joint armature="0.1" damping="1" axis="0 0 1" range="-2.8973 2.8973" />
+      <joint damping="1" axis="0 0 1" range="-2.8973 2.8973" />
       <general dyntype="none" biastype="affine" ctrlrange="-2.8973 2.8973" forcerange="-87 87" />
       <default class="finger">
         <joint axis="0 1 0" type="slide" range="0 0.04" />
@@ -50,9 +50,9 @@
                   <body name="link7" pos="0.088 0 0" quat="1 1 0 0">
                     <inertial mass="7.35522e-01" pos="1.0517e-2 -4.252e-3 6.1597e-2" fullinertia="1.2516e-2 1.0027e-2 4.815e-3 -4.28e-4 -1.196e-3 -7.41e-4" />
                     <joint name="joint7" />
-                    <body name="ee_frame" pos="0 0 0.107" quat="0.3826834 0 0 0.9238795">
+                    <body name="ee_frame" pos="0 0 0.107" quat="0.9238795 0 0 -0.3826834">
                       <site name="attachment_site" />
-                      <geom type="sphere" pos="0 0 0" size="0.032" rgba="0.92 0.42 0.15 1" contype="0" conaffinity="0" />
+                      <geom type="sphere" pos="0 0 0" size="0.032" density="0" rgba="0.92 0.42 0.15 1" contype="0" conaffinity="0" />
                     </body>
                     <geom type="capsule" fromto="0 0 0 0 0 0.107" size="0.036" rgba="0.25 0.27 0.31 1" contype="0" conaffinity="0" />
                   </body>
@@ -75,7 +75,7 @@
     <exclude body1="link0" body2="link1" />
   </contact>
   <keyframe>
-    <key name="home" qpos="0 0 0 -1.57079 0 1.57079 -0.7853" ctrl="0 0 0 -1.57079 0 1.57079 -0.7853" />
+    <key name="home" qpos="0 0 0 -1.57079 0 1.57079 -0.7853" ctrl="0 0 0 0 0 0 0" />
   </keyframe>
   <actuator>
     <motor name="motor1" joint="joint1" gear="1" ctrllimited="true" ctrlrange="-87 87" />

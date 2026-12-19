@@ -157,6 +157,9 @@ void WriteAnymalCsv(const std::string& path, double dt,
   const int N = static_cast<int>(u_traj.size());
   std::vector<int> vis_ids;
   std::ofstream out(path);
+  if (!out.is_open()) {
+    throw std::runtime_error("Failed to open CSV output: " + path);
+  }
   out << std::setprecision(7) << "t,px,py,pz,qx,qy,qz,qw";
   for (int i = 0; i < nu; ++i) out << ",q" << i;
   for (int i = 0; i < nu; ++i) out << ",u" << i;
@@ -169,11 +172,13 @@ void WriteAnymalCsv(const std::string& path, double dt,
   }
   out << "\n";
 
-  for (int k = 0; k <= N; ++k) {
+  const auto n_sz = static_cast<std::size_t>(N);
+  for (std::size_t k = 0; k <= n_sz; ++k) {
     const ct::Vector& xk = x_traj[k];
-    const ct::Vector& uk = (k < N) ? u_traj[k] : u_stand;
-    out << k * dt << "," << xk(0) << "," << xk(1) << "," << xk(2) << ","
-        << xk(3) << "," << xk(4) << "," << xk(5) << "," << xk(6);
+    const ct::Vector& uk = (k < n_sz) ? u_traj[k] : u_stand;
+    out << static_cast<double>(k) * dt << "," << xk(0) << "," << xk(1) << ","
+        << xk(2) << "," << xk(3) << "," << xk(4) << "," << xk(5) << ","
+        << xk(6);
     for (int i = 0; i < nu; ++i) out << "," << xk(7 + i);
     for (int i = 0; i < nu; ++i) out << "," << uk(i);
     for (const int fid : vis_ids) {
@@ -347,12 +352,13 @@ int main(int argc, char** argv) {
                                                u_stand, ct::Matrix(), Qf));
 
   // 3. Two-Stage Contact Continuation + GNMS Solve
-  std::vector<ct::Vector> x_traj(N + 1, ct::Vector::Zero(nx));
-  std::vector<ct::Vector> u_traj(N, ct::Vector::Zero(nu));
-  for (int k = 0; k <= N; ++k) {
+  const auto n_sz = static_cast<std::size_t>(N);
+  std::vector<ct::Vector> x_traj(n_sz + 1, ct::Vector::Zero(nx));
+  std::vector<ct::Vector> u_traj(n_sz, ct::Vector::Zero(nu));
+  for (std::size_t k = 0; k <= n_sz; ++k) {
     ct::Vector ur(nu);
-    make_ref(k * cfg.dt, x_traj[k], ur);
-    if (k < N) u_traj[k] = ur;
+    make_ref(static_cast<double>(k) * cfg.dt, x_traj[k], ur);
+    if (k < n_sz) u_traj[k] = ur;
   }
 
   const ct::Vector u_lb = ct::Vector::Constant(nu, -cfg.torque_limit);
@@ -394,7 +400,9 @@ int main(int argc, char** argv) {
     opts.num_threads = cfg.num_threads;
     opts.lm_init = 1e-2;
     opts.merit_penalty_init = 20.0;
-    opts.qp_backend = ct::LQOCSolver::Backend::kHpipm;
+    opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
+                          ? ct::LQOCSolver::Backend::kHpipm
+                          : ct::LQOCSolver::Backend::kAuto;
     opts.hpipm_max_iter = 80;
     opts.hpipm_tol = 1e-5;
 

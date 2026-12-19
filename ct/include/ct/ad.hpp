@@ -1,7 +1,9 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <utility>
 
 #include "ct/dynamics.hpp"
@@ -16,7 +18,7 @@ struct Dual {
   static_assert(N > 0, "Dual tangent dimension N must be positive");
 
   double val = 0.0;
-  std::array<double, N> grad{};
+  std::array<double, static_cast<std::size_t>(N)> grad{};
 
   constexpr Dual() = default;
   constexpr Dual(double v) : val(v) {}  // NOLINT(google-explicit-constructor)
@@ -65,14 +67,14 @@ struct Dual {
   }
   Dual& operator/=(const Dual& rhs) {
     const double inv = 1.0 / rhs.val;
-    const double inv2 = inv * inv;
+    const double q = val / rhs.val;
     for (int i = 0; i < N; ++i) {
+      const double lhs_g = grad[static_cast<std::size_t>(i)];
+      const double rhs_g = rhs.grad[static_cast<std::size_t>(i)];
       grad[static_cast<std::size_t>(i)] =
-          (grad[static_cast<std::size_t>(i)] * rhs.val -
-           val * rhs.grad[static_cast<std::size_t>(i)]) *
-          inv2;
+          (lhs_g == 0.0 && rhs_g == 0.0) ? 0.0 : ((lhs_g - q * rhs_g) * inv);
     }
-    val *= inv;
+    val = q;
     return *this;
   }
 
@@ -103,8 +105,8 @@ template <int N>
 Dual<N> UnaryChain(const Dual<N>& a, double fval, double df) {
   Dual<N> r(fval);
   for (int i = 0; i < N; ++i) {
-    r.grad[static_cast<std::size_t>(i)] =
-        df * a.grad[static_cast<std::size_t>(i)];
+    const double g = a.grad[static_cast<std::size_t>(i)];
+    r.grad[static_cast<std::size_t>(i)] = (g == 0.0) ? 0.0 : (df * g);
   }
   return r;
 }
@@ -176,15 +178,32 @@ inline Dual<N> atan(const Dual<N>& a) {
 }
 template <int N>
 inline Dual<N> atan2(const Dual<N>& y, const Dual<N>& x) {
-  const double denom = x.val * x.val + y.val * y.val;
   Dual<N> r(std::atan2(y.val, x.val));
+  const double s = std::max(std::abs(x.val), std::abs(y.val));
+  if (s == 0.0 || !std::isfinite(s)) {
+    return r;
+  }
+  const double xs = x.val / s;
+  const double ys = y.val / s;
+  const double denom = xs * xs + ys * ys;
   for (int i = 0; i < N; ++i) {
-    r.grad[static_cast<std::size_t>(i)] =
-        (x.val * y.grad[static_cast<std::size_t>(i)] -
-         y.val * x.grad[static_cast<std::size_t>(i)]) /
-        denom;
+    const double yg = y.grad[static_cast<std::size_t>(i)];
+    const double xg = x.grad[static_cast<std::size_t>(i)];
+    if (yg == 0.0 && xg == 0.0) {
+      r.grad[static_cast<std::size_t>(i)] = 0.0;
+    } else {
+      r.grad[static_cast<std::size_t>(i)] = ((xs * yg - ys * xg) / denom) / s;
+    }
   }
   return r;
+}
+template <int N>
+inline Dual<N> atan2(const Dual<N>& y, double x) {
+  return atan2(y, Dual<N>(x));
+}
+template <int N>
+inline Dual<N> atan2(double y, const Dual<N>& x) {
+  return atan2(Dual<N>(y), x);
 }
 template <int N>
 inline Dual<N> pow(const Dual<N>& a, double p) {
@@ -197,14 +216,27 @@ inline Dual<N> pow(const Dual<N>& a, const Dual<N>& b) {
   const double pv = std::pow(a.val, b.val);
   const double da =
       (b.val == 0.0) ? 0.0 : (b.val * std::pow(a.val, b.val - 1.0));
-  const double db = pv * std::log(a.val);
+  double db = 0.0;
+  if (a.val > 0.0) {
+    db = (pv == 0.0) ? 0.0 : (pv * std::log(a.val));
+  } else if (a.val == 0.0) {
+    db = (b.val > 0.0) ? 0.0 : std::numeric_limits<double>::quiet_NaN();
+  } else {
+    db = std::numeric_limits<double>::quiet_NaN();
+  }
   Dual<N> r(pv);
   for (int i = 0; i < N; ++i) {
-    r.grad[static_cast<std::size_t>(i)] =
-        da * a.grad[static_cast<std::size_t>(i)] +
-        db * b.grad[static_cast<std::size_t>(i)];
+    const double ag = a.grad[static_cast<std::size_t>(i)];
+    const double bg = b.grad[static_cast<std::size_t>(i)];
+    const double ta = (ag == 0.0) ? 0.0 : (da * ag);
+    const double tb = (bg == 0.0) ? 0.0 : (db * bg);
+    r.grad[static_cast<std::size_t>(i)] = ta + tb;
   }
   return r;
+}
+template <int N>
+inline Dual<N> pow(double a, const Dual<N>& b) {
+  return pow(Dual<N>(a), b);
 }
 
 template <int N>
@@ -229,11 +261,12 @@ using ad::Dual;
 /// forward-mode dual numbers.
 template <int Nx, int Nu, typename TemplatedOdeFn>
 std::pair<ContinuousOdeFn, LinearizeFn> MakeAutoDiffOde(TemplatedOdeFn fn) {
+  static_assert(Nx > 0 && Nu >= 0, "MakeAutoDiffOde dimensions invalid");
   ContinuousOdeFn ode_fn = [fn](double t, const ConstVectorRef& x,
                                 const ConstVectorRef& u, VectorRef dx) {
-    std::array<double, Nx> x_arr{};
-    std::array<double, Nu> u_arr{};
-    std::array<double, Nx> dx_arr{};
+    std::array<double, static_cast<std::size_t>(Nx)> x_arr{};
+    std::array<double, static_cast<std::size_t>(Nu)> u_arr{};
+    std::array<double, static_cast<std::size_t>(Nx)> dx_arr{};
     for (int i = 0; i < Nx; ++i) x_arr[static_cast<std::size_t>(i)] = x(i);
     for (int j = 0; j < Nu; ++j) u_arr[static_cast<std::size_t>(j)] = u(j);
     fn(t, x_arr.data(), u_arr.data(), dx_arr.data());
@@ -242,9 +275,9 @@ std::pair<ContinuousOdeFn, LinearizeFn> MakeAutoDiffOde(TemplatedOdeFn fn) {
   LinearizeFn lin_fn = [fn](double t, const ConstVectorRef& x,
                             const ConstVectorRef& u, MatrixRef A, MatrixRef B) {
     constexpr int kDim = Nx + Nu;
-    std::array<Dual<kDim>, Nx> x_ad{};
-    std::array<Dual<kDim>, Nu> u_ad{};
-    std::array<Dual<kDim>, Nx> dx_ad{};
+    std::array<Dual<kDim>, static_cast<std::size_t>(Nx)> x_ad{};
+    std::array<Dual<kDim>, static_cast<std::size_t>(Nu)> u_ad{};
+    std::array<Dual<kDim>, static_cast<std::size_t>(Nx)> dx_ad{};
     for (int i = 0; i < Nx; ++i) {
       x_ad[static_cast<std::size_t>(i)] = Dual<kDim>::Seed(x(i), i);
     }
@@ -254,9 +287,12 @@ std::pair<ContinuousOdeFn, LinearizeFn> MakeAutoDiffOde(TemplatedOdeFn fn) {
     fn(t, x_ad.data(), u_ad.data(), dx_ad.data());
     for (int i = 0; i < Nx; ++i) {
       const auto& g = dx_ad[static_cast<std::size_t>(i)].grad;
-      for (int c = 0; c < Nx; ++c) A(i, c) = g[static_cast<std::size_t>(c)];
-      for (int c = 0; c < Nu; ++c)
+      for (int c = 0; c < Nx; ++c) {
+        A(i, c) = g[static_cast<std::size_t>(c)];
+      }
+      for (int c = 0; c < Nu; ++c) {
         B(i, c) = g[static_cast<std::size_t>(Nx + c)];
+      }
     }
   };
   return {std::move(ode_fn), std::move(lin_fn)};

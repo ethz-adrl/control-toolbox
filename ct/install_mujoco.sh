@@ -29,6 +29,12 @@ fi
 
 prepare_clean_prefix() {
   local prefix="$1"
+  case "${prefix}" in
+    ""|"/"|"/usr"|"/usr/local"|"/opt"|"/opt/homebrew"|"/home")
+      echo "Refusing to wipe shared system prefix '${prefix}'; use a dedicated prefix like /opt/mujoco." >&2
+      exit 1
+      ;;
+  esac
   if [[ -d "${prefix}" ]]; then
     # Clear contents in-place so pre-owned mount/CI dirs (e.g. /opt/mujoco) keep
     # their directory ownership and do not require write access on /opt itself.

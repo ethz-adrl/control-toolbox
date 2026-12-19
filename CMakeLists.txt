@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.20...3.31)
 
+include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/compilerSettings.cmake)
+
 project(control_toolbox VERSION 4.0.0 LANGUAGES CXX C)
 
 if(POLICY CMP0167)
@@ -25,9 +27,6 @@ if(CT_IS_TOP_LEVEL)
 endif()
 
 option(BUILD_TESTS "Build Control Toolbox unit tests" ${CT_IS_TOP_LEVEL})
-option(CT_ENABLE_CPPAD "Enable CppAD auto-differentiation when found" ON)
-option(CT_ENABLE_CPPADCG "Enable CppADCodeGen when found" ON)
-option(CT_ENABLE_LLVM "Enable LLVM/Clang JIT when found" OFF)
 option(CT_ENABLE_HPIPM "Enable HPIPM/BLASFEO QP solver when found" ON)
 option(CT_ENABLE_IPOPT "Enable IPOPT NLP solver when found" ON)
 option(CT_ENABLE_PINOCCHIO "Enable optional Pinocchio rigid-body bridge when found" ON)
@@ -44,7 +43,6 @@ if(APPLE)
 endif()
 list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio" "/opt/mujoco")
 
-include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/compilerSettings.cmake)
 include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/ct-cmake-helpers.cmake)
 if(CT_IS_TOP_LEVEL)
   include(CTest)

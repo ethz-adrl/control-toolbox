@@ -83,16 +83,12 @@ inline void BuildQuatTangentMap(const double* qh,
   const double qy = qh[1];
   const double qz = qh[2];
   const double qw = qh[3];
-  (*H) << qw, qz, -qy, -qx,
-         -qz, qw, qx, -qy,
-          qy, -qx, qw, -qz;
+  (*H) << qw, qz, -qy, -qx, -qz, qw, qx, -qy, qy, -qx, qw, -qz;
 }
 
 inline Eigen::Matrix3d Skew3(const Eigen::Vector3d& w) {
   Eigen::Matrix3d S;
-  S << 0.0, -w(2), w(1),
-       w(2), 0.0, -w(0),
-      -w(1), w(0), 0.0;
+  S << 0.0, -w(2), w(1), w(2), 0.0, -w(0), -w(1), w(0), 0.0;
   return S;
 }
 

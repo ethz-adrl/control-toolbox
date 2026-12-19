@@ -299,10 +299,14 @@ def main() -> int:
 
     run_ilqr("Py compile_ode iLQR (FD-RK4, Riccati)", dyn_fd, ct.LQOCBackend.Riccati, False)
     run_ilqr("Py compile_ode iLQR (Analytic RK4-Var, Riccati)", dyn_var, ct.LQOCBackend.Riccati, False)
-    run_ilqr("Py compile_ode iLQR (FD-RK4, HPIPM bounded)", dyn_fd, ct.LQOCBackend.HPIPM, True)
-    run_ilqr("Py compile_ode iLQR (Analytic RK4-Var, HPIPM bounded)", dyn_var, ct.LQOCBackend.HPIPM, True)
+    constrained_backend = (
+        ct.LQOCBackend.HPIPM if ct.LQOCSolver.has_hpipm_support() else ct.LQOCBackend.BoxRiccati
+    )
+    constrained_tag = "HPIPM" if ct.LQOCSolver.has_hpipm_support() else "BoxRiccati"
+    run_ilqr(f"Py compile_ode iLQR (FD-RK4, {constrained_tag} bounded)", dyn_fd, constrained_backend, True)
+    run_ilqr(f"Py compile_ode iLQR (Analytic RK4-Var, {constrained_tag} bounded)", dyn_var, constrained_backend, True)
     run_mpc("Py compile_ode MPC (H=40, Analytic RK4-Var, Riccati)", dyn_var, ct.LQOCBackend.Riccati, False)
-    run_mpc("Py compile_ode MPC (H=40, Analytic RK4-Var, HPIPM bounded)", dyn_var, ct.LQOCBackend.HPIPM, True)
+    run_mpc(f"Py compile_ode MPC (H=40, Analytic RK4-Var, {constrained_tag} bounded)", dyn_var, constrained_backend, True)
 
     for r in rows:
         print(

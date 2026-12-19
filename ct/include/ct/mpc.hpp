@@ -37,6 +37,7 @@ class MPC {
   Vector zero_u_;
   bool has_last_time_ = false;
   double last_time_ = 0.0;
+  double last_shift_time_ = 0.0;
 };
 
 /// Real-time receding-horizon Model Predictive Controller wrapping GNMS with
@@ -86,8 +87,14 @@ class GnmsMPC {
   StateFeedbackPolicy policy_;
   Vector zero_u_;
   Vector x_pred_;
+  mutable Vector x_fb_;
+  mutable Vector u_fb_;
+  mutable double t_fb_ = 0.0;
+  mutable bool has_feedback_ = false;
+  bool has_policy_ = false;
   bool has_last_time_ = false;
   double last_time_ = 0.0;
+  double last_shift_time_ = 0.0;
 };
 
 }  // namespace ct
