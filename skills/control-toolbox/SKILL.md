@@ -13,7 +13,7 @@ Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`), **`ct::pinoc
 | :--- | :--- | :--- |
 | Infinite-horizon LTI regulation | `ct::Lqr` / `ct::Dlqr` / `ct.lqr` / `ct.dlqr` / `ct-solve` | Direct algebraic Riccati (`CARE`/`DARE`) |
 | Constrained linear-quadratic OCP | `ct::LQOCSolver` / `ct.LQOCSolver` (`kAuto`/`kHpipm`) | Stagewise Riccati or HPIPM IPM |
-| Smooth OCP with stable rollout | `ct::ILQR` / `ct.ILQR` | Fast single-shooting Gauss-Newton DDP |
+| Smooth OCP with stable rollout | `ct::ILQR` / `ct.ILQR` | Fast multi-threaded single-shooting Gauss-Newton DDP (`num_threads`, closed-loop rollout) |
 | **Unstable, contact-rich, constrained, or infeasible-start OCP** | **`ct::GNMS` (`GNMS::Options::Offline()`) / `ct.GNMS`** | **Funnel + 1-step SOC globalization; closes shooting defects without penalty ratcheting** |
 | Hard general NLP / tight path & terminal inequalities | `ct::DmsSolver` / `ct.DmsSolver` | Banded sparse IPOPT (`CT_USE_IPOPT`) |
 | **Online receding-horizon NMPC (multiple shooting)** | **`ct::GnmsMPC` (`DefaultOptions()` or `DefaultRtiOptions()`)** | **Bounded Funnel MPC or 1-iter `Prepare`/`Feedback` RTI with `ShiftWarmStart`** |

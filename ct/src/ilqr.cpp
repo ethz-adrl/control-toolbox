@@ -936,7 +936,8 @@ void ILQR::ShiftWarmStart(int shift_steps) {
   const int keep_x = horizon_ - shift_steps;
   for (int k = 0; k <= keep_x; ++k) {
     x_nom_[static_cast<std::size_t>(k)] =
-        x_nom_[static_cast<std::size_t>(k + shift_steps)];
+        x_nom_[static_cast<std::size_t>(k) +
+               static_cast<std::size_t>(shift_steps)];
   }
   for (int k = keep_x + 1; k <= horizon_; ++k) {
     x_nom_[static_cast<std::size_t>(k)] =
@@ -945,7 +946,8 @@ void ILQR::ShiftWarmStart(int shift_steps) {
   const int keep_u = horizon_ - shift_steps;
   for (int k = 0; k < keep_u; ++k) {
     u_nom_[static_cast<std::size_t>(k)] =
-        u_nom_[static_cast<std::size_t>(k + shift_steps)];
+        u_nom_[static_cast<std::size_t>(k) +
+               static_cast<std::size_t>(shift_steps)];
   }
   for (int k = keep_u; k < horizon_; ++k) {
     u_nom_[static_cast<std::size_t>(k)] =
@@ -954,7 +956,8 @@ void ILQR::ShiftWarmStart(int shift_steps) {
   if (has_feedback_) {
     for (int k = 0; k < keep_u; ++k) {
       lq_sol_.L[static_cast<std::size_t>(k)] =
-          lq_sol_.L[static_cast<std::size_t>(k + shift_steps)];
+          lq_sol_.L[static_cast<std::size_t>(k) +
+                    static_cast<std::size_t>(shift_steps)];
     }
     for (int k = keep_u; k < horizon_; ++k) {
       lq_sol_.L[static_cast<std::size_t>(k)] =
@@ -1055,8 +1058,8 @@ double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
     total_cost += stage_cost;
   }
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-  total_cost += cost_.EvaluateTerminal(
-      t_N, x_nom_[static_cast<std::size_t>(horizon_)]);
+  total_cost +=
+      cost_.EvaluateTerminal(t_N, x_nom_[static_cast<std::size_t>(horizon_)]);
   return std::isfinite(total_cost) ? total_cost
                                    : std::numeric_limits<double>::infinity();
 }
@@ -1089,8 +1092,8 @@ double ILQR::RolloutCandidate(const ConstVectorRef& x0, double t0,
     }
   }
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-  total_cost += cost_.EvaluateTerminal(
-      t_N, x_try_[static_cast<std::size_t>(horizon_)]);
+  total_cost +=
+      cost_.EvaluateTerminal(t_N, x_try_[static_cast<std::size_t>(horizon_)]);
   return std::isfinite(total_cost) ? total_cost
                                    : std::numeric_limits<double>::infinity();
 }
@@ -1183,9 +1186,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                 ? s->worker_dynamics_[static_cast<std::size_t>(tid)]
                 : s->dynamics_;
         const CostModel& cm =
-            (c->n_threads > 1)
-                ? s->worker_costs_[static_cast<std::size_t>(tid)]
-                : s->cost_;
+            (c->n_threads > 1) ? s->worker_costs_[static_cast<std::size_t>(tid)]
+                               : s->cost_;
         for (int k = k_begin; k < k_end; ++k) {
           const auto idx = static_cast<std::size_t>(k);
           const double t_k = c->t0 + static_cast<double>(k) * s->dt_;

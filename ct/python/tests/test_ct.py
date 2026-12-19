@@ -1,3 +1,5 @@
+import threading
+
 import numpy as np
 import pytest
 
@@ -1010,14 +1012,21 @@ def test_ilqr_multithreaded_and_closed_loop_warmstart():
     assert np.linalg.norm(x) < 0.05
 
     # Multi-threaded ILQR with Python callback cost verifies GIL safety & exception propagation
+    seen_tids = set()
+    tid_lock = threading.Lock()
+
+    def ref_cb(_t):
+        with tid_lock:
+            seen_tids.add(threading.get_ident())
+        return np.zeros(2), np.zeros(1)
+
     py_cost = ct.CostModel.composite(2, 1)
-    py_cost.add_stage_term(
-        ct.CostTerm.quadratic_time_varying(Q, R, lambda t: (np.zeros(2), np.zeros(1)))
-    )
+    py_cost.add_stage_term(ct.CostTerm.quadratic_time_varying(Q, R, ref_cb))
     py_cost.add_terminal_term(ct.CostTerm.quadratic(Q, R, Qf=Qf))
     s_py = ct.ILQR(dyn, py_cost, 16, dt, opts4)
     r_py, _ = s_py.solve(np.array([0.1, 0.0]))
     assert r_py.converged
+    assert len(seen_tids) > 1
 
     def failing_step(t, x, u):
         if t > 0.25:

@@ -3,8 +3,12 @@
 #include <Eigen/Geometry>
 #include <Eigen/LU>
 
+#include <atomic>
 #include <cmath>
+#include <mutex>
 #include <random>
+#include <set>
+#include <thread>
 
 #include "ct/ct.hpp"
 
@@ -2699,7 +2703,8 @@ TEST(CostModelTest, FeedforwardControlDerivativesAndIlqrStateBoxRecovery) {
   EXPECT_LT(res.final_cost, res.initial_cost);
 }
 
-TEST(IlqrParityTest, MultiThreadedMatchesSingleThreadedAndPropagatesExceptions) {
+TEST(IlqrParityTest,
+     MultiThreadedMatchesSingleThreadedAndPropagatesExceptions) {
   RK4Integrator rk4(2, 1,
                     [](double, const ConstVectorRef& x, const ConstVectorRef& u,
                        VectorRef dx) {
@@ -2715,10 +2720,10 @@ TEST(IlqrParityTest, MultiThreadedMatchesSingleThreadedAndPropagatesExceptions) 
   Matrix R = Matrix::Identity(1, 1) * 0.05;
   Matrix Qf = Q * 5.0;
   CostModel cost = CostModel::Composite(2, 1);
-  cost.AddStageTerm(
-      CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1), Matrix(), Qf));
-  cost.AddTerminalTerm(
-      CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1), Matrix(), Qf));
+  cost.AddStageTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1),
+                                        Matrix(), Qf));
+  cost.AddTerminalTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2),
+                                           Vector::Zero(1), Matrix(), Qf));
   Vector u_lb(1), u_ub(1);
   u_lb << -7.0;
   u_ub << 7.0;
@@ -2754,10 +2759,11 @@ TEST(IlqrParityTest, MultiThreadedMatchesSingleThreadedAndPropagatesExceptions) 
     EXPECT_LT((s1.u_trajectory()[k] - s4.u_trajectory()[k]).norm(), 1e-10);
     EXPECT_LT((s1.feedback_gains()[k] - s4.feedback_gains()[k]).norm(), 1e-9);
   }
-  EXPECT_LT((s1.x_trajectory().back() - s4.x_trajectory().back()).norm(), 1e-10);
+  EXPECT_LT((s1.x_trajectory().back() - s4.x_trajectory().back()).norm(),
+            1e-10);
 
   // Worker exception propagation from non-main thread.
-  int call_count = 0;
+  std::atomic<int> call_count{0};
   DiscreteDynamics bad_dyn(
       2, 1,
       [](double, const ConstVectorRef& x, const ConstVectorRef&, VectorRef xn) {
@@ -2777,12 +2783,40 @@ TEST(IlqrParityTest, MultiThreadedMatchesSingleThreadedAndPropagatesExceptions) 
   ILQR s_bad(bad_dyn, CostModel::Quadratic(Q, R, Qf), 12, 0.05, o3);
   StateFeedbackPolicy p_bad;
   EXPECT_THROW((void)s_bad.Solve(Vector::Zero(2), p_bad), std::runtime_error);
+  EXPECT_GT(call_count.load(), 0);
+
+  // Confirm Phase 1 linearization actually dispatches across multiple threads.
+  std::mutex tid_mu;
+  std::set<std::thread::id> worker_tids;
+  DiscreteDynamics tid_dyn(
+      2, 1,
+      [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+         VectorRef xn) {
+        xn(0) = x(0) + 0.05 * x(1);
+        xn(1) = x(1) + 0.05 * u(0);
+      },
+      [&tid_mu, &worker_tids](double, const ConstVectorRef&,
+                              const ConstVectorRef&, MatrixRef A, MatrixRef B) {
+        {
+          const std::scoped_lock lock(tid_mu);
+          worker_tids.insert(std::this_thread::get_id());
+        }
+        A.setIdentity();
+        A(0, 1) = 0.05;
+        B.setZero();
+        B(1, 0) = 0.05;
+      });
+  ILQR s_tid(tid_dyn, CostModel::Quadratic(Q, R, Qf), 16, 0.05, o4);
+  StateFeedbackPolicy p_tid;
+  EXPECT_TRUE(s_tid.Solve(x0, p_tid).converged);
+  EXPECT_GT(worker_tids.size(), 1u);
 }
 
 TEST(IlqrParityTest, ClosedLoopNominalRolloutStabilizesUnstableSystem) {
-  // Open-loop unstable upright inverted pendulum over T = 2.4s (exp(sqrt(9.81)*2.4) > 1800):
-  // open-loop rollout after a state perturbation diverges dramatically, while
-  // closed-loop single-shooting nominal rollout stays stabilized before iter 0.
+  // Open-loop unstable upright inverted pendulum over T = 2.4s
+  // (exp(sqrt(9.81)*2.4) > 1800): open-loop rollout after a state perturbation
+  // diverges dramatically, while closed-loop single-shooting nominal rollout
+  // stays stabilized before iter 0.
   RK4Integrator rk4(2, 1,
                     [](double, const ConstVectorRef& x, const ConstVectorRef& u,
                        VectorRef dx) {
@@ -2827,7 +2861,8 @@ TEST(IlqrParityTest, ClosedLoopNominalRolloutStabilizesUnstableSystem) {
   EXPECT_LT(r_cl.initial_cost, 15.0);
   EXPECT_LT(ilqr_cl.x_trajectory().back().norm(), 0.05);
 
-  // Compare against open-loop nominal rollout with the exact same shifted u_nom.
+  // Compare against open-loop nominal rollout with the exact same shifted
+  // u_nom.
   ILQR ilqr_ol(inv_pend, cost, N, dt, one_iter);
   ilqr_ol.SetInitialGuess(u_shifted_only);  // clears feedback -> open-loop
   StateFeedbackPolicy pol_ol;

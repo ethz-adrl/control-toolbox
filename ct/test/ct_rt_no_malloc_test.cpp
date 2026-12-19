@@ -678,10 +678,10 @@ TEST(RealtimeNoMallocTest, IlqrParallelAndClosedLoopWarmStartZeroMalloc) {
   Matrix Qf = Matrix::Zero(2, 2);
   Qf.diagonal() << 30.0, 3.0;
   CostModel cost = CostModel::Composite(2, 1);
-  cost.AddStageTerm(
-      CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1), Matrix(), Qf));
-  cost.AddTerminalTerm(
-      CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1), Matrix(), Qf));
+  cost.AddStageTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1),
+                                        Matrix(), Qf));
+  cost.AddTerminalTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2),
+                                           Vector::Zero(1), Matrix(), Qf));
   Vector u_lb(1), u_ub(1);
   u_lb << -12.0;
   u_ub << 12.0;
