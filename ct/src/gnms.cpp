@@ -493,7 +493,13 @@ void GNMS::EvaluateTrajectories(double t0, const std::vector<Vector>& x_traj,
     const std::vector<Vector>* u_traj;
     std::vector<Vector>* x_shoot_out;
     std::vector<Vector>* defects_out;
-  } ctx{this, t0, n_threads, &x_traj, &u_traj, &x_shoot_out, &defects_out};
+  } ctx{.self = this,
+        .t0 = t0,
+        .n_threads = n_threads,
+        .x_traj = &x_traj,
+        .u_traj = &u_traj,
+        .x_shoot_out = &x_shoot_out,
+        .defects_out = &defects_out};
 
   auto run_range = [](void* raw, int tid, int k_begin, int k_end) {
     auto* c = static_cast<EvalCtx*>(raw);
@@ -606,7 +612,11 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
     int n_threads;
     bool use_trust_x;
     double trust_r;
-  } ctx{this, t0, n_threads, use_trust_x, trust_r};
+  } ctx{.self = this,
+        .t0 = t0,
+        .n_threads = n_threads,
+        .use_trust_x = use_trust_x,
+        .trust_r = trust_r};
 
   auto run_range = [](void* raw, int tid, int k_begin, int k_end) {
     auto* c = static_cast<LinCtx*>(raw);
