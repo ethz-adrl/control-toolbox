@@ -165,7 +165,7 @@ class JsonParser {
     if (Get() != '"') throw std::invalid_argument("Expected quote");
     std::string out;
     while (pos_ < s_.size()) {
-      const unsigned char uc = static_cast<unsigned char>(Get());
+      const auto uc = static_cast<unsigned char>(Get());
       const char c = static_cast<char>(uc);
       if (c == '"') return out;
       if (uc < 0x20u) {
@@ -454,7 +454,8 @@ int RunLqoc(const JsonObject& obj) {
 
   ct::LQOCProblem prob;
   prob.Resize(nx, nu, horizon);
-  for (int k = 0; k < horizon; ++k) {
+  const auto horizon_sz = static_cast<std::size_t>(horizon);
+  for (std::size_t k = 0; k < horizon_sz; ++k) {
     prob.A[k] = A0;
     prob.B[k] = B0;
     prob.b[k] = bk;
@@ -464,8 +465,8 @@ int RunLqoc(const JsonObject& obj) {
     prob.q[k] = qk;
     prob.r[k] = rk;
   }
-  prob.Q[horizon] = Qf;
-  prob.q[horizon] = qN;
+  prob.Q[horizon_sz] = Qf;
+  prob.q[horizon_sz] = qN;
 
   if (obj.contains("u_lb") || obj.contains("u_ub")) {
     prob.has_u_bounds = true;
@@ -475,7 +476,7 @@ int RunLqoc(const JsonObject& obj) {
     const ct::Vector uu = obj.contains("u_ub") ? ToVector(obj.at("u_ub"))
                                                : ct::Vector::Constant(nu, 1e12);
     ct::detail::CheckBounds(ul, uu, nu, "u_bounds");
-    for (int k = 0; k < horizon; ++k) {
+    for (std::size_t k = 0; k < horizon_sz; ++k) {
       prob.du_lb[k] = ul;
       prob.du_ub[k] = uu;
     }
@@ -488,7 +489,7 @@ int RunLqoc(const JsonObject& obj) {
     const ct::Vector xu = obj.contains("x_ub") ? ToVector(obj.at("x_ub"))
                                                : ct::Vector::Constant(nx, 1e12);
     ct::detail::CheckBounds(xl, xu, nx, "x_bounds");
-    for (int k = 1; k <= horizon; ++k) {
+    for (std::size_t k = 1; k <= horizon_sz; ++k) {
       prob.dx_lb[k] = xl;
       prob.dx_ub[k] = xu;
     }
@@ -502,12 +503,12 @@ int RunLqoc(const JsonObject& obj) {
             << ",\n  \"cost\": ";
   PrintJsonNumber(std::cout, sol.cost);
   std::cout << ",\n  \"dx\": [";
-  for (int k = 0; k <= horizon; ++k) {
+  for (std::size_t k = 0; k <= horizon_sz; ++k) {
     if (k > 0) std::cout << ", ";
     PrintVector(std::cout, sol.dx[k]);
   }
   std::cout << "],\n  \"du\": [";
-  for (int k = 0; k < horizon; ++k) {
+  for (std::size_t k = 0; k < horizon_sz; ++k) {
     if (k > 0) std::cout << ", ";
     PrintVector(std::cout, sol.du[k]);
   }

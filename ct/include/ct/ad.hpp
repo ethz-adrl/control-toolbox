@@ -18,7 +18,7 @@ struct Dual {
   static_assert(N > 0, "Dual tangent dimension N must be positive");
 
   double val = 0.0;
-  std::array<double, N> grad{};
+  std::array<double, static_cast<std::size_t>(N)> grad{};
 
   constexpr Dual() = default;
   constexpr Dual(double v) : val(v) {}  // NOLINT(google-explicit-constructor)
@@ -261,11 +261,12 @@ using ad::Dual;
 /// forward-mode dual numbers.
 template <int Nx, int Nu, typename TemplatedOdeFn>
 std::pair<ContinuousOdeFn, LinearizeFn> MakeAutoDiffOde(TemplatedOdeFn fn) {
+  static_assert(Nx > 0 && Nu >= 0, "MakeAutoDiffOde dimensions invalid");
   ContinuousOdeFn ode_fn = [fn](double t, const ConstVectorRef& x,
                                 const ConstVectorRef& u, VectorRef dx) {
-    std::array<double, Nx> x_arr{};
-    std::array<double, Nu> u_arr{};
-    std::array<double, Nx> dx_arr{};
+    std::array<double, static_cast<std::size_t>(Nx)> x_arr{};
+    std::array<double, static_cast<std::size_t>(Nu)> u_arr{};
+    std::array<double, static_cast<std::size_t>(Nx)> dx_arr{};
     for (int i = 0; i < Nx; ++i) x_arr[static_cast<std::size_t>(i)] = x(i);
     for (int j = 0; j < Nu; ++j) u_arr[static_cast<std::size_t>(j)] = u(j);
     fn(t, x_arr.data(), u_arr.data(), dx_arr.data());
@@ -274,9 +275,9 @@ std::pair<ContinuousOdeFn, LinearizeFn> MakeAutoDiffOde(TemplatedOdeFn fn) {
   LinearizeFn lin_fn = [fn](double t, const ConstVectorRef& x,
                             const ConstVectorRef& u, MatrixRef A, MatrixRef B) {
     constexpr int kDim = Nx + Nu;
-    std::array<Dual<kDim>, Nx> x_ad{};
-    std::array<Dual<kDim>, Nu> u_ad{};
-    std::array<Dual<kDim>, Nx> dx_ad{};
+    std::array<Dual<kDim>, static_cast<std::size_t>(Nx)> x_ad{};
+    std::array<Dual<kDim>, static_cast<std::size_t>(Nu)> u_ad{};
+    std::array<Dual<kDim>, static_cast<std::size_t>(Nx)> dx_ad{};
     for (int i = 0; i < Nx; ++i) {
       x_ad[static_cast<std::size_t>(i)] = Dual<kDim>::Seed(x(i), i);
     }
@@ -286,9 +287,12 @@ std::pair<ContinuousOdeFn, LinearizeFn> MakeAutoDiffOde(TemplatedOdeFn fn) {
     fn(t, x_ad.data(), u_ad.data(), dx_ad.data());
     for (int i = 0; i < Nx; ++i) {
       const auto& g = dx_ad[static_cast<std::size_t>(i)].grad;
-      for (int c = 0; c < Nx; ++c) A(i, c) = g[static_cast<std::size_t>(c)];
-      for (int c = 0; c < Nu; ++c)
+      for (int c = 0; c < Nx; ++c) {
+        A(i, c) = g[static_cast<std::size_t>(c)];
+      }
+      for (int c = 0; c < Nu; ++c) {
         B(i, c) = g[static_cast<std::size_t>(Nx + c)];
+      }
     }
   };
   return {std::move(ode_fn), std::move(lin_fn)};
