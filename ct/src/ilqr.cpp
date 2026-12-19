@@ -645,16 +645,16 @@ void ILQR::SetOptions(const Options& opts) {
 void ILQR::SetInputBounds(const ConstVectorRef& u_lb,
                           const ConstVectorRef& u_ub) {
   detail::CheckBounds(u_lb, u_ub, nu_, "u");
-  u_lb_ = u_lb;
-  u_ub_ = u_ub;
+  u_lb_.noalias() = u_lb;
+  u_ub_.noalias() = u_ub;
   has_u_bounds_ = true;
 }
 
 void ILQR::SetStateBounds(const ConstVectorRef& x_lb,
                           const ConstVectorRef& x_ub) {
   detail::CheckBounds(x_lb, x_ub, nx_, "x");
-  x_lb_ = x_lb;
-  x_ub_ = x_ub;
+  x_lb_.noalias() = x_lb;
+  x_ub_.noalias() = x_ub;
   has_x_bounds_ = true;
 }
 
@@ -702,7 +702,7 @@ void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
 void ILQR::SetConstantInitialGuess(const ConstVectorRef& u_init) {
   detail::CheckSize(u_init, nu_, "u_init");
   for (int k = 0; k < horizon_; ++k) {
-    u_nom_[k] = u_init;
+    u_nom_[k].noalias() = u_init;
   }
   lq_solver_.ResetWarmStart();
 }

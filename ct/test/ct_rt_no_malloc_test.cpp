@@ -809,17 +809,48 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
     gm_hpipm_opts.qp_backend = LQOCSolver::Backend::kHpipm;
     gm_hpipm_opts.hpipm_warm_start = true;
     GnmsMPC mpc_hpipm(pend, cost, 15, dt, gm_hpipm_opts);
+    const Vector x_lb = Vector::Constant(2, -5.0);
+    const Vector x_ub = Vector::Constant(2, 5.0);
     mpc_hpipm.solver().SetInputBounds(u_lb, u_ub);
+    mpc_hpipm.solver().SetStateBounds(x_lb, x_ub);
+    const Vector u_rst = Vector::Zero(1);
     (void)mpc_hpipm.Step(0.0, x0, u0);
     GNMS::Result r4;
     int hp_allocs = -1;
     {
       RealtimeNoMallocGuard guard;
       r4 = mpc_hpipm.Step(dt, x_pert, u0);
+      mpc_hpipm.solver().SetInputBounds(u_lb, u_ub);
+      mpc_hpipm.solver().SetStateBounds(x_lb, x_ub);
+      mpc_hpipm.Reset();
+      mpc_hpipm.Reset(u_rst);
       hp_allocs = g_cpp_alloc_count;
     }
     EXPECT_GT(r4.iterations, 0);
     EXPECT_EQ(hp_allocs, 0);
+
+    // Multi-threaded GNMS uses a pre-allocated WorkerPool with 0 runtime
+    // heap allocations.
+    GNMS::Options gm_mt_opts = GnmsMPC::DefaultOptions();
+    gm_mt_opts.num_threads = 2;
+    gm_mt_opts.qp_backend = LQOCSolver::Backend::kHpipm;
+    GnmsMPC mpc_mt(pend, cost, 15, dt, gm_mt_opts);
+    mpc_mt.solver().SetInputBounds(u_lb, u_ub);
+    mpc_mt.solver().SetStateBounds(x_lb, x_ub);
+    (void)mpc_mt.Step(0.0, x0, u0);
+    GNMS::Result r5;
+    GNMS::Result r6;
+    int mt_allocs = -1;
+    {
+      RealtimeNoMallocGuard guard;
+      r5 = mpc_mt.Step(dt, x_pert, u0);
+      r6 = mpc_mt.Prepare(2.0 * dt);
+      mpc_mt.Feedback(x_pert, u0);
+      mt_allocs = g_cpp_alloc_count;
+    }
+    EXPECT_GE(r5.iterations, 0);
+    EXPECT_GE(r6.iterations, 0);
+    EXPECT_EQ(mt_allocs, 0);
   }
 }
 
