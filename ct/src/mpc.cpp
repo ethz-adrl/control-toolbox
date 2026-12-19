@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
@@ -28,9 +29,9 @@ int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
       shift = horizon;
       *last_shift_time = t_now;
     } else if (steps_real > 0.0) {
-      const long long rounded = std::llround(steps_real);
-      shift = static_cast<int>(
-          std::clamp<long long>(rounded, 0LL, static_cast<long long>(horizon)));
+      const auto rounded = static_cast<std::int64_t>(std::llround(steps_real));
+      shift = static_cast<int>(std::clamp<std::int64_t>(
+          rounded, std::int64_t{0}, static_cast<std::int64_t>(horizon)));
       *last_shift_time += static_cast<double>(shift) * dt;
     }
   } else {
@@ -45,7 +46,12 @@ int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
 
 ILQR::Options MPC::DefaultOptions() {
   ILQR::Options opts;
-  opts.max_iterations = 10;
+  opts.max_iterations = 1;
+  opts.hpipm_max_iter = 25;
+  opts.hpipm_tol = 1e-3;
+  opts.soft_x_bounds = true;
+  opts.x_slack_l1 = 500.0;
+  opts.x_slack_l2 = 100.0;
   return opts;
 }
 

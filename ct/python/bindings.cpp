@@ -950,7 +950,10 @@ NB_MODULE(_ct, m) {
       .def_rw("hpipm_tol", &ct::LQOCSolver::Options::hpipm_tol)
       .def_rw("freeze_allocations",
               &ct::LQOCSolver::Options::freeze_allocations)
-      .def_rw("hpipm_warm_start", &ct::LQOCSolver::Options::hpipm_warm_start);
+      .def_rw("hpipm_warm_start", &ct::LQOCSolver::Options::hpipm_warm_start)
+      .def_rw("soft_x_bounds", &ct::LQOCSolver::Options::soft_x_bounds)
+      .def_rw("x_slack_l1", &ct::LQOCSolver::Options::x_slack_l1)
+      .def_rw("x_slack_l2", &ct::LQOCSolver::Options::x_slack_l2);
 
   nb::class_<ct::LQOCSolver>(
       m, "LQOCSolver",
@@ -1472,6 +1475,9 @@ NB_MODULE(_ct, m) {
       .def_rw("hpipm_max_iter", &ct::ILQR::Options::hpipm_max_iter)
       .def_rw("hpipm_tol", &ct::ILQR::Options::hpipm_tol)
       .def_rw("hpipm_warm_start", &ct::ILQR::Options::hpipm_warm_start)
+      .def_rw("soft_x_bounds", &ct::ILQR::Options::soft_x_bounds)
+      .def_rw("x_slack_l1", &ct::ILQR::Options::x_slack_l1)
+      .def_rw("x_slack_l2", &ct::ILQR::Options::x_slack_l2)
       .def_rw("constraint_tolerance", &ct::ILQR::Options::constraint_tolerance)
       .def_rw("al_rho_init", &ct::ILQR::Options::al_rho_init)
       .def_rw("al_rho_factor", &ct::ILQR::Options::al_rho_factor)
@@ -1591,9 +1597,8 @@ NB_MODULE(_ct, m) {
       .def_static("offline", &ct::GNMS::Options::Offline,
                   "Preset configured for offline trajectory optimization.")
       .def_static("mpc", &ct::GNMS::Options::Mpc,
-                  "Preset configured for bounded multi-step online NMPC.")
-      .def_static("mpc_rti", &ct::GNMS::Options::MpcRti,
-                  "Preset configured for 1-iteration Real-Time Iteration MPC.")
+                  "Preset configured for Real-Time Iteration (RTI) MPC "
+                  "(globalization toggleable).")
       .def_rw("max_iterations", &ct::GNMS::Options::max_iterations)
       .def_rw("cost_tolerance", &ct::GNMS::Options::cost_tolerance)
       .def_rw("step_tolerance", &ct::GNMS::Options::step_tolerance)
@@ -1623,7 +1628,10 @@ NB_MODULE(_ct, m) {
       .def_rw("qp_backend", &ct::GNMS::Options::qp_backend)
       .def_rw("hpipm_max_iter", &ct::GNMS::Options::hpipm_max_iter)
       .def_rw("hpipm_tol", &ct::GNMS::Options::hpipm_tol)
-      .def_rw("hpipm_warm_start", &ct::GNMS::Options::hpipm_warm_start);
+      .def_rw("hpipm_warm_start", &ct::GNMS::Options::hpipm_warm_start)
+      .def_rw("soft_x_bounds", &ct::GNMS::Options::soft_x_bounds)
+      .def_rw("x_slack_l1", &ct::GNMS::Options::x_slack_l1)
+      .def_rw("x_slack_l2", &ct::GNMS::Options::x_slack_l2);
 
   nb::class_<ct::GNMS::Result>(m, "GNMSResult",
                                "Convergence telemetry returned by GNMS.")
@@ -1905,7 +1913,6 @@ NB_MODULE(_ct, m) {
       m, "GnmsMPC", nb::dynamic_attr(),
       "Real-time warm-started Model Predictive Controller wrapping GNMS.")
       .def_static("default_options", &ct::GnmsMPC::DefaultOptions)
-      .def_static("default_rti_options", &ct::GnmsMPC::DefaultRtiOptions)
       .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
                        nb::handle_t<ct::CostModel> cost_h, int horizon,
                        double dt) {

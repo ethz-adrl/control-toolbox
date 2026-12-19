@@ -1,4 +1,4 @@
-option(CT_STRICT_WARNINGS "Enable strict warnings (-Wall -Wextra -Wpedantic -Wshadow -Werror) on ct::ct targets" ON)
+option(CT_STRICT_WARNINGS "Enable Google-grade strict warnings (-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wdouble-promotion -Woverloaded-virtual -Wnon-virtual-dtor -Wcast-qual -Wformat=2 -Wundef -Wimplicit-fallthrough -Wextra-semi -Wswitch-enum -Werror) on ct::ct targets" ON)
 option(CT_ENABLE_SANITIZERS "Enable AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
 
 function(importInterfaceCompileDefinitionsAsOptions ext_target)
@@ -39,7 +39,7 @@ function(ct_apply_strict_compile_options target_name)
     )
     if(CT_STRICT_WARNINGS)
       target_compile_options(${target_name} PRIVATE
-        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wshadow -Werror -Wno-unknown-pragmas>
+        $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wsign-conversion -Wold-style-cast -Wdouble-promotion -Woverloaded-virtual -Wnon-virtual-dtor -Wcast-qual -Wformat=2 -Wundef -Wimplicit-fallthrough -Wextra-semi -Wswitch-enum -Werror -Wno-unknown-pragmas>
       )
     else()
       ct_apply_internal_compile_options(${target_name})

@@ -55,6 +55,9 @@ class GNMS {
     int hpipm_max_iter = 50;
     double hpipm_tol = 1e-8;
     bool hpipm_warm_start = true;
+    bool soft_x_bounds = false;
+    double x_slack_l1 = 1e4;
+    double x_slack_l2 = 1e3;
 
     [[nodiscard]] static Options Offline() {
       Options o;
@@ -67,21 +70,17 @@ class GNMS {
 
     [[nodiscard]] static Options Mpc() {
       Options o;
-      o.max_iterations = 5;
-      o.globalization = GlobalizationMode::kFunnel;
-      o.max_soc_steps = 1;
-      o.line_search_max_evals = 4;
-      o.num_threads = 1;
-      return o;
-    }
-
-    [[nodiscard]] static Options MpcRti() {
-      Options o;
       o.max_iterations = 1;
       o.globalization = GlobalizationMode::kNone;
       o.max_soc_steps = 0;
       o.line_search_max_evals = 1;
       o.num_threads = 1;
+      o.hpipm_max_iter = 25;
+      o.hpipm_tol = 1e-3;
+      o.hpipm_warm_start = true;
+      o.soft_x_bounds = true;
+      o.x_slack_l1 = 500.0;
+      o.x_slack_l2 = 100.0;
       return o;
     }
   };

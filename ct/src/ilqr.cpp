@@ -598,12 +598,16 @@ void ILQR::AllocateWorkspace() {
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
   lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
+  lq_opts.soft_x_bounds = opts_.soft_x_bounds;
+  lq_opts.x_slack_l1 = opts_.x_slack_l1;
+  lq_opts.x_slack_l2 = opts_.x_slack_l2;
   lq_solver_.SetOptions(lq_opts);
 
-  x_nom_.assign(horizon_ + 1, Vector::Zero(nx_));
-  u_nom_.assign(horizon_, Vector::Zero(nu_));
-  x_try_.assign(horizon_ + 1, Vector::Zero(nx_));
-  u_try_.assign(horizon_, Vector::Zero(nu_));
+  const auto h_sz = static_cast<std::size_t>(horizon_);
+  x_nom_.assign(h_sz + 1, Vector::Zero(nx_));
+  u_nom_.assign(h_sz, Vector::Zero(nu_));
+  x_try_.assign(h_sz + 1, Vector::Zero(nx_));
+  u_try_.assign(h_sz, Vector::Zero(nu_));
   dx_scratch_.resize(nx_);
   u_lb_ = Vector::Constant(nu_, -std::numeric_limits<double>::infinity());
   u_ub_ = Vector::Constant(nu_, std::numeric_limits<double>::infinity());
@@ -630,7 +634,9 @@ void ILQR::SetOptions(const Options& opts) {
       !(opts.al_rho_max >= opts.al_rho_init) ||
       !std::isfinite(opts.al_rho_max) || opts.al_max_outer_iters <= 0 ||
       opts.hpipm_max_iter <= 0 || !(opts.hpipm_tol > 0.0) ||
-      !std::isfinite(opts.hpipm_tol)) {
+      !std::isfinite(opts.hpipm_tol) || !(opts.x_slack_l1 >= 0.0) ||
+      !std::isfinite(opts.x_slack_l1) || !(opts.x_slack_l2 >= 0.0) ||
+      !std::isfinite(opts.x_slack_l2)) {
     throw std::invalid_argument("Invalid ILQR solver options");
   }
   opts_ = opts;
@@ -639,6 +645,9 @@ void ILQR::SetOptions(const Options& opts) {
   lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
   lq_opts.hpipm_tol = opts_.hpipm_tol;
   lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
+  lq_opts.soft_x_bounds = opts_.soft_x_bounds;
+  lq_opts.x_slack_l1 = opts_.x_slack_l1;
+  lq_opts.x_slack_l2 = opts_.x_slack_l2;
   lq_solver_.SetOptions(lq_opts);
 }
 
@@ -689,10 +698,11 @@ void ILQR::ClearConstraints() {
 }
 
 void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
-  if (u_init.size() != static_cast<size_t>(horizon_)) {
+  const auto h_sz = static_cast<std::size_t>(horizon_);
+  if (u_init.size() != h_sz) {
     throw std::invalid_argument("u_init size must match horizon");
   }
-  for (int k = 0; k < horizon_; ++k) {
+  for (std::size_t k = 0; k < h_sz; ++k) {
     detail::CheckSize(u_init[k], nu_, "u_init[k]");
     u_nom_[k] = u_init[k];
   }
@@ -701,7 +711,8 @@ void ILQR::SetInitialGuess(const std::vector<Vector>& u_init) {
 
 void ILQR::SetConstantInitialGuess(const ConstVectorRef& u_init) {
   detail::CheckSize(u_init, nu_, "u_init");
-  for (int k = 0; k < horizon_; ++k) {
+  const auto h_sz = static_cast<std::size_t>(horizon_);
+  for (std::size_t k = 0; k < h_sz; ++k) {
     u_nom_[k].noalias() = u_init;
   }
   lq_solver_.ResetWarmStart();
@@ -715,17 +726,19 @@ void ILQR::ShiftWarmStart(int shift_steps) {
     return;
   }
   lq_solver_.ShiftWarmStart(shift_steps);
+  const auto h_sz = static_cast<std::size_t>(horizon_);
+  const auto s_sz = static_cast<std::size_t>(shift_steps);
   if (shift_steps >= horizon_) {
-    for (int k = 0; k < horizon_ - 1; ++k) {
+    for (std::size_t k = 0; k < h_sz - 1; ++k) {
       u_nom_[k] = u_nom_.back();
     }
     return;
   }
-  for (int k = 0; k < horizon_ - shift_steps; ++k) {
-    u_nom_[k] = u_nom_[k + shift_steps];
+  for (std::size_t k = 0; k < h_sz - s_sz; ++k) {
+    u_nom_[k] = u_nom_[k + s_sz];
   }
-  for (int k = horizon_ - shift_steps; k < horizon_; ++k) {
-    u_nom_[k] = u_nom_[horizon_ - shift_steps - 1];
+  for (std::size_t k = h_sz - s_sz; k < h_sz; ++k) {
+    u_nom_[k] = u_nom_[h_sz - s_sz - 1];
   }
 }
 
@@ -735,7 +748,8 @@ double ILQR::ComputeStateBoundViolation(
     return 0.0;
   }
   double viol = 0.0;
-  for (int k = 1; k <= horizon_; ++k) {
+  const auto h_sz = static_cast<std::size_t>(horizon_);
+  for (std::size_t k = 1; k <= h_sz; ++k) {
     for (int i = 0; i < nx_; ++i) {
       if (x_traj[k](i) < x_lb_(i)) {
         viol += x_lb_(i) - x_traj[k](i);
@@ -762,13 +776,15 @@ double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
   x_nom_[0] = x0;
   double total_cost = 0.0;
   for (int k = 0; k < horizon_; ++k) {
+    const auto uk = static_cast<std::size_t>(k);
     const double t_k = t0 + static_cast<double>(k) * dt_;
-    ClampInput(u_nom_[k]);
-    total_cost += cost_.EvaluateStage(k, t_k, x_nom_[k], u_nom_[k]);
-    dynamics_.Evaluate(t_k, x_nom_[k], u_nom_[k], x_nom_[k + 1]);
+    ClampInput(u_nom_[uk]);
+    total_cost += cost_.EvaluateStage(k, t_k, x_nom_[uk], u_nom_[uk]);
+    dynamics_.Evaluate(t_k, x_nom_[uk], u_nom_[uk], x_nom_[uk + 1]);
   }
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-  total_cost += cost_.EvaluateTerminal(t_N, x_nom_[horizon_]);
+  total_cost +=
+      cost_.EvaluateTerminal(t_N, x_nom_[static_cast<std::size_t>(horizon_)]);
   return total_cost;
 }
 
@@ -781,20 +797,22 @@ double ILQR::RolloutCandidate(const ConstVectorRef& x0, double t0,
   x_try_[0] = x0;
   double total_cost = 0.0;
   for (int k = 0; k < horizon_; ++k) {
+    const auto uk = static_cast<std::size_t>(k);
     const double t_k = t0 + static_cast<double>(k) * dt_;
-    dx_scratch_.noalias() = x_try_[k] - x_nom_[k];
-    u_try_[k] = u_nom_[k];
-    u_try_[k].noalias() += alpha * lq_sol_.lv[k];
-    u_try_[k].noalias() += lq_sol_.L[k] * dx_scratch_;
-    ClampInput(u_try_[k]);
-    total_cost += cost_.EvaluateStage(k, t_k, x_try_[k], u_try_[k]);
-    dynamics_.Evaluate(t_k, x_try_[k], u_try_[k], x_try_[k + 1]);
-    if (!x_try_[k + 1].allFinite()) {
+    dx_scratch_.noalias() = x_try_[uk] - x_nom_[uk];
+    u_try_[uk] = u_nom_[uk];
+    u_try_[uk].noalias() += alpha * lq_sol_.lv[uk];
+    u_try_[uk].noalias() += lq_sol_.L[uk] * dx_scratch_;
+    ClampInput(u_try_[uk]);
+    total_cost += cost_.EvaluateStage(k, t_k, x_try_[uk], u_try_[uk]);
+    dynamics_.Evaluate(t_k, x_try_[uk], u_try_[uk], x_try_[uk + 1]);
+    if (!x_try_[uk + 1].allFinite()) {
       return std::numeric_limits<double>::infinity();
     }
   }
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-  total_cost += cost_.EvaluateTerminal(t_N, x_try_[horizon_]);
+  total_cost +=
+      cost_.EvaluateTerminal(t_N, x_try_[static_cast<std::size_t>(horizon_)]);
   return std::isfinite(total_cost) ? total_cost
                                    : std::numeric_limits<double>::infinity();
 }
@@ -885,47 +903,48 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       lq_prob_.has_u_bounds = has_u_bounds_;
       lq_prob_.has_x_bounds = has_x_bounds_ && !force_xbox_al;
       lq_prob_.has_general_constraints = false;
+      const auto h_sz = static_cast<std::size_t>(horizon_);
       for (int k = 0; k < horizon_; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
         const double t_k = t0 + static_cast<double>(k) * dt_;
-        dynamics_.LinearizeAt(t_k, x_nom_[k], u_nom_[k], x_nom_[k + 1],
-                              lq_prob_.A[k], lq_prob_.B[k]);
-        lq_prob_.b[k].setZero();
-        cost_.QuadraticizeStage(k, t_k, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
-                                lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k],
-                                lq_prob_.r[k]);
+        dynamics_.LinearizeAt(t_k, x_nom_[uk], u_nom_[uk], x_nom_[uk + 1],
+                              lq_prob_.A[uk], lq_prob_.B[uk]);
+        lq_prob_.b[uk].setZero();
+        cost_.QuadraticizeStage(k, t_k, x_nom_[uk], u_nom_[uk], lq_prob_.Q[uk],
+                                lq_prob_.R[uk], lq_prob_.P[uk], lq_prob_.q[uk],
+                                lq_prob_.r[uk]);
         if (force_al_step) {
           constraints_.AddAugmentedLagrangianStageQuad(
-              k, t_k, al_rho, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
-              lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k], lq_prob_.r[k]);
+              k, t_k, al_rho, x_nom_[uk], u_nom_[uk], lq_prob_.Q[uk],
+              lq_prob_.R[uk], lq_prob_.P[uk], lq_prob_.q[uk], lq_prob_.r[uk]);
         }
         if (force_xbox_al && k > 0) {
-          add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[k], lq_prob_.Q[k],
-                               lq_prob_.q[k]);
+          add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[uk],
+                               lq_prob_.Q[uk], lq_prob_.q[uk]);
         }
         if (has_u_bounds_) {
-          lq_prob_.du_lb[k].noalias() = u_lb_ - u_nom_[k];
-          lq_prob_.du_ub[k].noalias() = u_ub_ - u_nom_[k];
+          lq_prob_.du_lb[uk].noalias() = u_lb_ - u_nom_[uk];
+          lq_prob_.du_ub[uk].noalias() = u_ub_ - u_nom_[uk];
         }
         if (lq_prob_.has_x_bounds && k > 0) {
-          lq_prob_.dx_lb[k].noalias() = x_lb_ - x_nom_[k];
-          lq_prob_.dx_ub[k].noalias() = x_ub_ - x_nom_[k];
+          lq_prob_.dx_lb[uk].noalias() = x_lb_ - x_nom_[uk];
+          lq_prob_.dx_ub[uk].noalias() = x_ub_ - x_nom_[uk];
         }
       }
       const double t_N = t0 + static_cast<double>(horizon_) * dt_;
-      cost_.QuadraticizeTerminal(t_N, x_nom_[horizon_], lq_prob_.Q[horizon_],
-                                 lq_prob_.q[horizon_]);
+      cost_.QuadraticizeTerminal(t_N, x_nom_[h_sz], lq_prob_.Q[h_sz],
+                                 lq_prob_.q[h_sz]);
       if (force_al_step) {
         constraints_.AddAugmentedLagrangianTerminalQuad(
-            t_N, al_rho, x_nom_[horizon_], lq_prob_.Q[horizon_],
-            lq_prob_.q[horizon_]);
+            t_N, al_rho, x_nom_[h_sz], lq_prob_.Q[h_sz], lq_prob_.q[h_sz]);
       }
       if (force_xbox_al) {
-        add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[horizon_],
-                             lq_prob_.Q[horizon_], lq_prob_.q[horizon_]);
+        add_box_penalty_quad(std::max(1e3, al_rho), x_nom_[h_sz],
+                             lq_prob_.Q[h_sz], lq_prob_.q[h_sz]);
       }
       if (lq_prob_.has_x_bounds) {
-        lq_prob_.dx_lb[horizon_].noalias() = x_lb_ - x_nom_[horizon_];
-        lq_prob_.dx_ub[horizon_].noalias() = x_ub_ - x_nom_[horizon_];
+        lq_prob_.dx_lb[h_sz].noalias() = x_lb_ - x_nom_[h_sz];
+        lq_prob_.dx_ub[h_sz].noalias() = x_ub_ - x_nom_[h_sz];
       }
 
       if (has_nl && !force_al_step) {
@@ -938,7 +957,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       // lv_k and gain L_k. If Cholesky/QP fails (e.g. indefinite Hessian),
       // boost lm_reg by lm_factor.
       const double lm_cap =
-          (lq_prob_.has_x_bounds && !has_nl) ? 1.0 : opts_.lm_max;
+          (lq_prob_.has_x_bounds && !opts_.soft_x_bounds && !has_nl)
+              ? 1e-2
+              : opts_.lm_max;
       bool lq_ok = false;
       while (lm_reg <= lm_cap) {
         auto lq_opts = lq_solver_.options();
@@ -947,6 +968,10 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
           lq_ok = true;
           have_valid_qp = true;
+          break;
+        }
+        if (lq_solver_.last_hpipm_status() == 4 ||
+            (opts_.soft_x_bounds && lq_solver_.last_hpipm_status() == 1)) {
           break;
         }
         lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
@@ -960,26 +985,26 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           force_al_step = true;
           lq_prob_.has_general_constraints = false;
           for (int k = 0; k < horizon_; ++k) {
+            const auto uk = static_cast<std::size_t>(k);
             const double t_k = t0 + static_cast<double>(k) * dt_;
             constraints_.AddAugmentedLagrangianStageQuad(
-                k, t_k, al_rho, x_nom_[k], u_nom_[k], lq_prob_.Q[k],
-                lq_prob_.R[k], lq_prob_.P[k], lq_prob_.q[k], lq_prob_.r[k]);
+                k, t_k, al_rho, x_nom_[uk], u_nom_[uk], lq_prob_.Q[uk],
+                lq_prob_.R[uk], lq_prob_.P[uk], lq_prob_.q[uk], lq_prob_.r[uk]);
           }
           constraints_.AddAugmentedLagrangianTerminalQuad(
-              t_N, al_rho, x_nom_[horizon_], lq_prob_.Q[horizon_],
-              lq_prob_.q[horizon_]);
+              t_N, al_rho, x_nom_[h_sz], lq_prob_.Q[h_sz], lq_prob_.q[h_sz]);
         }
         if (lq_prob_.has_x_bounds) {
           force_xbox_al = true;
           used_xbox_al = true;
           lq_prob_.has_x_bounds = false;
-          const double rho_box = std::max(1e3, al_rho);
-          for (int k = 1; k < horizon_; ++k) {
+          const double rho_box = std::max(1e4, al_rho);
+          for (std::size_t k = 1; k < h_sz; ++k) {
             add_box_penalty_quad(rho_box, x_nom_[k], lq_prob_.Q[k],
                                  lq_prob_.q[k]);
           }
-          add_box_penalty_quad(rho_box, x_nom_[horizon_], lq_prob_.Q[horizon_],
-                               lq_prob_.q[horizon_]);
+          add_box_penalty_quad(rho_box, x_nom_[h_sz], lq_prob_.Q[h_sz],
+                               lq_prob_.q[h_sz]);
         }
         lm_reg = 0.0;
         while (lm_reg <= opts_.lm_max) {
@@ -1002,7 +1027,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       // Terminate early if the QP step norm ||du||_inf is already below
       // step_tolerance and all constraints are within tolerance.
       double max_du = 0.0;
-      for (int k = 0; k < horizon_; ++k) {
+      for (std::size_t k = 0; k < h_sz; ++k) {
         max_du = std::max(max_du, lq_sol_.du[k].lpNorm<Eigen::Infinity>());
       }
       res.final_step_norm = max_du;
@@ -1132,11 +1157,12 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
 
   // Export converged nominal trajectory and local LQR feedback gains L_k.
   for (int k = 0; k < horizon_; ++k) {
+    const auto uk = static_cast<std::size_t>(k);
     if (!have_valid_qp) {
-      lq_sol_.L[k].setZero();
+      lq_sol_.L[uk].setZero();
     }
-    policy.SetTimeStep(k, t0 + static_cast<double>(k) * dt_, x_nom_[k],
-                       u_nom_[k], lq_sol_.L[k]);
+    policy.SetTimeStep(k, t0 + static_cast<double>(k) * dt_, x_nom_[uk],
+                       u_nom_[uk], lq_sol_.L[uk]);
   }
   res.final_cost = cost_nom;
   res.max_constraint_violation = viol_nom;

@@ -57,7 +57,6 @@ struct Config {
   double ee_r = 0.032;
   double goal_x = 0.45;
   double goal_y = 0.22;
-  int mpc_max_iters = 3;
   int num_threads = 2;
 };
 
@@ -511,14 +510,10 @@ int main(int argc, char** argv) {
   x_nom.head(mj.nq()) = q0;
   cost.AddStageTerm(ct::CostTerm::Quadratic(Q_reg, R_reg, x_nom, u_grav));
 
-  // 3. Configure GnmsMPC with Panda torque bounds, Funnel globalization, and
-  // parallel mjd_transitionFD.
-  ct::GNMS::Options opts = ct::GNMS::Options::Mpc();
-  opts.max_iterations = cfg.mpc_max_iters;
+  // 3. Configure GnmsMPC (RTI + Panda torque bounds + parallel
+  // mjd_transitionFD).
+  ct::GNMS::Options opts = ct::GnmsMPC::DefaultOptions();
   opts.num_threads = cfg.num_threads;
-  opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
-                        ? ct::LQOCSolver::Backend::kHpipm
-                        : ct::LQOCSolver::Backend::kAuto;
   opts.lm_init = 1e-2;
 
   ct::GnmsMPC mpc(dyn, cost, cfg.horizon, cfg.dt, opts);

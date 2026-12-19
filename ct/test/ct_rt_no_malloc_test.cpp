@@ -216,11 +216,11 @@ TEST(RealtimeNoMallocTest, LqocSolverRiccatiAndHpipmZeroMalloc) {
 
   LQOCProblem prob;
   prob.Resize(nx, nu, N);
-  for (int k = 0; k <= N; ++k) {
+  for (std::size_t k = 0; k <= static_cast<std::size_t>(N); ++k) {
     prob.Q[k] = Matrix::Identity(nx, nx);
     prob.q[k].setConstant(0.1);
   }
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = Matrix::Identity(nx, nx);
     prob.A[k](0, 1) = 0.05;
     prob.B[k] = Vector::Unit(nx, 2);
@@ -248,11 +248,11 @@ TEST(RealtimeNoMallocTest, LqocSolverRiccatiAndHpipmZeroMalloc) {
   solver.SetOptions(hpipm_opts);
   prob.has_u_bounds = true;
   prob.has_x_bounds = true;
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.du_lb[k].setConstant(-0.3);
     prob.du_ub[k].setConstant(0.3);
   }
-  for (int k = 1; k <= N; ++k) {
+  for (std::size_t k = 1; k <= static_cast<std::size_t>(N); ++k) {
     prob.dx_lb[k].setConstant(-0.5);
     prob.dx_ub[k].setConstant(0.5);
   }
@@ -374,14 +374,14 @@ TEST(RealtimeNoMallocTest, HpipmStateAndGeneralConstraintsZeroMalloc) {
 
   LQOCProblem prob;
   prob.Resize(nx, nu, N, ng);
-  for (int k = 0; k <= N; ++k) {
+  for (std::size_t k = 0; k <= static_cast<std::size_t>(N); ++k) {
     prob.Q[k] = Matrix::Identity(nx, nx);
     prob.q[k].setConstant(0.05);
     prob.C[k].setOnes();
     prob.d_lb[k].setConstant(-0.8);
     prob.d_ub[k].setConstant(0.8);
   }
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = Matrix::Identity(nx, nx);
     prob.A[k](0, 1) = 0.05;
     prob.B[k] = Vector::Unit(nx, 1) * 0.05;
@@ -391,7 +391,7 @@ TEST(RealtimeNoMallocTest, HpipmStateAndGeneralConstraintsZeroMalloc) {
     prob.du_ub[k].setConstant(0.5);
     prob.D[k].setOnes();
   }
-  for (int k = 1; k <= N; ++k) {
+  for (std::size_t k = 1; k <= static_cast<std::size_t>(N); ++k) {
     prob.dx_lb[k].setConstant(-1.0);
     prob.dx_ub[k].setConstant(1.0);
   }
@@ -684,11 +684,12 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   cost.AddStageTerm(CostTerm::ControlBarrier(u_lb, u_ub, 4.0, 0.5, 0.2));
 
   // 1) GNMS with Funnel + SOC + Riccati RHS reuse
-  GNMS::Options g_opts = GNMS::Options::Mpc();
+  GNMS::Options g_opts = GNMS::Options::Offline();
+  g_opts.max_iterations = 10;
   g_opts.qp_backend = LQOCSolver::Backend::kRiccati;
   GNMS gnms(pend, cost, 15, dt, g_opts);
 
-  // 2) GnmsMPC (Mpc & MpcRti Prepare/Feedback) with trust box & HPIPM (or
+  // 2) GnmsMPC (Step & RTI Prepare/Feedback) with trust box & HPIPM (or
   // BoxRiccati)
   const bool has_hpipm = LQOCSolver::HasHpipmSupport();
   const auto qp_backend = has_hpipm ? LQOCSolver::Backend::kHpipm
@@ -700,7 +701,7 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   GnmsMPC mpc_ms(pend, cost, 15, dt, m_opts);
   mpc_ms.solver().SetInputBounds(u_lb, u_ub);
 
-  GNMS::Options rti_opts = GnmsMPC::DefaultRtiOptions();
+  GNMS::Options rti_opts = GnmsMPC::DefaultOptions();
   rti_opts.dx_trust_radius =
       has_hpipm ? 0.5 : std::numeric_limits<double>::infinity();
   rti_opts.qp_backend = qp_backend;
@@ -762,7 +763,8 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
   ILQR ilqr_box(pend, cost, 15, dt, i_box_opts);
   ilqr_box.SetInputBounds(u_lb, u_ub);
 
-  GNMS::Options g_box_opts = GNMS::Options::Mpc();
+  GNMS::Options g_box_opts = GNMS::Options::Offline();
+  g_box_opts.max_iterations = 10;
   g_box_opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
   GNMS gnms_box(pend, cost, 15, dt, g_box_opts);
   gnms_box.SetInputBounds(u_lb, u_ub);

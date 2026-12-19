@@ -26,7 +26,9 @@ struct Parameters {
   double izz = 3.0e-4;
   double cable_damping = 0.005;
   double gravity = 9.81;
-  double hover_thrust() const { return (m_quad + m_load) * gravity; }
+  [[nodiscard]] double hover_thrust() const {
+    return (m_quad + m_load) * gravity;
+  }
 };
 
 inline Eigen::Vector3d PayloadPosition(const ct::ConstVectorRef& x,
