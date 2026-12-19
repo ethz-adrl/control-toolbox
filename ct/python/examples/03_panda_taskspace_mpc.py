@@ -61,9 +61,8 @@ def main() -> None:
     cost.add_stage_term(reg)
     cost.add_terminal_term(reg)
 
-    # 3. Torque-bounded GnmsMPC
+    # 3. Torque-bounded GnmsMPC (RTI default; HPIPM active when bounds are set)
     opts = ct.GnmsMPC.default_options()
-    opts.max_iterations = 4
     mpc = ct.GnmsMPC(dyn, cost, HORIZON, DT, opts)
     mpc.set_input_bounds(-pin.effort_limits(), pin.effort_limits())
 

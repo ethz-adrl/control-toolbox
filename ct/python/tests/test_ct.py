@@ -509,7 +509,13 @@ def test_gnms_funnel_control_barrier_and_gnms_mpc():
         ct.CostTerm.control_barrier(np.array([-7.0]), np.array([7.0]), weight=5.0, margin=0.5, softness=0.25)
     )
 
-    for opts in (ct.GNMSOptions.mpc(), ct.GNMSOptions.mpc_rti()):
+    for use_globalization in (False, True):
+        opts = ct.GNMSOptions.mpc()
+        if use_globalization:
+            opts.globalization = ct.GNMSGlobalizationMode.FUNNEL
+            opts.max_iterations = 4
+            opts.max_soc_steps = 1
+            opts.line_search_max_evals = 4
         opts.dx_trust_radius = 0.8
         opts.qp_backend = (
             ct.LQOCBackend.HPIPM

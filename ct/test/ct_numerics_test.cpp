@@ -1363,10 +1363,15 @@ TEST(Phase4OptimalControlTest, GnmsFunnelSocTrustBoxAndGnmsMpcClosedLoop) {
   EXPECT_TRUE(res.converged);
   EXPECT_LE(res.final_defect_l1, 1e-6);
 
-  // GnmsMPC bounded multi-step mode + GnmsMPC RTI Prepare/Feedback mode.
+  // GnmsMPC globalized multi-step mode + GnmsMPC RTI Prepare/Feedback mode.
   for (bool use_rti : {false, true}) {
-    GNMS::Options m_opts =
-        use_rti ? GnmsMPC::DefaultRtiOptions() : GnmsMPC::DefaultOptions();
+    GNMS::Options m_opts = GnmsMPC::DefaultOptions();
+    if (!use_rti) {
+      m_opts.globalization = GNMS::GlobalizationMode::kFunnel;
+      m_opts.max_iterations = 4;
+      m_opts.max_soc_steps = 1;
+      m_opts.line_search_max_evals = 4;
+    }
     m_opts.qp_backend = qp_backend;
     GnmsMPC mpc(pend, cost, 25, dt, m_opts);
     mpc.solver().SetInputBounds(u_lb, u_ub);
@@ -2073,7 +2078,7 @@ TEST(Issue226CriticalTest, GnmsMpcPrepareFeedbackClosesLoopWithMeasurement) {
   CostModel cost = CostModel::Quadratic(Matrix::Identity(2, 2) * 2.0,
                                         Matrix::Identity(1, 1) * 0.05,
                                         Matrix::Identity(2, 2) * 5.0);
-  GnmsMPC mpc(lti, cost, 10, 0.1, GnmsMPC::DefaultRtiOptions());
+  GnmsMPC mpc(lti, cost, 10, 0.1, GnmsMPC::DefaultOptions());
   Vector u(1);
   (void)mpc.Prepare(0.0);
   Vector x_meas(2);
@@ -2572,7 +2577,7 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
   {
     CostModel zero_cost = CostModel::Quadratic(
         Matrix::Zero(1, 1), Matrix::Zero(1, 1), Matrix::Zero(1, 1));
-    GNMS::Options rti = GNMS::Options::MpcRti();
+    GNMS::Options rti = GNMS::Options::Mpc();
     GnmsMPC mpc(dyn, zero_cost, 10, 0.1, rti);
     Vector x0(1);
     x0 << 0.0;

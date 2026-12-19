@@ -1597,9 +1597,8 @@ NB_MODULE(_ct, m) {
       .def_static("offline", &ct::GNMS::Options::Offline,
                   "Preset configured for offline trajectory optimization.")
       .def_static("mpc", &ct::GNMS::Options::Mpc,
-                  "Preset configured for bounded multi-step online NMPC.")
-      .def_static("mpc_rti", &ct::GNMS::Options::MpcRti,
-                  "Preset configured for 1-iteration Real-Time Iteration MPC.")
+                  "Preset configured for Real-Time Iteration (RTI) MPC "
+                  "(globalization toggleable).")
       .def_rw("max_iterations", &ct::GNMS::Options::max_iterations)
       .def_rw("cost_tolerance", &ct::GNMS::Options::cost_tolerance)
       .def_rw("step_tolerance", &ct::GNMS::Options::step_tolerance)
@@ -1914,7 +1913,6 @@ NB_MODULE(_ct, m) {
       m, "GnmsMPC", nb::dynamic_attr(),
       "Real-time warm-started Model Predictive Controller wrapping GNMS.")
       .def_static("default_options", &ct::GnmsMPC::DefaultOptions)
-      .def_static("default_rti_options", &ct::GnmsMPC::DefaultRtiOptions)
       .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
                        nb::handle_t<ct::CostModel> cost_h, int horizon,
                        double dt) {
