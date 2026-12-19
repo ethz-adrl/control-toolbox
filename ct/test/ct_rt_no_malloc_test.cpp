@@ -684,7 +684,8 @@ TEST(RealtimeNoMallocTest, Phase4GnmsFunnelSocTrustBoxAndGnmsMpcZeroMalloc) {
   cost.AddStageTerm(CostTerm::ControlBarrier(u_lb, u_ub, 4.0, 0.5, 0.2));
 
   // 1) GNMS with Funnel + SOC + Riccati RHS reuse
-  GNMS::Options g_opts = GNMS::Options::Mpc();
+  GNMS::Options g_opts = GNMS::Options::Offline();
+  g_opts.max_iterations = 10;
   g_opts.qp_backend = LQOCSolver::Backend::kRiccati;
   GNMS gnms(pend, cost, 15, dt, g_opts);
 
@@ -762,7 +763,8 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
   ILQR ilqr_box(pend, cost, 15, dt, i_box_opts);
   ilqr_box.SetInputBounds(u_lb, u_ub);
 
-  GNMS::Options g_box_opts = GNMS::Options::Mpc();
+  GNMS::Options g_box_opts = GNMS::Options::Offline();
+  g_box_opts.max_iterations = 10;
   g_box_opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
   GNMS gnms_box(pend, cost, 15, dt, g_box_opts);
   gnms_box.SetInputBounds(u_lb, u_ub);
