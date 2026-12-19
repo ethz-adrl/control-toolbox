@@ -262,11 +262,12 @@ void So3LogAndLeftJacobianInv(const Matrix& R, Vector& r_out,
     const double comp = std::sqrt(diag);
     std::array<double, 3> ax = {0.0, 0.0, 0.0};
     if (comp > 1e-12) {
-      ax[max_i] = comp;
+      ax[static_cast<std::size_t>(max_i)] = comp;
       const double inv_2comp = 0.5 / comp;
       for (int j = 0; j < 3; ++j) {
         if (j != max_i) {
-          ax[j] = 0.5 * (R(max_i, j) + R(j, max_i)) * inv_2comp;
+          ax[static_cast<std::size_t>(j)] =
+              0.5 * (R(max_i, j) + R(j, max_i)) * inv_2comp;
         }
       }
       const double norm =

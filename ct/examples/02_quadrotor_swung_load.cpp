@@ -54,15 +54,15 @@ void WriteTrajectoryCsv(const std::string& path, double dt,
     throw std::runtime_error("Failed to open CSV output: " + path);
   }
   csv << "t,px,py,pz,phi,theta,psi,ax,ay,lx,ly,lz,fz,mx,my,mz\n";
-  const int N = static_cast<int>(ut.size());
-  for (int k = 0; k <= N; ++k) {
+  const std::size_t N = ut.size();
+  for (std::size_t k = 0; k <= N; ++k) {
     const Eigen::Vector3d pl = ql::PayloadPosition(xt[k], params);
     const ct::Vector& uk = (k < N) ? ut[k] : u_hover;
-    csv << std::setprecision(7) << k * dt << "," << xt[k](0) << "," << xt[k](1)
-        << "," << xt[k](2) << "," << xt[k](3) << "," << xt[k](4) << ","
-        << xt[k](5) << "," << xt[k](6) << "," << xt[k](7) << "," << pl(0) << ","
-        << pl(1) << "," << pl(2) << "," << uk(0) << "," << uk(1) << "," << uk(2)
-        << "," << uk(3) << "\n";
+    csv << std::setprecision(7) << static_cast<double>(k) * dt << ","
+        << xt[k](0) << "," << xt[k](1) << "," << xt[k](2) << "," << xt[k](3)
+        << "," << xt[k](4) << "," << xt[k](5) << "," << xt[k](6) << ","
+        << xt[k](7) << "," << pl(0) << "," << pl(1) << "," << pl(2) << ","
+        << uk(0) << "," << uk(1) << "," << uk(2) << "," << uk(3) << "\n";
   }
 }
 
@@ -128,8 +128,9 @@ int main(int argc, char** argv) {
 
   ct::GNMS gnms(dyn, cost, cfg.horizon, cfg.dt, opts);
   gnms.SetInputBounds(u_lb, u_ub);
-  gnms.SetInitialGuess(std::vector<ct::Vector>(cfg.horizon + 1, x0),
-                       std::vector<ct::Vector>(cfg.horizon, u_hover));
+  const auto h_sz = static_cast<std::size_t>(cfg.horizon);
+  gnms.SetInitialGuess(std::vector<ct::Vector>(h_sz + 1, x0),
+                       std::vector<ct::Vector>(h_sz, u_hover));
 
   // 4. Trajectory Optimization Solve
   ct::StateFeedbackPolicy policy(ql::kStateDim, ql::kControlDim, cfg.horizon);

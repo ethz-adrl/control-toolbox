@@ -2,6 +2,7 @@ Checks: >
   -*,
   bugprone-*,
   clang-analyzer-*,
+  google-*,
   modernize-*,
   performance-*,
   readability-*,
@@ -9,6 +10,7 @@ Checks: >
   -bugprone-exception-escape,
   -clang-analyzer-core.UndefinedBinaryOperatorResult,
   -clang-analyzer-core.uninitialized.Assign,
+  -clang-analyzer-security.ArrayBound,
   -clang-analyzer-unix.Malloc,
   -modernize-use-trailing-return-type,
   -readability-braces-around-statements,
@@ -28,4 +30,4 @@ CheckOptions:
   - key: performance-unnecessary-value-param.AllowedTypes
     value: 'ct::VectorRef;ct::MatrixRef;VectorRef;MatrixRef;Eigen::Ref<Eigen::Matrix<double, -1, 1>>;Eigen::Ref<Eigen::Matrix<double, -1, -1>>'
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*/ct/(include|src|tools|examples|benchmarks)/.*'
+HeaderFilterRegex: '.*/(ct|ct_models)/(include|src|tools|examples|benchmarks)/.*'

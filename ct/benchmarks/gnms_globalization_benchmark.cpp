@@ -1,6 +1,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdint>
 #include <iomanip>
 #include <iostream>
 #include <limits>
@@ -24,7 +25,7 @@ struct BenchResult {
   std::string mode;
   bool converged;
   int iters;
-  long long ode_evals;
+  std::int64_t ode_evals;
   double time_ms;
   double final_def;
   double final_cost;
@@ -46,7 +47,7 @@ int main() {
   auto run_suite = [&](const std::string& name, auto&& setup_fn,
                        bool expect_funnel_conv) {
     for (const auto& mc : modes) {
-      std::atomic<long long> evals{0};
+      std::atomic<std::int64_t> evals{0};
       ct::DiscreteDynamics dyn;
       ct::CostModel cost;
       int horizon = 0;
@@ -75,7 +76,7 @@ int main() {
   // 1. Cart-Pole Swing-Up
   run_suite(
       "Cart-Pole Swing-Up",
-      [kInf](std::atomic<long long>& cnt, ct::DiscreteDynamics& dyn,
+      [kInf](std::atomic<std::int64_t>& cnt, ct::DiscreteDynamics& dyn,
              ct::CostModel& cost, int& N, double& dt, ct::Vector& x0,
              ct::GNMS& gnms, const ModeCfg& mc) {
         N = 60;
@@ -116,8 +117,9 @@ int main() {
         cost.AddStageTerm(
             ct::CostTerm::StateBarrier(x_lb, x_ub, 50.0, 0.1, 0.05));
 
-        std::vector<ct::Vector> xi(N + 1, ct::Vector::Zero(4));
-        for (int k = 0; k <= N; ++k) {
+        const auto n_sz = static_cast<std::size_t>(N);
+        std::vector<ct::Vector> xi(n_sz + 1, ct::Vector::Zero(4));
+        for (std::size_t k = 0; k <= n_sz; ++k) {
           xi[k](1) = std::numbers::pi * static_cast<double>(k) / N;
         }
         auto opts = ct::GNMS::Options::Offline();
@@ -131,15 +133,15 @@ int main() {
         gnms.Configure(dyn, cost, N, dt, opts);
         gnms.SetInputBounds(ct::Vector::Constant(1, -12.0),
                             ct::Vector::Constant(1, 12.0));
-        gnms.SetInitialGuess(xi,
-                             std::vector<ct::Vector>(N, ct::Vector::Zero(1)));
+        gnms.SetInitialGuess(
+            xi, std::vector<ct::Vector>(n_sz, ct::Vector::Zero(1)));
       },
       true);
 
   // 2. Acrobot Swing-Up
   run_suite(
       "Acrobot Swing-Up",
-      [](std::atomic<long long>& cnt, ct::DiscreteDynamics& dyn,
+      [](std::atomic<std::int64_t>& cnt, ct::DiscreteDynamics& dyn,
          ct::CostModel& cost, int& N, double& dt, ct::Vector& x0,
          ct::GNMS& gnms, const ModeCfg& mc) {
         N = 80;
@@ -183,8 +185,9 @@ int main() {
         Qf.diagonal() << 150.0, 150.0, 30.0, 30.0;
         cost = ct::CostModel::Quadratic(Q, R, Qf, x_goal);
 
-        std::vector<ct::Vector> xi(N + 1, ct::Vector::Zero(4));
-        for (int k = 0; k <= N; ++k) {
+        const auto n_sz = static_cast<std::size_t>(N);
+        std::vector<ct::Vector> xi(n_sz + 1, ct::Vector::Zero(4));
+        for (std::size_t k = 0; k <= n_sz; ++k) {
           xi[k](0) = std::numbers::pi * static_cast<double>(k) / N;
         }
         auto opts = ct::GNMS::Options::Offline();
@@ -198,8 +201,8 @@ int main() {
         gnms.Configure(dyn, cost, N, dt, opts);
         gnms.SetInputBounds(ct::Vector::Constant(1, -10.0),
                             ct::Vector::Constant(1, 10.0));
-        gnms.SetInitialGuess(xi,
-                             std::vector<ct::Vector>(N, ct::Vector::Zero(1)));
+        gnms.SetInitialGuess(
+            xi, std::vector<ct::Vector>(n_sz, ct::Vector::Zero(1)));
       },
       true);
 
@@ -208,7 +211,7 @@ int main() {
   if (ct::LQOCSolver::HasHpipmSupport()) {
     run_suite(
         "Unicycle Obstacle",
-        [](std::atomic<long long>& cnt, ct::DiscreteDynamics& dyn,
+        [](std::atomic<std::int64_t>& cnt, ct::DiscreteDynamics& dyn,
            ct::CostModel& cost, int& N, double& dt, ct::Vector& x0,
            ct::GNMS& gnms, const ModeCfg& mc) {
           N = 50;
@@ -234,8 +237,9 @@ int main() {
           Qf.diagonal() << 100.0, 100.0, 40.0, 40.0;
           cost = ct::CostModel::Quadratic(Q, R, Qf, x_goal);
 
-          std::vector<ct::Vector> xi(N + 1, ct::Vector::Zero(4));
-          for (int k = 0; k <= N; ++k) {
+          const auto n_sz = static_cast<std::size_t>(N);
+          std::vector<ct::Vector> xi(n_sz + 1, ct::Vector::Zero(4));
+          for (std::size_t k = 0; k <= n_sz; ++k) {
             const double s = static_cast<double>(k) / N;
             xi[k](0) = 4.0 * s;
             xi[k](1) = 0.9 * std::sin(std::numbers::pi * s);
@@ -271,8 +275,8 @@ int main() {
                 C(0, 0) = 2.0 * (x(0) - 2.0);
                 C(0, 1) = 2.0 * (x(1) - 0.05);
               });
-          gnms.SetInitialGuess(xi,
-                               std::vector<ct::Vector>(N, ct::Vector::Zero(2)));
+          gnms.SetInitialGuess(
+              xi, std::vector<ct::Vector>(n_sz, ct::Vector::Zero(2)));
         },
         true);
   }
@@ -280,7 +284,7 @@ int main() {
   // 4. 2D Powered Rocket Soft Landing
   run_suite(
       "2D Rocket Landing",
-      [kInf](std::atomic<long long>& cnt, ct::DiscreteDynamics& dyn,
+      [kInf](std::atomic<std::int64_t>& cnt, ct::DiscreteDynamics& dyn,
              ct::CostModel& cost, int& N, double& dt, ct::Vector& x0,
              ct::GNMS& gnms, const ModeCfg& mc) {
         N = 50;
@@ -320,8 +324,9 @@ int main() {
         cost.AddStageTerm(
             ct::CostTerm::StateBarrier(x_lb, x_ub, 40.0, 0.1, 0.05));
 
-        std::vector<ct::Vector> xi(N + 1, ct::Vector::Zero(6));
-        for (int k = 0; k <= N; ++k) {
+        const auto n_sz = static_cast<std::size_t>(N);
+        std::vector<ct::Vector> xi(n_sz + 1, ct::Vector::Zero(6));
+        for (std::size_t k = 0; k <= n_sz; ++k) {
           xi[k] = (1.0 - static_cast<double>(k) / N) * x0;
         }
         auto opts = ct::GNMS::Options::Offline();
@@ -337,14 +342,14 @@ int main() {
         u_lb << 1.0, -3.5;
         u_ub << 22.0, 3.5;
         gnms.SetInputBounds(u_lb, u_ub);
-        gnms.SetInitialGuess(xi, std::vector<ct::Vector>(N, u_hov));
+        gnms.SetInitialGuess(xi, std::vector<ct::Vector>(n_sz, u_hov));
       },
       true);
 
   // 5. Quadrotor 180deg Reorient
   run_suite(
       "Quadrotor 180 Flip",
-      [](std::atomic<long long>& cnt, ct::DiscreteDynamics& dyn,
+      [](std::atomic<std::int64_t>& cnt, ct::DiscreteDynamics& dyn,
          ct::CostModel& cost, int& N, double& dt, ct::Vector& x0,
          ct::GNMS& gnms, const ModeCfg& mc) {
         N = 60;
@@ -389,8 +394,9 @@ int main() {
         cost.AddStageTerm(ct::CostTerm::ControlBarrier(u_soft_lb, u_soft_ub,
                                                        10.0, 0.05, 0.02));
 
-        std::vector<ct::Vector> xi(N + 1, ct::Vector::Zero(12));
-        for (int k = 0; k <= N; ++k) {
+        const auto n_sz = static_cast<std::size_t>(N);
+        std::vector<ct::Vector> xi(n_sz + 1, ct::Vector::Zero(12));
+        for (std::size_t k = 0; k <= n_sz; ++k) {
           xi[k] = (static_cast<double>(k) / N) * x_goal;
         }
         auto opts = ct::GNMS::Options::Offline();
@@ -406,7 +412,7 @@ int main() {
         u_lb << 0.5, -0.6, -0.6, -0.3;
         u_ub << 15.0, 0.6, 0.6, 0.3;
         gnms.SetInputBounds(u_lb, u_ub);
-        gnms.SetInitialGuess(xi, std::vector<ct::Vector>(N, u_hov));
+        gnms.SetInitialGuess(xi, std::vector<ct::Vector>(n_sz, u_hov));
       },
       true);
 
