@@ -216,11 +216,11 @@ TEST(RealtimeNoMallocTest, LqocSolverRiccatiAndHpipmZeroMalloc) {
 
   LQOCProblem prob;
   prob.Resize(nx, nu, N);
-  for (int k = 0; k <= N; ++k) {
+  for (std::size_t k = 0; k <= static_cast<std::size_t>(N); ++k) {
     prob.Q[k] = Matrix::Identity(nx, nx);
     prob.q[k].setConstant(0.1);
   }
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = Matrix::Identity(nx, nx);
     prob.A[k](0, 1) = 0.05;
     prob.B[k] = Vector::Unit(nx, 2);
@@ -248,11 +248,11 @@ TEST(RealtimeNoMallocTest, LqocSolverRiccatiAndHpipmZeroMalloc) {
   solver.SetOptions(hpipm_opts);
   prob.has_u_bounds = true;
   prob.has_x_bounds = true;
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.du_lb[k].setConstant(-0.3);
     prob.du_ub[k].setConstant(0.3);
   }
-  for (int k = 1; k <= N; ++k) {
+  for (std::size_t k = 1; k <= static_cast<std::size_t>(N); ++k) {
     prob.dx_lb[k].setConstant(-0.5);
     prob.dx_ub[k].setConstant(0.5);
   }
@@ -374,14 +374,14 @@ TEST(RealtimeNoMallocTest, HpipmStateAndGeneralConstraintsZeroMalloc) {
 
   LQOCProblem prob;
   prob.Resize(nx, nu, N, ng);
-  for (int k = 0; k <= N; ++k) {
+  for (std::size_t k = 0; k <= static_cast<std::size_t>(N); ++k) {
     prob.Q[k] = Matrix::Identity(nx, nx);
     prob.q[k].setConstant(0.05);
     prob.C[k].setOnes();
     prob.d_lb[k].setConstant(-0.8);
     prob.d_ub[k].setConstant(0.8);
   }
-  for (int k = 0; k < N; ++k) {
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
     prob.A[k] = Matrix::Identity(nx, nx);
     prob.A[k](0, 1) = 0.05;
     prob.B[k] = Vector::Unit(nx, 1) * 0.05;
@@ -391,7 +391,7 @@ TEST(RealtimeNoMallocTest, HpipmStateAndGeneralConstraintsZeroMalloc) {
     prob.du_ub[k].setConstant(0.5);
     prob.D[k].setOnes();
   }
-  for (int k = 1; k <= N; ++k) {
+  for (std::size_t k = 1; k <= static_cast<std::size_t>(N); ++k) {
     prob.dx_lb[k].setConstant(-1.0);
     prob.dx_ub[k].setConstant(1.0);
   }

@@ -116,10 +116,11 @@ void StateFeedbackPolicy::Resize(int nx, int nu, int num_steps) {
   nu_ = nu;
   num_steps_ = num_steps;
 
-  t_.assign(num_steps, 0.0);
-  x_ref_.assign(num_steps, Vector::Zero(nx));
-  u_ff_.assign(num_steps, Vector::Zero(nu));
-  K_.assign(num_steps, Matrix::Zero(nu, nx));
+  const auto steps = static_cast<std::size_t>(num_steps);
+  t_.assign(steps, 0.0);
+  x_ref_.assign(steps, Vector::Zero(nx));
+  u_ff_.assign(steps, Vector::Zero(nu));
+  K_.assign(steps, Matrix::Zero(nu, nx));
 
   dx_scratch_.resize(nx);
   x_ref_scratch_.resize(nx);
@@ -186,10 +187,11 @@ void StateFeedbackPolicy::SetTimeStep(int idx, double t,
   detail::CheckSize(x_ref, nx_, "x_ref");
   detail::CheckSize(u_ff, nu_, "u_ff");
   detail::CheckShape(K, nu_, nx_, "K");
-  t_[idx] = t;
-  x_ref_[idx] = x_ref;
-  u_ff_[idx] = u_ff;
-  K_[idx] = K;
+  const auto u_idx = static_cast<std::size_t>(idx);
+  t_[u_idx] = t;
+  x_ref_[u_idx] = x_ref;
+  u_ff_[u_idx] = u_ff;
+  K_[u_idx] = K;
 }
 
 void StateFeedbackPolicy::Evaluate(double t, const ConstVectorRef& x,

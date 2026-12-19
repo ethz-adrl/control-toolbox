@@ -1281,40 +1281,44 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
   for (const auto& sw : schedule.switches()) {
     validate_mode(sw.mode);
   }
-  for (int i = 0; i < num_modes; ++i) {
-    if (modes[i].nx() != nx || modes[i].nu() != nu) {
+  for (const auto& mode : modes) {
+    if (mode.nx() != nx || mode.nu() != nu) {
       throw std::invalid_argument(
           "Switched mode dimensions must match (nx, nu)");
     }
   }
 
-  return {
-      nx, nu,
-      [modes, schedule, num_modes](double t, const ConstVectorRef& x,
-                                   const ConstVectorRef& u, VectorRef x_next) {
-        if (!std::isfinite(t)) {
-          throw std::invalid_argument(
-              "Switched DiscreteDynamics time t must be finite");
-        }
-        const int idx = schedule.ModeAt(t);
-        if (idx < 0 || idx >= num_modes) {
-          throw std::out_of_range("Switched mode index out of range");
-        }
-        modes[static_cast<std::size_t>(idx)].Evaluate(t, x, u, x_next);
-      },
-      [modes, schedule, num_modes](double t, const ConstVectorRef& x,
-                                   const ConstVectorRef& u, MatrixRef A,
-                                   MatrixRef B) {
-        if (!std::isfinite(t)) {
-          throw std::invalid_argument(
-              "Switched DiscreteDynamics time t must be finite");
-        }
-        const int idx = schedule.ModeAt(t);
-        if (idx < 0 || idx >= num_modes) {
-          throw std::out_of_range("Switched mode index out of range");
-        }
-        modes[static_cast<std::size_t>(idx)].Linearize(t, x, u, A, B);
-      }};
+  const auto shared_modes =
+      std::make_shared<const std::vector<DiscreteDynamics>>(std::move(modes));
+  return {nx, nu,
+          [shared_modes, schedule, num_modes](double t, const ConstVectorRef& x,
+                                              const ConstVectorRef& u,
+                                              VectorRef x_next) {
+            if (!std::isfinite(t)) {
+              throw std::invalid_argument(
+                  "Switched DiscreteDynamics time t must be finite");
+            }
+            const int idx = schedule.ModeAt(t);
+            if (idx < 0 || idx >= num_modes) {
+              throw std::out_of_range("Switched mode index out of range");
+            }
+            (*shared_modes)[static_cast<std::size_t>(idx)].Evaluate(t, x, u,
+                                                                    x_next);
+          },
+          [shared_modes, schedule, num_modes](double t, const ConstVectorRef& x,
+                                              const ConstVectorRef& u,
+                                              MatrixRef A, MatrixRef B) {
+            if (!std::isfinite(t)) {
+              throw std::invalid_argument(
+                  "Switched DiscreteDynamics time t must be finite");
+            }
+            const int idx = schedule.ModeAt(t);
+            if (idx < 0 || idx >= num_modes) {
+              throw std::out_of_range("Switched mode index out of range");
+            }
+            (*shared_modes)[static_cast<std::size_t>(idx)].Linearize(t, x, u, A,
+                                                                     B);
+          }};
 }
 
 bool RK4Integrator::StepWithObserver(double t, double dt,
