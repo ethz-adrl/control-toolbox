@@ -14,13 +14,6 @@ All flagship examples follow a consistent, self-documenting structure (`Config` 
 
 <table>
   <tr>
-    <td align="center" colspan="2">
-      <a href="ct/examples/07_panda_gaze_mpc.cpp"><img src="docs/media/panda_gaze.gif" alt="Franka Panda Reactive Visual Gaze Tracking and Range Corridor" width="76%"/></a><br/>
-      <b>07 · Franka Panda Reactive Visual Gaze + Hard Range Corridor</b> (<a href="ct/examples/07_panda_gaze_mpc.cpp">C++</a>)<br/>
-      7-DOF arm · Causal <code>GnmsMPC</code> optical aiming on stochastic 3D target + HPIPM <code>[0.28, 0.44] m</code> corridor (<code>8.6 ms</code> med, <code>0.30°</code> RMS gaze)
-    </td>
-  </tr>
-  <tr>
     <td align="center" width="50%">
       <a href="ct/examples/06_mujoco_panda_push.cpp"><img src="docs/media/mujoco_panda_push.gif" alt="MuJoCo Panda URDF Tabletop Crate Push"/></a><br/>
       <b>06 · MuJoCo Panda Cluttered Tabletop Push</b> (<a href="ct/examples/06_mujoco_panda_push.cpp">C++</a>)<br/>
