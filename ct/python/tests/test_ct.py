@@ -1,3 +1,5 @@
+import threading
+
 import numpy as np
 import pytest
 
@@ -934,3 +936,107 @@ def test_feedforward_and_generic_gravity_comp():
         assert g_any.shape == (any_pin.nu,)
         any_cost = any_pin.create_gravity_comp_cost(np.eye(any_pin.nu), include_jacobian=True)
         assert any_cost.evaluate_stage(0.0, any_pin.neutral_state(), g_any) < 1e-12
+
+
+def test_ilqr_multithreaded_and_closed_loop_warmstart():
+    dt = 0.04
+    horizon = 60
+
+    # Upright inverted pendulum (open-loop unstable: exp(sqrt(9.81) * 2.4) > 1800)
+    ode = ct.compile_ode(
+        2,
+        1,
+        body="dx[0] = x[1]; dx[1] = 9.81 * sin(x[0]) - 0.05 * x[1] + u[0];",
+        auto_jacobian=True,
+    )
+    dyn = ode.as_discrete_dynamics(dt, substeps=2)
+    Q = np.diag([15.0, 1.5])
+    R = np.array([[0.05]])
+    Qf = np.diag([40.0, 4.0])
+    cost = ct.CostModel.quadratic(Q, R, Qf)
+
+    opts_bad = ct.ILQROptions()
+    opts_bad.num_threads = 0
+    with pytest.raises(ValueError):
+        ct.ILQR(dyn, cost, horizon, dt, opts_bad)
+
+    opts1 = ct.ILQROptions()
+    opts1.num_threads = 1
+    opts4 = ct.ILQROptions()
+    opts4.num_threads = 4
+    assert opts4.num_threads == 4
+
+    s1 = ct.ILQR(dyn, cost, horizon, dt, opts1)
+    s4 = ct.ILQR(dyn, cost, horizon, dt, opts4)
+    x0 = np.array([0.12, 0.0])
+    r1, _ = s1.solve(x0)
+    r4, _ = s4.solve(x0)
+    assert r1.converged and r4.converged
+    assert r1.iterations == r4.iterations
+    assert np.isclose(r1.final_cost, r4.final_cost, atol=1e-11)
+    assert np.max(np.abs(np.array(s1.x_trajectory) - np.array(s4.x_trajectory))) < 1e-10
+    assert np.max(np.abs(np.array(s1.u_trajectory) - np.array(s4.u_trajectory))) < 1e-10
+
+    # Shifted closed-loop warm start vs open-loop initial guess under state perturbation
+    x_shift_ref = np.array(s4.x_trajectory[1])
+    s4.shift_warm_start(1)
+    u_shifted_only = [u.copy() for u in s4.u_trajectory]
+    x_pert = x_shift_ref + np.array([0.25, -0.30])
+
+    opts_one = ct.ILQROptions()
+    opts_one.max_iterations = 1
+    opts_one.num_threads = 4
+    s4.set_options(opts_one)
+    res_cl, _ = s4.solve(x_pert, t0=dt)
+    assert res_cl.initial_cost < 15.0
+    assert np.linalg.norm(s4.x_trajectory[-1]) < 0.05
+
+    s_ol = ct.ILQR(dyn, cost, horizon, dt, opts_one)
+    s_ol.set_initial_guess(u_shifted_only)
+    res_ol, _ = s_ol.solve(x_pert, t0=dt)
+    assert res_ol.initial_cost > 100.0 * res_cl.initial_cost
+
+    # Multi-threaded MPC stabilizes perturbed unstable inverted pendulum
+    mpc_opts = ct.ILQROptions()
+    mpc_opts.max_iterations = 3
+    mpc_opts.num_threads = 4
+    mpc = ct.MPC(dyn, cost, horizon, dt, mpc_opts)
+    mpc.set_input_bounds(np.array([-15.0]), np.array([15.0]))
+    x = x0.copy()
+    for step in range(60):
+        if step in (10, 22):
+            x = x + np.array([0.22, -0.25])
+        u0, res_m = mpc.step(step * dt, x)
+        assert np.isfinite(res_m.final_cost)
+        x = dyn.evaluate(step * dt, x, u0)
+    assert np.linalg.norm(x) < 0.05
+
+    # Multi-threaded ILQR with Python callback cost verifies GIL safety & exception propagation
+    seen_tids = set()
+    tid_lock = threading.Lock()
+
+    def ref_cb(_t):
+        with tid_lock:
+            seen_tids.add(threading.get_ident())
+        return np.zeros(2), np.zeros(1)
+
+    py_cost = ct.CostModel.composite(2, 1)
+    py_cost.add_stage_term(ct.CostTerm.quadratic_time_varying(Q, R, ref_cb))
+    py_cost.add_terminal_term(ct.CostTerm.quadratic(Q, R, Qf=Qf))
+    s_py = ct.ILQR(dyn, py_cost, 16, dt, opts4)
+    r_py, _ = s_py.solve(np.array([0.1, 0.0]))
+    assert r_py.converged
+    assert len(seen_tids) > 1
+
+    def failing_step(t, x, u):
+        if t > 0.25:
+            raise ValueError("ilqr_py_worker_boom")
+        return x
+
+    bad_dyn = ct.DiscreteDynamics.from_callable(
+        2, 1, failing_step,
+        linearize_fn=lambda t, x, u: (_ for _ in ()).throw(ValueError("ilqr_py_worker_boom")) if t > 0.2 else (np.eye(2), np.zeros((2, 1))),
+    )
+    s_err = ct.ILQR(bad_dyn, cost, 10, 0.05, opts4)
+    with pytest.raises(ValueError, match="ilqr_py_worker_boom"):
+        s_err.solve(np.zeros(2))

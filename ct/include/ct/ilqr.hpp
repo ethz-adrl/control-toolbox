@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 #include "ct/constraints.hpp"
@@ -153,6 +154,7 @@ class ILQR {
     double al_rho_factor = 10.0;
     double al_rho_max = 1e6;
     int al_max_outer_iters = 6;
+    int num_threads = 1;
   };
 
   struct Result {
@@ -220,8 +222,14 @@ class ILQR {
   }
 
  private:
+  struct WorkerPool;
+
   void AllocateWorkspace();
   void ResizeConstraintWorkspace();
+  void RebuildWorkers();
+  void SyncWorkerCosts();
+  void RunParallel(int n_threads, void (*fn)(void*, int, int, int),
+                   void* ctx) const;
   double RolloutNominal(const ConstVectorRef& x0, double t0);
   double RolloutCandidate(const ConstVectorRef& x0, double t0, double alpha);
   double ComputeStateBoundViolation(const std::vector<Vector>& x_traj) const;
@@ -244,6 +252,11 @@ class ILQR {
   std::vector<Vector> x_try_;
   std::vector<Vector> u_try_;
   Vector dx_scratch_;
+
+  mutable std::vector<DiscreteDynamics> worker_dynamics_;
+  mutable std::vector<CostModel> worker_costs_;
+  mutable std::shared_ptr<WorkerPool> worker_pool_;
+  bool has_feedback_ = false;
 
   bool has_u_bounds_ = false;
   Vector u_lb_;

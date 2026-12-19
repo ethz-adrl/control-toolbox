@@ -1476,7 +1476,8 @@ NB_MODULE(_ct, m) {
       .def_rw("al_rho_init", &ct::ILQR::Options::al_rho_init)
       .def_rw("al_rho_factor", &ct::ILQR::Options::al_rho_factor)
       .def_rw("al_rho_max", &ct::ILQR::Options::al_rho_max)
-      .def_rw("al_max_outer_iters", &ct::ILQR::Options::al_max_outer_iters);
+      .def_rw("al_max_outer_iters", &ct::ILQR::Options::al_max_outer_iters)
+      .def_rw("num_threads", &ct::ILQR::Options::num_threads);
 
   nb::class_<ct::ILQR::Result>(
       m, "ILQRResult", "Convergence telemetry returned by ILQR and MPC.")

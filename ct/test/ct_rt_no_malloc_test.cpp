@@ -639,9 +639,11 @@ TEST(RealtimeNoMallocTest, Phase3GnmsAndConstrainedIlqrZeroMalloc) {
   Vector x0(2);
   x0 << 0.4, -0.2;
 
-  // Warm up once, then perturb x0 so timed solves execute inner iterations.
+  // Warm up once, reset guess so timed ILQR executes inner iterations, and
+  // perturb x0.
   (void)gnms.Solve(x0, p_gnms);
   (void)ilqr.Solve(x0, p_ilqr);
+  ilqr.SetConstantInitialGuess(Vector::Zero(1));
   x0(0) = -0.35;
   x0(1) = 0.25;
   GNMS::Result rg;
@@ -657,6 +659,74 @@ TEST(RealtimeNoMallocTest, Phase3GnmsAndConstrainedIlqrZeroMalloc) {
   EXPECT_TRUE(ri.converged);
   EXPECT_GT(rg.iterations, 0);
   EXPECT_GT(ri.iterations, 0);
+  EXPECT_EQ(allocs, 0);
+}
+
+TEST(RealtimeNoMallocTest, IlqrParallelAndClosedLoopWarmStartZeroMalloc) {
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = 9.81 * std::sin(x(0)) - 0.05 * x(1) + u(0);
+                    });
+  const double dt = 0.04;
+  DiscreteDynamics inv_pend = rk4.AsDiscreteDynamics(dt, 2);
+
+  Matrix Q = Matrix::Zero(2, 2);
+  Q.diagonal() << 12.0, 1.5;
+  Matrix R = Matrix::Identity(1, 1) * 0.05;
+  Matrix Qf = Matrix::Zero(2, 2);
+  Qf.diagonal() << 30.0, 3.0;
+  CostModel cost = CostModel::Composite(2, 1);
+  cost.AddStageTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2), Vector::Zero(1),
+                                        Matrix(), Qf));
+  cost.AddTerminalTerm(CostTerm::Quadratic(Q, R, Vector::Zero(2),
+                                           Vector::Zero(1), Matrix(), Qf));
+  Vector u_lb(1), u_ub(1);
+  u_lb << -12.0;
+  u_ub << 12.0;
+  cost.AddStageTerm(CostTerm::ControlBarrier(u_lb, u_ub, 2.0, 1.0, 0.3));
+
+  ILQR::Options opts1;
+  opts1.max_iterations = 8;
+  opts1.num_threads = 1;
+  opts1.qp_backend = LQOCSolver::Backend::kBoxRiccati;
+  ILQR ilqr1(inv_pend, cost, 24, dt, opts1);
+  ilqr1.SetInputBounds(u_lb, u_ub);
+
+  ILQR::Options opts4 = opts1;
+  opts4.num_threads = 4;
+  ILQR ilqr4(inv_pend, cost, 24, dt, opts4);
+  ilqr4.SetInputBounds(u_lb, u_ub);
+  MPC mpc4(inv_pend, cost, 24, dt, opts4);
+  mpc4.solver().SetInputBounds(u_lb, u_ub);
+
+  Vector x0(2), u0(1);
+  x0 << 0.15, 0.0;
+  StateFeedbackPolicy pol1(2, 1, 24), pol4(2, 1, 24);
+  (void)ilqr1.Solve(x0, pol1, 0.0);
+  (void)ilqr4.Solve(x0, pol4, 0.0);
+  (void)mpc4.Step(0.0, x0, u0);
+
+  Vector x_pert(2);
+  x_pert << 0.32, -0.25;
+  const Vector u_zero = Vector::Zero(1);
+  ILQR::Result r1, r4, rm;
+  int allocs = -1;
+  {
+    RealtimeNoMallocGuard guard;
+    ilqr1.ShiftWarmStart(1);
+    r1 = ilqr1.Solve(x_pert, pol1, dt);
+    ilqr4.ShiftWarmStart(1);
+    r4 = ilqr4.Solve(x_pert, pol4, dt);
+    rm = mpc4.Step(dt, x_pert, u0);
+    ilqr1.SetConstantInitialGuess(u_zero);
+    allocs = g_cpp_alloc_count;
+  }
+  EXPECT_TRUE(r1.converged);
+  EXPECT_TRUE(r4.converged);
+  EXPECT_TRUE(rm.converged);
+  EXPECT_NEAR(r1.final_cost, r4.final_cost, 1e-10);
   EXPECT_EQ(allocs, 0);
 }
 
