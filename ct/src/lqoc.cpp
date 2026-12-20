@@ -140,6 +140,37 @@ void FillBoundMasks(const Vector& lb_in, const Vector& ub_in, double cap,
     }
   }
 }
+
+// Packs only box-constrained components with at least one finite bound into
+// dense active arrays so unconstrained coordinates incur zero QP/slack
+// overhead. Zero heap allocations.
+int PackSparseBoxBounds(const ConstVectorRef& lb_in,
+                        const ConstVectorRef& ub_in, double cap,
+                        std::vector<int>& idx_out, Vector& lb_out,
+                        Vector& ub_out, Vector& lb_mask, Vector& ub_mask,
+                        bool* has_one_sided = nullptr) {
+  const int n = static_cast<int>(lb_in.size());
+  int nb = 0;
+  for (int i = 0; i < n; ++i) {
+    const double lo = lb_in(i);
+    const double hi = ub_in(i);
+    const bool has_lo = std::isfinite(lo) && lo > -cap;
+    const bool has_hi = std::isfinite(hi) && hi < cap;
+    if (!has_lo && !has_hi) {
+      continue;
+    }
+    idx_out[static_cast<std::size_t>(nb)] = i;
+    lb_out(nb) = has_lo ? lo : 0.0;
+    lb_mask(nb) = has_lo ? 1.0 : 0.0;
+    ub_out(nb) = has_hi ? hi : 0.0;
+    ub_mask(nb) = has_hi ? 1.0 : 0.0;
+    if (has_lo != has_hi && has_one_sided != nullptr) {
+      *has_one_sided = true;
+    }
+    ++nb;
+  }
+  return nb;
+}
 #endif
 
 }  // namespace
@@ -210,10 +241,6 @@ struct LQOCSolver::HpipmWorkspace {
   int N = 0;
   int ng = 0;
   int active_ng = 0;
-  bool active_u = false;
-  bool active_x = false;
-  bool active_g = false;
-  bool active_soft_x = false;
   bool allocated = false;
   bool has_warm_start = false;
 
@@ -234,8 +261,13 @@ struct LQOCSolver::HpipmWorkspace {
   std::vector<int> nbu_arr;
   std::vector<int> ng_arr;
   std::vector<int> ns_arr;
+  std::vector<int> nbx_req;
+  std::vector<int> nbu_req;
+  std::vector<int> ns_req;
   std::vector<std::vector<int>> idxbu;
   std::vector<std::vector<int>> idxbx;
+  std::vector<std::vector<int>> prev_idxbu;
+  std::vector<std::vector<int>> prev_idxbx;
   std::vector<std::vector<int>> idxs_rev;
   std::vector<Vector> Zl_buf;
   std::vector<Vector> Zu_buf;
@@ -341,15 +373,28 @@ struct LQOCSolver::HpipmWorkspace {
     ng_arr.assign(n_steps + 1, ng);
     ns_arr.assign(n_steps + 1, nx);
     ns_arr[0] = 0;
+    nbx_req = nbx_arr;
+    nbu_req = nbu_arr;
+    ns_req = ns_arr;
 
     idxbu.assign(n_steps + 1, std::vector<int>(static_cast<std::size_t>(nu)));
     idxbx.assign(n_steps + 1, std::vector<int>(static_cast<std::size_t>(nx)));
+    prev_idxbu.assign(n_steps + 1,
+                      std::vector<int>(static_cast<std::size_t>(nu)));
+    prev_idxbx.assign(n_steps + 1,
+                      std::vector<int>(static_cast<std::size_t>(nx)));
     idxs_rev.assign(
         n_steps + 1,
         std::vector<int>(static_cast<std::size_t>(nu + nx + ng), -1));
     for (std::size_t k = 0; k <= n_steps; ++k) {
-      for (int i = 0; i < nu; ++i) idxbu[k][static_cast<std::size_t>(i)] = i;
-      for (int i = 0; i < nx; ++i) idxbx[k][static_cast<std::size_t>(i)] = i;
+      for (int i = 0; i < nu; ++i) {
+        idxbu[k][static_cast<std::size_t>(i)] = i;
+        prev_idxbu[k][static_cast<std::size_t>(i)] = i;
+      }
+      for (int i = 0; i < nx; ++i) {
+        idxbx[k][static_cast<std::size_t>(i)] = i;
+        prev_idxbx[k][static_cast<std::size_t>(i)] = i;
+      }
     }
 
     Zl_buf.assign(n_steps + 1, Vector::Constant(nx, 1e3));
@@ -434,11 +479,6 @@ struct LQOCSolver::HpipmWorkspace {
     ws_ptr = align64(ws_mem, ws_cap);
     d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, ws_ptr);
 
-    active_u = true;
-    active_x = true;
-    active_g = (ng > 0);
-    active_soft_x = true;
-
     ric_S1.resize(nx, nx);
     ric_Lr0.resize(nu, nu);
     ric_Lr0_inv.resize(nu, nu);
@@ -469,33 +509,56 @@ struct LQOCSolver::HpipmWorkspace {
     allocated = true;
   }
 
-  // Rebinds HPIPM stage constraint counts (nbu, nbx, ng, ns) inside already
-  // pre-allocated aligned buffers so inactive bound dimensions cost zero in IPM
-  // with zero heap allocations.
-  void RebindActiveConstraintsInPlace(bool use_u, bool use_x, int use_g_ng,
-                                      bool use_soft_x) {
-    const bool use_g = use_g_ng > 0;
-    const bool next_soft = use_x && use_soft_x;
-    if (active_u == use_u && active_x == use_x && active_g == use_g &&
-        active_ng == use_g_ng && active_soft_x == next_soft) {
-      return;
-    }
-    active_u = use_u;
-    active_x = use_x;
-    active_g = use_g;
-    active_ng = use_g_ng;
-    active_soft_x = next_soft;
-
-    const int nbu_val = use_u ? nu : 0;
-    const int nbx_val = use_x ? nx : 0;
-    const int ng_val = use_g ? use_g_ng : 0;
-    const int ns_val = next_soft ? nx : 0;
+  // Rebinds HPIPM per-stage constraint counts (nbu, nbx, ng, ns) inside already
+  // pre-allocated aligned buffers so unconstrained or inactive bound dimensions
+  // cost zero in IPM with zero heap allocations.
+  void RebindActiveConstraintsInPlace(int use_g_ng) {
+    bool dim_changed = (active_ng != use_g_ng);
+    bool idx_changed = false;
     for (int k = 0; k <= N; ++k) {
       const auto uk = static_cast<std::size_t>(k);
-      nbu_arr[uk] = (k < N) ? nbu_val : 0;
-      nbx_arr[uk] = (k > 0) ? nbx_val : 0;
-      ng_arr[uk] = ng_val;
-      ns_arr[uk] = (k > 0) ? ns_val : 0;
+      if (nbu_arr[uk] != nbu_req[uk] || nbx_arr[uk] != nbx_req[uk] ||
+          ns_arr[uk] != ns_req[uk]) {
+        dim_changed = true;
+        break;
+      }
+      for (int j = 0; j < nbu_req[uk]; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (prev_idxbu[uk][uj] != idxbu[uk][uj]) {
+          idx_changed = true;
+          prev_idxbu[uk][uj] = idxbu[uk][uj];
+        }
+      }
+      for (int j = 0; j < nbx_req[uk]; ++j) {
+        const auto uj = static_cast<std::size_t>(j);
+        if (prev_idxbx[uk][uj] != idxbx[uk][uj]) {
+          idx_changed = true;
+          prev_idxbx[uk][uj] = idxbx[uk][uj];
+        }
+      }
+    }
+    if (idx_changed) {
+      has_warm_start = false;
+    }
+    if (!dim_changed) {
+      return;
+    }
+    active_ng = use_g_ng;
+
+    for (int k = 0; k <= N; ++k) {
+      const auto uk = static_cast<std::size_t>(k);
+      nbu_arr[uk] = (k < N) ? nbu_req[uk] : 0;
+      nbx_arr[uk] = (k > 0) ? nbx_req[uk] : 0;
+      ng_arr[uk] = use_g_ng;
+      ns_arr[uk] = (k > 0) ? ns_req[uk] : 0;
+      for (int j = 0; j < nbu_arr[uk]; ++j) {
+        prev_idxbu[uk][static_cast<std::size_t>(j)] =
+            idxbu[uk][static_cast<std::size_t>(j)];
+      }
+      for (int j = 0; j < nbx_arr[uk]; ++j) {
+        prev_idxbx[uk][static_cast<std::size_t>(j)] =
+            idxbx[uk][static_cast<std::size_t>(j)];
+      }
     }
 
     d_ocp_qp_dim_create(N, &dim, dim_ptr);
@@ -529,8 +592,8 @@ LQOCSolver& LQOCSolver::operator=(LQOCSolver&&) noexcept = default;
 void LQOCSolver::SetOptions(const Options& opts) {
   if (!(opts.x_slack_l1 >= 0.0) || !std::isfinite(opts.x_slack_l1) ||
       !(opts.x_slack_l2 >= 0.0) || !std::isfinite(opts.x_slack_l2) ||
-      opts.hpipm_max_iter <= 0 || !(opts.hpipm_tol > 0.0) ||
-      !std::isfinite(opts.hpipm_tol)) {
+      opts.max_iterations <= 0 || !(opts.tolerance > 0.0) ||
+      !std::isfinite(opts.tolerance)) {
     throw std::invalid_argument("Invalid LQOCSolver options");
   }
   opts_ = opts;
@@ -718,7 +781,7 @@ void LQOCSolver::ShiftWarmStart(int shift_steps) {
       d_ocp_qp_sol_get_lam_us(k, &w.qp_sol, w.shift_lam_us[uk].data());
     }
   }
-  if (w.ng > 0 && w.active_g) {
+  if (w.ng > 0 && w.active_ng > 0) {
     for (int k = 0; k <= N; ++k) {
       const auto uk = static_cast<std::size_t>(k);
       d_ocp_qp_sol_get_lam_lg(k, &w.qp_sol, w.shift_lg[uk].data());
@@ -738,8 +801,13 @@ void LQOCSolver::ShiftWarmStart(int shift_steps) {
     }
     d_ocp_qp_sol_set_pi(k, w.shift_pi[src_k].data(), &w.qp_sol);
     if (w.nbu_arr[uk] > 0) {
-      d_ocp_qp_sol_set_lam_lbu(k, w.shift_lbu[src_k].data(), &w.qp_sol);
-      d_ocp_qp_sol_set_lam_ubu(k, w.shift_ubu[src_k].data(), &w.qp_sol);
+      if (w.nbu_arr[src_k] == w.nbu_arr[uk]) {
+        d_ocp_qp_sol_set_lam_lbu(k, w.shift_lbu[src_k].data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ubu(k, w.shift_ubu[src_k].data(), &w.qp_sol);
+      } else {
+        d_ocp_qp_sol_set_lam_lbu(k, tmp_nu_.data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ubu(k, tmp_nu_.data(), &w.qp_sol);
+      }
     }
   }
   for (int k = 1; k <= N; ++k) {
@@ -751,17 +819,29 @@ void LQOCSolver::ShiftWarmStart(int shift_steps) {
       d_ocp_qp_sol_set_x(k, tmp_nx_.data(), &w.qp_sol);
     }
     if (w.nbx_arr[uk] > 0) {
-      d_ocp_qp_sol_set_lam_lbx(k, w.shift_lbx[src_k].data(), &w.qp_sol);
-      d_ocp_qp_sol_set_lam_ubx(k, w.shift_ubx[src_k].data(), &w.qp_sol);
+      if (w.nbx_arr[src_k] == w.nbx_arr[uk]) {
+        d_ocp_qp_sol_set_lam_lbx(k, w.shift_lbx[src_k].data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ubx(k, w.shift_ubx[src_k].data(), &w.qp_sol);
+      } else {
+        d_ocp_qp_sol_set_lam_lbx(k, tmp_nx_.data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ubx(k, tmp_nx_.data(), &w.qp_sol);
+      }
     }
     if (w.ns_arr[uk] > 0) {
-      d_ocp_qp_sol_set_sl(k, w.shift_sl[src_k].data(), &w.qp_sol);
-      d_ocp_qp_sol_set_su(k, w.shift_su[src_k].data(), &w.qp_sol);
-      d_ocp_qp_sol_set_lam_ls(k, w.shift_lam_ls[src_k].data(), &w.qp_sol);
-      d_ocp_qp_sol_set_lam_us(k, w.shift_lam_us[src_k].data(), &w.qp_sol);
+      if (w.ns_arr[src_k] == w.ns_arr[uk]) {
+        d_ocp_qp_sol_set_sl(k, w.shift_sl[src_k].data(), &w.qp_sol);
+        d_ocp_qp_sol_set_su(k, w.shift_su[src_k].data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ls(k, w.shift_lam_ls[src_k].data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_us(k, w.shift_lam_us[src_k].data(), &w.qp_sol);
+      } else {
+        d_ocp_qp_sol_set_sl(k, tmp_nx_.data(), &w.qp_sol);
+        d_ocp_qp_sol_set_su(k, tmp_nx_.data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_ls(k, tmp_nx_.data(), &w.qp_sol);
+        d_ocp_qp_sol_set_lam_us(k, tmp_nx_.data(), &w.qp_sol);
+      }
     }
   }
-  if (w.ng > 0 && w.active_g && w.active_ng > 0) {
+  if (w.ng > 0 && w.active_ng > 0) {
     for (int k = 0; k < N; ++k) {
       const auto src_k = static_cast<std::size_t>(std::min(k + s, N - 1));
       if (k + s < N) {
@@ -1081,7 +1161,7 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
   }
 
   const double reg = opts_.regularization;
-  const double kkt_tol = std::clamp(opts_.hpipm_tol, 1e-10, 1e-5);
+  const double kkt_tol = std::clamp(opts_.tolerance, 1e-10, 1e-5);
 
   auto equality_riccati_pass =
       [&](const std::vector<Vector>* fixed_u_src) -> bool {
@@ -1528,11 +1608,36 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
         "freeze_allocations=true");
   }
   w.Resize(nx, nu, N, ng);
-  w.RebindActiveConstraintsInPlace(p.has_u_bounds, p.has_x_bounds, ng,
-                                   opts_.soft_x_bounds);
   const auto n_steps = static_cast<std::size_t>(N);
   const double cap = opts_.inf_bound_threshold;
   const bool use_reg = opts_.regularization > 0.0;
+
+  bool has_any_soft_x = false;
+  bool has_one_sided_soft_x = false;
+  for (std::size_t k = 0; k <= n_steps; ++k) {
+    if (k < n_steps && p.has_u_bounds) {
+      w.nbu_req[k] = PackSparseBoxBounds(p.du_lb[k], p.du_ub[k], cap,
+                                         w.idxbu[k], w.lbu_buf[k], w.ubu_buf[k],
+                                         w.lbu_mask[k], w.ubu_mask[k]);
+    } else {
+      w.nbu_req[k] = 0;
+    }
+    if (k > 0 && p.has_x_bounds) {
+      bool stage_one_sided = false;
+      w.nbx_req[k] = PackSparseBoxBounds(
+          p.dx_lb[k], p.dx_ub[k], cap, w.idxbx[k], w.lbx_buf[k], w.ubx_buf[k],
+          w.lbx_mask[k], w.ubx_mask[k], &stage_one_sided);
+      w.ns_req[k] = opts_.soft_x_bounds ? w.nbx_req[k] : 0;
+      if (w.ns_req[k] > 0) {
+        has_any_soft_x = true;
+        has_one_sided_soft_x = has_one_sided_soft_x || stage_one_sided;
+      }
+    } else {
+      w.nbx_req[k] = 0;
+      w.ns_req[k] = 0;
+    }
+  }
+  w.RebindActiveConstraintsInPlace(ng);
 
   for (std::size_t k = 0; k < n_steps; ++k) {
     w.A_ptrs[k] = const_cast<double*>(p.A[k].data());
@@ -1552,10 +1657,8 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     w.q_ptrs[k] = const_cast<double*>(p.q[k].data());
     w.r_ptrs[k] = const_cast<double*>(p.r[k].data());
 
-    if (p.has_u_bounds) {
+    if (w.nbu_arr[k] > 0) {
       w.idxbu_ptrs[k] = w.idxbu[k].data();
-      FillBoundMasks(p.du_lb[k], p.du_ub[k], cap, w.lbu_buf[k], w.ubu_buf[k],
-                     w.lbu_mask[k], w.ubu_mask[k]);
       w.lbu_ptrs[k] = w.lbu_buf[k].data();
       w.ubu_ptrs[k] = w.ubu_buf[k].data();
     }
@@ -1567,16 +1670,18 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   w.S_ptrs[n_steps] = nullptr;
   w.r_ptrs[n_steps] = nullptr;
 
-  if (p.has_x_bounds) {
-    w.idxbx_ptrs[0] = nullptr;
-    w.lbx_ptrs[0] = nullptr;
-    w.ubx_ptrs[0] = nullptr;
-    for (std::size_t k = 1; k <= n_steps; ++k) {
+  w.idxbx_ptrs[0] = nullptr;
+  w.lbx_ptrs[0] = nullptr;
+  w.ubx_ptrs[0] = nullptr;
+  for (std::size_t k = 1; k <= n_steps; ++k) {
+    if (w.nbx_arr[k] > 0) {
       w.idxbx_ptrs[k] = w.idxbx[k].data();
-      FillBoundMasks(p.dx_lb[k], p.dx_ub[k], cap, w.lbx_buf[k], w.ubx_buf[k],
-                     w.lbx_mask[k], w.ubx_mask[k]);
       w.lbx_ptrs[k] = w.lbx_buf[k].data();
       w.ubx_ptrs[k] = w.ubx_buf[k].data();
+    } else {
+      w.idxbx_ptrs[k] = nullptr;
+      w.lbx_ptrs[k] = nullptr;
+      w.ubx_ptrs[k] = nullptr;
     }
   }
 
@@ -1667,11 +1772,18 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     }
   }
 
-  int iter_max = opts_.hpipm_max_iter;
-  double tol = opts_.hpipm_tol;
+  int iter_max = opts_.max_iterations;
+  double tol = opts_.tolerance;
   double reg_prim = 1e-12;
   int ric_alg = 0;
-  int warm_start = (opts_.hpipm_warm_start && w.has_warm_start) ? 1 : 0;
+  int warm_start = (opts_.warm_start && w.has_warm_start) ? 1 : 0;
+  // When all active soft-slacked state bounds are two-sided (zero masked box
+  // rows), use HPIPM's slack-aware initialization scheme (`var_init_scheme=1`)
+  // and unit initial barrier (`mu0=1.0`) to eliminate the ~15-iteration
+  // soft-slack warmup transient; keep `var_init_scheme=0` whenever one-sided
+  // masked bounds are present.
+  int var_init_scheme = (has_any_soft_x && !has_one_sided_soft_x) ? 1 : 0;
+  double mu0 = (var_init_scheme == 1) ? 1.0 : 10.0;
   d_ocp_qp_ipm_arg_set_iter_max(&iter_max, &w.arg);
   d_ocp_qp_ipm_arg_set_tol_stat(&tol, &w.arg);
   d_ocp_qp_ipm_arg_set_tol_eq(&tol, &w.arg);
@@ -1680,11 +1792,13 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   d_ocp_qp_ipm_arg_set_reg_prim(&reg_prim, &w.arg);
   d_ocp_qp_ipm_arg_set_ric_alg(&ric_alg, &w.arg);
   d_ocp_qp_ipm_arg_set_warm_start(&warm_start, &w.arg);
+  d_ocp_qp_ipm_arg_set_var_init_scheme(&var_init_scheme, &w.arg);
+  d_ocp_qp_ipm_arg_set_mu0(&mu0, &w.arg);
 
   d_ocp_qp_ipm_solve(&w.qp, &w.qp_sol, &w.arg, &w.ws);
   int status = 0;
   d_ocp_qp_ipm_get_status(&w.ws, &status);
-  if (warm_start > 0 && status != 0 && status != 4) {
+  if (!opts_.fixed_budget && warm_start > 0 && status != 0 && status != 4) {
     int cold = 0;
     d_ocp_qp_ipm_arg_set_warm_start(&cold, &w.arg);
     d_ocp_qp_ipm_solve(&w.qp, &w.qp_sol, &w.arg, &w.ws);
@@ -1694,8 +1808,9 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   d_ocp_qp_ipm_get_iter(&w.ws, &ipm_iters);
   last_hpipm_iters_ = ipm_iters;
   last_hpipm_status_ = status;
+  const bool accept_max_iter = opts_.fixed_budget && status == 1;
   w.has_warm_start = (status == 0);
-  if (status != 0) {
+  if (status != 0 && !accept_max_iter) {
     return false;
   }
 
@@ -1724,6 +1839,10 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   // P_1 A_0).
   if (N >= 1) {
     d_ocp_qp_ipm_get_ric_Lr(&w.qp, &w.arg, &w.ws, 0, w.ric_Lr0.data());
+    if (accept_max_iter &&
+        !(w.ric_Lr0.diagonal().array().abs() > 1e-12).all()) {
+      return false;
+    }
     w.ric_Lr0_inv = w.I_nu;
     w.ric_Lr0.triangularView<Eigen::Lower>().solveInPlace(w.ric_Lr0_inv);
     w.ric_Lr0_inv_T = w.ric_Lr0_inv.transpose();
@@ -1757,6 +1876,16 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
 
     w.ric_tmp.noalias() = w.ric_Lr0_inv * w.ric_G0;
     sol.L[0].noalias() = -w.ric_Lr0_inv_T * w.ric_tmp;
+  }
+
+  if (accept_max_iter) {
+    for (int k = 0; k < N; ++k) {
+      const auto uk = static_cast<std::size_t>(k);
+      if (!sol.du[uk].allFinite() || !sol.dx[uk + 1].allFinite() ||
+          !sol.lv[uk].allFinite() || !sol.L[uk].allFinite()) {
+        return false;
+      }
+    }
   }
 
   sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);

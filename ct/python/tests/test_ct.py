@@ -624,17 +624,17 @@ def test_box_riccati_and_hpipm_warm_start_ilqr_and_gnms():
         backends.append(ct.LQOCBackend.HPIPM)
     ref_cost = None
     for backend in backends:
-        i_opts = ct.ILQROptions()
+        i_opts = ct.SolverOptions.offline()
         i_opts.qp_backend = backend
-        i_opts.hpipm_warm_start = True
+        i_opts.qp_warm_start = True
         ilqr = ct.ILQR(dyn, cost, 30, dt, i_opts)
         ilqr.set_input_bounds(u_lb, u_ub)
         ri, _ = ilqr.solve(x0)
         assert ri.converged
 
-        g_opts = ct.GNMSOptions.offline()
+        g_opts = ct.SolverOptions.offline()
         g_opts.qp_backend = backend
-        g_opts.hpipm_warm_start = True
+        g_opts.qp_warm_start = True
         gnms = ct.GNMS(dyn, cost, 30, dt, g_opts)
         gnms.set_input_bounds(u_lb, u_ub)
         rg, _ = gnms.solve(x0)
@@ -1081,6 +1081,78 @@ def test_soft_x_bounds_and_infeasible_qp_recovery():
     assert ok_soft is True
     assert abs(float(sol_soft.du[0][0]) - 1.0) < 1e-3
 
-    # Verify MPC presets enable soft_x_bounds by default
-    assert ct.GNMSOptions.mpc().soft_x_bounds is True
+    # Verify unified SolverOptions presets, aliases, derived scenarios & fluent modifiers
+    assert ct.ILQROptions is ct.SolverOptions
+    assert ct.GNMSOptions is ct.SolverOptions
+    assert ct.SolverOptions().qp_fixed_budget is False
+    assert ct.SolverOptions.offline().qp_fixed_budget is False
+    assert ct.SolverOptions.mpc().soft_x_bounds is True
+    assert ct.SolverOptions.mpc().qp_fixed_budget is True
     assert ct.MPC.default_options().soft_x_bounds is True
+    assert ct.MPC.default_options().qp_fixed_budget is True
+    assert ct.GnmsMPC.default_options().qp_fixed_budget is True
+    assert ct.GnmsMPC.default_options().max_iterations == ct.MPC.default_options().max_iterations
+
+    glob_opts = ct.SolverOptions.mpc_globalized()
+    assert glob_opts.max_iterations == 5
+    assert glob_opts.globalization == ct.GlobalizationMode.FUNNEL
+    assert glob_opts.qp_fixed_budget is True
+
+    box_opts = ct.SolverOptions.mpc_box()
+    assert box_opts.qp_backend == ct.LQOCBackend.BoxRiccati
+    assert box_opts.soft_x_bounds is False
+    assert box_opts.qp_fixed_budget is True
+
+    mod_opts = (
+        ct.SolverOptions.mpc()
+        .with_max_iterations(4)
+        .with_num_threads(2)
+        .with_qp_budget(False, 40, 1e-6)
+    )
+    assert mod_opts.max_iterations == 4
+    assert mod_opts.num_threads == 2
+    assert mod_opts.qp_fixed_budget is False
+    assert mod_opts.qp_max_iterations == 40
+
+    lqoc_opts = ct.LQOCOptions()
+    assert lqoc_opts.fixed_budget is False
+    lqoc_opts.fixed_budget = True
+    assert lqoc_opts.fixed_budget is True
+
+
+def test_sparse_state_bounds_mpc():
+    if not ct.LQOCSolver.has_hpipm_support():
+        pytest.skip("HPIPM not compiled")
+    nx, nu, horizon, dt = 6, 2, 12, 0.04
+
+    def step_fn(t, x, u):
+        xn = x.copy()
+        xn[0] += dt * x[1] + 0.02 * dt * u[0]
+        xn[1] += dt * (-0.3 * np.sin(x[0]) - 0.1 * x[1] + u[0])
+        xn[2] += dt * x[3]
+        xn[3] += dt * (-0.2 * x[2] - 0.1 * x[3] + u[1])
+        xn[4] += dt * (0.2 * x[5] - 0.1 * x[4])
+        xn[5] += dt * (-0.1 * x[5] + 0.5 * u[1])
+        return xn
+
+    dyn = ct.DiscreteDynamics.from_callable(nx, nu, step_fn)
+    cost = ct.CostModel.quadratic(
+        Q=np.eye(nx) * 2.0,
+        R=np.eye(nu) * 0.1,
+        Qf=np.eye(nx) * 5.0,
+    )
+    mpc = ct.GnmsMPC(dyn, cost, horizon, dt, ct.SolverOptions.mpc())
+    mpc.solver.set_input_bounds(np.array([-1.5, -1.5]), np.array([1.5, 1.5]))
+    # Only constrain 2 of 6 state coordinates; leave remaining 4 infinite.
+    mpc.solver.set_state_bounds(
+        np.array([-0.4, -np.inf, -np.inf, -np.inf, -np.inf, -0.5]),
+        np.array([0.4, np.inf, np.inf, np.inf, np.inf, 0.5]),
+    )
+
+    x = np.array([0.5, 0.0, -0.2, 0.0, 0.1, 0.0])
+    mpc.reset_trajectory(x, [np.zeros(nu)] * horizon, 0.0)
+    for k in range(8):
+        u, res = mpc.step(k * dt, x)
+        assert np.isfinite(res.final_cost)
+        assert np.all(np.abs(u) <= 1.5 + 1e-9)
+        x = step_fn(k * dt, x, u)

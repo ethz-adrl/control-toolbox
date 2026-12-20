@@ -166,6 +166,7 @@ set(CT_SOURCES
   src/lqoc.cpp
   src/lqr.cpp
   src/mpc.cpp
+  src/options.cpp
 )
 
 add_library(ct ${CT_SOURCES})

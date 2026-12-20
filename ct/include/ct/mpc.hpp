@@ -9,7 +9,9 @@ namespace ct {
 /// automatic warm-start shifting and zero runtime heap allocation.
 class MPC {
  public:
-  [[nodiscard]] static ILQR::Options DefaultOptions();
+  using Options = SolverOptions;
+
+  [[nodiscard]] static Options DefaultOptions();
 
   MPC() = default;
   MPC(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt);
@@ -45,9 +47,9 @@ class MPC {
 /// heap allocation (single- or multi-threaded).
 class GnmsMPC {
  public:
-  [[nodiscard]] static GNMS::Options DefaultOptions() {
-    return GNMS::Options::Mpc();
-  }
+  using Options = SolverOptions;
+
+  [[nodiscard]] static Options DefaultOptions() { return SolverOptions::Mpc(); }
 
   GnmsMPC() = default;
   GnmsMPC(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt);

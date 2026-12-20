@@ -9,6 +9,7 @@
 #include "ct/cost.hpp"
 #include "ct/dynamics.hpp"
 #include "ct/lqoc.hpp"
+#include "ct/options.hpp"
 #include "ct/types.hpp"
 
 namespace ct {
@@ -133,32 +134,11 @@ class CostModel {
 
 /// Iterative Linear-Quadratic Regulator (iLQR) with closed-loop forward
 /// rollout, backtracking line search, Levenberg-Marquardt damping, and optional
-/// input/state box bounds via HPIPM. Pre-allocates all workspace memory.
+/// BoxRiccati / HPIPM box and general constraints. Pre-allocates all workspace
+/// memory.
 class ILQR {
  public:
-  struct Options {
-    int max_iterations = 50;
-    double cost_tolerance = 1e-6;
-    double step_tolerance = 1e-6;
-    double line_search_min_alpha = 1e-4;
-    double line_search_decay = 0.5;
-    double lm_init = 1e-6;
-    double lm_factor = 10.0;
-    double lm_max = 1e6;
-    LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
-    int hpipm_max_iter = 100;
-    double hpipm_tol = 1e-8;
-    bool hpipm_warm_start = true;
-    bool soft_x_bounds = false;
-    double x_slack_l1 = 1e4;
-    double x_slack_l2 = 1e3;
-    double constraint_tolerance = 1e-4;
-    double al_rho_init = 10.0;
-    double al_rho_factor = 10.0;
-    double al_rho_max = 1e6;
-    int al_max_outer_iters = 6;
-    int num_threads = 1;
-  };
+  using Options = SolverOptions;
 
   struct Result {
     bool converged = false;

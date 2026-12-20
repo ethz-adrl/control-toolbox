@@ -158,7 +158,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 40;
     opts.cost_tolerance = 1e-7;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::ILQR ilqr(dyn, cost, kN, kDt, opts);
     ilqr.SetConstantInitialGuess(u_hover);
     if (bounded) {
@@ -192,7 +192,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 8;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::MPC mpc(dyn, cost, kH, kDt, opts);
     if (bounded) {
       mpc.solver().SetInputBounds(u_lb, u_ub);
@@ -248,7 +248,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 40;
     opts.cost_tolerance = 1e-7;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::GNMS gnms(dyn, cost, kN, kDt, opts);
     std::vector<ct::Vector> u_init(static_cast<std::size_t>(kN), u_hover);
     gnms.SetControlInitialGuess(x0, u_init, 0.0);
@@ -284,7 +284,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 8;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::GnmsMPC mpc(dyn, cost, kH, kDt, opts);
     if (bounded) {
       mpc.solver().SetInputBounds(u_lb, u_ub);

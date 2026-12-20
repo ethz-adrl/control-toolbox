@@ -1155,7 +1155,7 @@ TEST(Phase3OptimalControlTest, IlqrNonlinearPathAndTerminalConstraints) {
     opts.qp_backend = backend;
     opts.max_iterations = 80;
     opts.constraint_tolerance = 1e-3;
-    opts.al_max_outer_iters = 8;
+    opts.al_max_iterations = 8;
 
     ILQR ilqr(lti, cost, 30, 0.05, opts);
     ilqr.AddPathConstraint(
@@ -1511,7 +1511,7 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
   LQOCSolver s_hpipm;
   LQOCSolver::Options o_h;
   o_h.backend = LQOCSolver::Backend::kHpipm;
-  o_h.hpipm_warm_start = true;
+  o_h.warm_start = true;
   s_hpipm.SetOptions(o_h);
 
   LQOCSolver s_box;
@@ -1569,7 +1569,7 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
       }
       ILQR::Options i_opts;
       i_opts.qp_backend = backend;
-      i_opts.hpipm_warm_start = warm;
+      i_opts.qp_warm_start = warm;
       ILQR ilqr(pend, cost, 30, dt, i_opts);
       ilqr.SetInputBounds(u_lb, u_ub);
       StateFeedbackPolicy i_pol(2, 1, 30);
@@ -1578,7 +1578,7 @@ TEST(Phase4BoxAndDualTest, BoxRiccatiMatchesHpipmAndSupportsIlqrAndGnms) {
 
       GNMS::Options g_opts = GNMS::Options::Offline();
       g_opts.qp_backend = backend;
-      g_opts.hpipm_warm_start = warm;
+      g_opts.qp_warm_start = warm;
       GNMS gnms(pend, cost, 30, dt, g_opts);
       gnms.SetInputBounds(u_lb, u_ub);
       StateFeedbackPolicy g_pol(2, 1, 30);
@@ -2514,7 +2514,7 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
     StateFeedbackPolicy policy;
     GNMS::Options opts = GNMS::Options::Offline();
     opts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
-    opts.al_max_outer_iters = 6;
+    opts.al_max_iterations = 6;
     opts.constraint_tolerance = 1e-4;
     GNMS gnms(dyn, cost, 12, 0.1, opts);
     gnms.AddPathConstraint(
@@ -2532,7 +2532,7 @@ TEST(Issue226BatchDTest, SolverValidationFunnelSocAlDmsAndMpcShiftFixes) {
     // #60).
     ILQR::Options iopts;
     iopts.qp_backend = LQOCSolver::Backend::kBoxRiccati;
-    iopts.al_max_outer_iters = 6;
+    iopts.al_max_iterations = 6;
     iopts.constraint_tolerance = 1e-4;
     ILQR ilqr(dyn, cost, 12, 0.1, iopts);
     ilqr.AddPathConstraint(
@@ -2909,6 +2909,331 @@ TEST(IlqrParityTest, ClosedLoopNominalRolloutStabilizesUnstableSystem) {
   mpc.solver().SetOptions(mpc_opts);
   const auto r_after_reset = mpc.Step(0.0, x0, u);
   EXPECT_TRUE(r_after_reset.converged);
+}
+
+TEST(FixedQpBudgetTest, PresetsAndMaxIterHandling) {
+  static_assert(std::is_same_v<ILQR::Options, SolverOptions>);
+  static_assert(std::is_same_v<GNMS::Options, SolverOptions>);
+  static_assert(std::is_same_v<MPC::Options, SolverOptions>);
+  static_assert(std::is_same_v<GnmsMPC::Options, SolverOptions>);
+
+  EXPECT_FALSE(SolverOptions{}.qp_fixed_budget);
+  EXPECT_FALSE(SolverOptions::Offline().qp_fixed_budget);
+  EXPECT_EQ(SolverOptions::Offline().max_iterations,
+            SolverOptions{}.max_iterations);
+  EXPECT_EQ(SolverOptions::Offline().qp_max_iterations,
+            LQOCSolver::Options{}.max_iterations);
+  EXPECT_TRUE(SolverOptions::Mpc().qp_fixed_budget);
+  EXPECT_TRUE(MPC::DefaultOptions().qp_fixed_budget);
+  EXPECT_TRUE(GnmsMPC::DefaultOptions().qp_fixed_budget);
+  EXPECT_EQ(MPC::DefaultOptions().max_iterations,
+            GnmsMPC::DefaultOptions().max_iterations);
+
+  const SolverOptions glob = SolverOptions::MpcGlobalized();
+  EXPECT_EQ(glob.max_iterations, 5);
+  EXPECT_EQ(glob.globalization, GlobalizationMode::kFunnel);
+  EXPECT_TRUE(glob.qp_fixed_budget);
+
+  const SolverOptions box = SolverOptions::MpcBox();
+  EXPECT_EQ(box.qp_backend, LQOCSolver::Backend::kBoxRiccati);
+  EXPECT_FALSE(box.soft_x_bounds);
+  EXPECT_TRUE(box.qp_fixed_budget);
+
+  const SolverOptions custom =
+      SolverOptions::Mpc().WithMaxIterations(4).WithNumThreads(2).WithQpBudget(
+          false, 40, 1e-6);
+  EXPECT_EQ(custom.max_iterations, 4);
+  EXPECT_EQ(custom.num_threads, 2);
+  EXPECT_FALSE(custom.qp_fixed_budget);
+  EXPECT_EQ(custom.qp_max_iterations, 40);
+  EXPECT_DOUBLE_EQ(custom.qp_tolerance, 1e-6);
+
+#ifdef CT_USE_HPIPM
+  // Force HPIPM status == 1 (max_iter reached) on a tight bounded QP and
+  // verify fixed_budget=false rejects it while fixed_budget=true accepts
+  // the finite capped iterate on a single IPM pass.
+  const int nx = 2;
+  const int nu = 1;
+  const int N = 15;
+  LQOCProblem prob;
+  prob.Resize(nx, nu, N);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
+    prob.Q[k] = Matrix::Identity(nx, nx);
+    prob.R[k] = Matrix::Identity(nu, nu) * 0.1;
+    prob.q[k] << -1.0, 0.2;
+    prob.A[k] << 1.0, 0.05, 0.0, 1.0;
+    prob.B[k] << 0.00125, 0.05;
+    prob.du_lb[k].setConstant(-0.4);
+    prob.du_ub[k].setConstant(0.4);
+    prob.dx_lb[k + 1] << -0.35, -0.8;
+    prob.dx_ub[k + 1] << 0.35, 0.8;
+  }
+  prob.Q[static_cast<std::size_t>(N)] = Matrix::Identity(nx, nx) * 10.0;
+  prob.q[static_cast<std::size_t>(N)] << -2.0, 0.0;
+  prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
+
+  LQOCProblem::Solution sol;
+  sol.Resize(nx, nu, N);
+  LQOCSolver solver;
+  solver.Resize(nx, nu, N);
+
+  LQOCSolver::Options offline_opts;
+  offline_opts.backend = LQOCSolver::Backend::kHpipm;
+  offline_opts.max_iterations = 1;
+  offline_opts.tolerance = 1e-10;
+  offline_opts.soft_x_bounds = true;
+  offline_opts.fixed_budget = false;
+  solver.SetOptions(offline_opts);
+  EXPECT_FALSE(solver.Solve(prob, sol));
+  EXPECT_EQ(solver.last_hpipm_status(), 1);
+
+  LQOCSolver::Options rti_opts = offline_opts;
+  rti_opts.fixed_budget = true;
+  solver.SetOptions(rti_opts);
+  EXPECT_TRUE(solver.Solve(prob, sol));
+  EXPECT_EQ(solver.last_hpipm_status(), 1);
+  EXPECT_EQ(solver.last_hpipm_iters(), 1);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(N); ++k) {
+    EXPECT_TRUE(sol.du[k].allFinite());
+    EXPECT_TRUE(sol.L[k].allFinite());
+  }
+
+  // End-to-end GnmsMPC and MPC succeed under tight qp_max_iterations=2 with
+  // qp_fixed_budget=true.
+  RK4Integrator rk4(2, 1,
+                    [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                       VectorRef dx) {
+                      dx(0) = x(1);
+                      dx(1) = -9.81 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+                    });
+  const double dt = 0.04;
+  DiscreteDynamics pend = rk4.AsDiscreteDynamics(dt, 2);
+  CostModel cost =
+      CostModel::Quadratic(Matrix::Identity(2, 2), Matrix::Identity(1, 1) * 0.1,
+                           Matrix::Identity(2, 2) * 5.0);
+
+  SolverOptions gm_opts = GnmsMPC::DefaultOptions();
+  gm_opts.qp_max_iterations = 2;
+  GnmsMPC gmpc(pend, cost, N, dt, gm_opts);
+  gmpc.solver().SetInputBounds(Vector::Constant(1, -4.0),
+                               Vector::Constant(1, 4.0));
+  gmpc.solver().SetStateBounds(Vector::Constant(2, -1.5),
+                               Vector::Constant(2, 1.5));
+  Vector x0(2);
+  x0 << 0.8, 0.0;
+  Vector u_cmd(1);
+  for (int k = 0; k < 5; ++k) {
+    const auto r = gmpc.Step(static_cast<double>(k) * dt, x0, u_cmd);
+    EXPECT_TRUE(std::isfinite(r.final_cost));
+    EXPECT_TRUE(u_cmd.allFinite());
+  }
+
+  SolverOptions im_opts = MPC::DefaultOptions();
+  im_opts.qp_max_iterations = 2;
+  MPC impc(pend, cost, N, dt, im_opts);
+  impc.solver().SetInputBounds(Vector::Constant(1, -4.0),
+                               Vector::Constant(1, 4.0));
+  impc.solver().SetStateBounds(Vector::Constant(2, -1.5),
+                               Vector::Constant(2, 1.5));
+  for (int k = 0; k < 5; ++k) {
+    const auto r = impc.Step(static_cast<double>(k) * dt, x0, u_cmd);
+    EXPECT_TRUE(std::isfinite(r.final_cost));
+    EXPECT_TRUE(u_cmd.allFinite());
+  }
+#endif
+}
+
+TEST(NumericsTest, HpipmSparseBoundsAndSoftSlackInitialization) {
+#ifdef CT_USE_HPIPM
+  constexpr int kNx = 12;
+  constexpr int kNu = 3;
+  constexpr int kN = 20;
+  const double inf = std::numeric_limits<double>::infinity();
+
+  auto make_prob = [&]() {
+    LQOCProblem prob;
+    prob.Resize(kNx, kNu, kN);
+    for (std::size_t k = 0; k < static_cast<std::size_t>(kN); ++k) {
+      prob.Q[k] = Matrix::Identity(kNx, kNx) * 2.0;
+      prob.Q[k](2, 2) = 18.0;
+      prob.Q[k](7, 7) = 14.0;
+      prob.R[k] = Matrix::Identity(kNu, kNu) * 0.05;
+      prob.q[k].setZero();
+      prob.q[k](2) = -4.0;
+      prob.q[k](7) = 3.0;
+      prob.A[k] = Matrix::Identity(kNx, kNx);
+      prob.A[k](2, 3) = 0.04;
+      prob.A[k](7, 8) = 0.04;
+      prob.B[k] = Matrix::Zero(kNx, kNu);
+      prob.B[k](3, 0) = 0.08;
+      prob.B[k](8, 1) = 0.08;
+      prob.B[k](0, 2) = 0.05;
+      prob.du_lb[k] << -1.5, -1.5, -inf;
+      prob.du_ub[k] << 1.5, 1.5, inf;
+      prob.dx_lb[k + 1].setConstant(-inf);
+      prob.dx_ub[k + 1].setConstant(inf);
+      prob.dx_lb[k + 1](2) = -0.35;
+      prob.dx_ub[k + 1](2) = 0.35;
+      prob.dx_lb[k + 1](7) = -0.25;
+      prob.dx_ub[k + 1](7) = 0.25;
+    }
+    prob.Q[static_cast<std::size_t>(kN)] = Matrix::Identity(kNx, kNx) * 5.0;
+    prob.Q[static_cast<std::size_t>(kN)](2, 2) = 30.0;
+    prob.dx_lb[static_cast<std::size_t>(kN)].setConstant(-inf);
+    prob.dx_ub[static_cast<std::size_t>(kN)].setConstant(inf);
+    prob.dx_lb[static_cast<std::size_t>(kN)](2) = -0.35;
+    prob.dx_ub[static_cast<std::size_t>(kN)](2) = 0.35;
+    prob.dx_lb[static_cast<std::size_t>(kN)](7) = -0.25;
+    prob.dx_ub[static_cast<std::size_t>(kN)](7) = 0.25;
+    prob.has_u_bounds = true;
+    prob.has_x_bounds = true;
+    return prob;
+  };
+
+  LQOCProblem sparse_prob = make_prob();
+  LQOCProblem::Solution sparse_sol;
+  sparse_sol.Resize(kNx, kNu, kN);
+
+  LQOCSolver solver;
+  solver.Resize(kNx, kNu, kN);
+  LQOCSolver::Options opts;
+  opts.backend = LQOCSolver::Backend::kHpipm;
+  opts.max_iterations = 25;
+  opts.tolerance = 1e-6;
+  opts.soft_x_bounds = true;
+  opts.x_slack_l1 = 500.0;
+  opts.x_slack_l2 = 100.0;
+  opts.warm_start = false;
+  solver.SetOptions(opts);
+
+  ASSERT_TRUE(solver.Solve(sparse_prob, sparse_sol));
+  EXPECT_EQ(solver.last_hpipm_status(), 0);
+  EXPECT_LE(solver.last_hpipm_iters(), 12);
+
+  // Verify numerical equivalence against dense bounds on all coordinates.
+  LQOCProblem dense_prob = make_prob();
+  for (std::size_t k = 1; k <= static_cast<std::size_t>(kN); ++k) {
+    for (int i = 0; i < kNx; ++i) {
+      if (!std::isfinite(dense_prob.dx_lb[k](i))) {
+        dense_prob.dx_lb[k](i) = -1e4;
+        dense_prob.dx_ub[k](i) = 1e4;
+      }
+    }
+  }
+  LQOCProblem::Solution dense_sol;
+  dense_sol.Resize(kNx, kNu, kN);
+  LQOCSolver dense_solver;
+  dense_solver.Resize(kNx, kNu, kN);
+  dense_solver.SetOptions(opts);
+  ASSERT_TRUE(dense_solver.Solve(dense_prob, dense_sol));
+  EXPECT_EQ(dense_solver.last_hpipm_status(), 0);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(kN); ++k) {
+    EXPECT_LT((sparse_sol.du[k] - dense_sol.du[k]).lpNorm<Eigen::Infinity>(),
+              1e-4);
+    const Vector dx_diff = sparse_sol.dx[k + 1] - dense_sol.dx[k + 1];
+    EXPECT_LT(dx_diff.lpNorm<Eigen::Infinity>(), 1e-4);
+  }
+
+  // One-sided soft state bounds fallback must still converge cleanly at tight
+  // tolerances.
+  LQOCProblem onesided_prob = make_prob();
+  for (std::size_t k = 1; k <= static_cast<std::size_t>(kN); ++k) {
+    onesided_prob.dx_lb[k].setConstant(-inf);
+    onesided_prob.dx_ub[k].setConstant(inf);
+    onesided_prob.dx_ub[k](2) = 0.20;
+    onesided_prob.dx_lb[k](7) = -0.20;
+  }
+  opts.tolerance = 1e-8;
+  opts.max_iterations = 40;
+  solver.SetOptions(opts);
+  ASSERT_TRUE(solver.Solve(onesided_prob, sparse_sol));
+  EXPECT_EQ(solver.last_hpipm_status(), 0);
+
+  // All-infinite bounds with has_x_bounds=true degrade cleanly to nbx=0, ns=0.
+  for (std::size_t k = 1; k <= static_cast<std::size_t>(kN); ++k) {
+    onesided_prob.dx_lb[k].setConstant(-inf);
+    onesided_prob.dx_ub[k].setConstant(inf);
+  }
+  ASSERT_TRUE(solver.Solve(onesided_prob, sparse_sol));
+  EXPECT_EQ(solver.last_hpipm_status(), 0);
+#endif
+}
+
+TEST(NumericsTest, HpipmSparseBoundsWithGeneralConstraintsAndShift) {
+#ifdef CT_USE_HPIPM
+  constexpr int kNx = 6;
+  constexpr int kNu = 2;
+  constexpr int kN = 10;
+  constexpr int kNg = 2;
+  const double inf = std::numeric_limits<double>::infinity();
+
+  LQOCProblem prob;
+  prob.Resize(kNx, kNu, kN, kNg);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(kN); ++k) {
+    prob.Q[k] = Matrix::Identity(kNx, kNx) * 2.0;
+    prob.R[k] = Matrix::Identity(kNu, kNu) * 0.2;
+    prob.q[k].setConstant(-0.3);
+    prob.A[k] = Matrix::Identity(kNx, kNx);
+    prob.A[k](0, 1) = 0.05;
+    prob.B[k] = Matrix::Zero(kNx, kNu);
+    prob.B[k](1, 0) = 0.1;
+    prob.B[k](3, 1) = 0.1;
+    prob.du_lb[k] << -1.0, -inf;
+    prob.du_ub[k] << 1.0, inf;
+    prob.dx_lb[k + 1].setConstant(-inf);
+    prob.dx_ub[k + 1].setConstant(inf);
+    prob.dx_lb[k + 1](0) = -0.3;
+    prob.dx_ub[k + 1](0) = 0.3;
+    if (k != 4) {
+      prob.dx_lb[k + 1](3) = -0.25;
+      prob.dx_ub[k + 1](3) = 0.25;
+    }
+    prob.C[k].setZero();
+    prob.C[k](0, 0) = 1.0;
+    prob.C[k](1, 2) = 1.0;
+    prob.D[k].setZero();
+    prob.D[k](0, 0) = 0.5;
+    prob.d_lb[k] << -0.8, -0.8;
+    prob.d_ub[k] << 0.8, 0.8;
+  }
+  prob.Q[static_cast<std::size_t>(kN)] = Matrix::Identity(kNx, kNx) * 4.0;
+  prob.dx_lb[static_cast<std::size_t>(kN)].setConstant(-inf);
+  prob.dx_ub[static_cast<std::size_t>(kN)].setConstant(inf);
+  prob.dx_lb[static_cast<std::size_t>(kN)](0) = -0.3;
+  prob.dx_ub[static_cast<std::size_t>(kN)](0) = 0.3;
+  prob.C[static_cast<std::size_t>(kN)].setZero();
+  prob.C[static_cast<std::size_t>(kN)](0, 0) = 1.0;
+  prob.d_lb[static_cast<std::size_t>(kN)] << -0.8, -inf;
+  prob.d_ub[static_cast<std::size_t>(kN)] << 0.8, inf;
+  prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
+  prob.has_general_constraints = true;
+
+  LQOCProblem::Solution sol;
+  sol.Resize(kNx, kNu, kN);
+
+  LQOCSolver solver;
+  solver.Resize(kNx, kNu, kN, kNg);
+  LQOCSolver::Options opts;
+  opts.backend = LQOCSolver::Backend::kHpipm;
+  opts.soft_x_bounds = true;
+  opts.warm_start = true;
+  opts.max_iterations = 30;
+  opts.tolerance = 1e-6;
+  solver.SetOptions(opts);
+
+  ASSERT_TRUE(solver.Solve(prob, sol));
+  EXPECT_EQ(solver.last_hpipm_status(), 0);
+  EXPECT_TRUE(sol.L[0].allFinite());
+
+  // Shift heterogeneous-stage duals/slacks cleanly and re-solve warm-started.
+  solver.ShiftWarmStart(1);
+  ASSERT_TRUE(solver.Solve(prob, sol));
+  EXPECT_EQ(solver.last_hpipm_status(), 0);
+  EXPECT_TRUE(sol.du[0].allFinite());
+  EXPECT_TRUE(sol.L[0].allFinite());
+#endif
 }
 
 }  // namespace

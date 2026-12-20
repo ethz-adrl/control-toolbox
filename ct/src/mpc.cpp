@@ -44,16 +44,7 @@ int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
 
 }  // namespace
 
-ILQR::Options MPC::DefaultOptions() {
-  ILQR::Options opts;
-  opts.max_iterations = 1;
-  opts.hpipm_max_iter = 25;
-  opts.hpipm_tol = 1e-3;
-  opts.soft_x_bounds = true;
-  opts.x_slack_l1 = 500.0;
-  opts.x_slack_l2 = 100.0;
-  return opts;
-}
+MPC::Options MPC::DefaultOptions() { return SolverOptions::Mpc(); }
 
 MPC::MPC(DiscreteDynamics dynamics, CostModel cost, int horizon, double dt)
     : MPC(std::move(dynamics), std::move(cost), horizon, dt, DefaultOptions()) {

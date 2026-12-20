@@ -193,7 +193,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 40;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::ILQR solver(dyn, cost, kN, kDt, opts);
     if (bounded) {
       solver.SetInputBounds(u_lb, u_ub);
@@ -225,7 +225,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 15;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::MPC mpc(dyn, cost, kMpcHorizon, kDt, opts);
     if (bounded) {
       mpc.solver().SetInputBounds(u_lb, u_ub);
@@ -281,7 +281,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 40;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::GNMS solver(dyn, cost, kN, kDt, opts);
     if (bounded) {
       solver.SetInputBounds(u_lb, u_ub);
@@ -315,7 +315,7 @@ int main(int argc, char** argv) {
     opts.max_iterations = 15;
     opts.cost_tolerance = 1e-6;
     opts.qp_backend = backend;
-    opts.hpipm_warm_start = hpipm_warm;
+    opts.qp_warm_start = hpipm_warm;
     ct::GnmsMPC mpc(dyn, cost, kMpcHorizon, kDt, opts);
     if (bounded) {
       mpc.solver().SetInputBounds(u_lb, u_ub);

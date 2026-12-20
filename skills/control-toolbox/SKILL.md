@@ -78,7 +78,7 @@ gnms.set_input_bounds(np.array([-12.0]), np.array([12.0]))
 res, policy = gnms.solve(np.array([1.1, 0.0]))
 
 # 2) Online receding-horizon MPC warm-started from offline shooting trajectory
-mpc = ct.GnmsMPC(dyn, cost, horizon=25, dt=dt, options=ct.GNMSOptions.mpc())
+mpc = ct.GnmsMPC(dyn, cost, horizon=25, dt=dt, options=ct.SolverOptions.mpc())
 mpc.set_input_bounds(np.array([-12.0]), np.array([12.0]))
 mpc.reset_shooting_guess(gnms.x_trajectory[:26], gnms.u_trajectory[:25])
 u0, mpc_res = mpc.step(t_now=0.0, x_now=np.array([1.1, 0.0]))
@@ -106,5 +106,5 @@ mpc.Feedback(x_now, u_cmd);  // O(nx * nu) policy evaluation + input clamp
    - `CostTerm::Quadratic(Q, R, x_ref, u_ref, P, Qf)` puts `Qf` **6th** (prefer keyword args `Qf=...` in Python).
 2. **Never use Python ODE closures in hot MPC/GNMS loops**: Always use `ct.compile_ode(..., auto_jacobian=True)` or `ct.compile_discrete_dynamics(...)`. Inside `auto_jacobian=True` bodies, use **unqualified** math calls (`sin`, `cos`, `sqrt`, NOT `std::sin`) and `auto` for temporaries.
 3. **Zero-allocation real-time loops**: Construct/configure solvers before entering control loops; even multi-threaded `GNMS` (`WorkerPool`) and `Reset()`/`Set*Bounds()` are zero-allocation at runtime. `LQOCSolver::Options::freeze_allocations = true` can optionally guard solver sizing.
-4. **Offline vs MPC `GNMS` presets**: Keep `GNMSOptions.offline()` (`max_iterations = 80, kFunnel, soft_x_bounds = False`) for offline planning; use `GNMSOptions.mpc()` (RTI: `max_iterations = 1, kNone, soft_x_bounds = True, x_slack_l1 = 500, x_slack_l2 = 100`) online. `ct.LQOCBackend.Auto` uses unconstrained `Riccati` when no bounds are set and `HPIPM` (`u` hard, `x` soft) whenever any constraint is active.
+4. **Unified `SolverOptions` presets (`Offline` vs `Mpc`)**: Keep `SolverOptions.offline()` (`max_iterations = 80, kFunnel, soft_x_bounds = False, qp_fixed_budget = False`) for offline planning; use `SolverOptions.mpc()` (RTI: `max_iterations = 1, GlobalizationMode.NONE, qp_fixed_budget = True, qp_max_iterations = 25, soft_x_bounds = True, x_slack_l1 = 500, x_slack_l2 = 100`) online (`SolverOptions.mpc_globalized()` for multi-step funnel MPC, or `SolverOptions.mpc_box()` for input-only Box-Riccati MPC). `ct.LQOCBackend.Auto` uses unconstrained `Riccati` when no bounds are set and `HPIPM` (`u` hard, `x` soft) whenever any constraint is active.
 5. **Quick shell linear solves**: Pipe JSON (`{"mode":"dlqr","A":...,"B":...,"Q":...,"R":...}`) into `ct-solve`.

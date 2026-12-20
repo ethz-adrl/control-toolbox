@@ -11,79 +11,19 @@
 #include "ct/dynamics.hpp"
 #include "ct/ilqr.hpp"
 #include "ct/lqoc.hpp"
+#include "ct/options.hpp"
 #include "ct/types.hpp"
 
 namespace ct {
 
 /// Multi-threaded Gauss-Newton Multiple Shooting (GNMS) solver with shooting
-/// defects, L1 merit line search, optional box & general nonlinear
-/// constraints, and HPIPM / Riccati QP backends.
+/// defects, funnel+SOC / L1 merit globalization, optional box & general
+/// nonlinear constraints, and HPIPM / BoxRiccati / Riccati QP backends.
 /// Zero runtime heap allocations in Solve() when options().num_threads == 1.
 class GNMS {
  public:
-  enum class GlobalizationMode : std::uint8_t {
-    kFunnel = 0,
-    kL1Merit = 1,
-    kNone = 2,
-  };
-
-  struct Options {
-    int max_iterations = 50;
-    double cost_tolerance = 1e-6;
-    double step_tolerance = 1e-6;
-    double defect_tolerance = 1e-6;
-    double constraint_tolerance = 1e-4;
-    GlobalizationMode globalization = GlobalizationMode::kFunnel;
-    double line_search_min_alpha = 1e-4;
-    double line_search_decay = 0.5;
-    int line_search_max_evals = 12;
-    int max_soc_steps = 1;
-    double armijo_eta = 1e-4;
-    double funnel_theta_max_init = 0.0;
-    double funnel_decay = 0.5;
-    double dx_trust_radius = std::numeric_limits<double>::infinity();
-    double lm_init = 1e-6;
-    double lm_factor = 10.0;
-    double lm_max = 1e6;
-    double merit_penalty_init = 10.0;
-    double al_rho_init = 10.0;
-    double al_rho_factor = 10.0;
-    double al_rho_max = 1e6;
-    int al_max_outer_iters = 6;
-    int num_threads = 1;
-    LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
-    int hpipm_max_iter = 50;
-    double hpipm_tol = 1e-8;
-    bool hpipm_warm_start = true;
-    bool soft_x_bounds = false;
-    double x_slack_l1 = 1e4;
-    double x_slack_l2 = 1e3;
-
-    [[nodiscard]] static Options Offline() {
-      Options o;
-      o.max_iterations = 80;
-      o.globalization = GlobalizationMode::kFunnel;
-      o.max_soc_steps = 1;
-      o.line_search_max_evals = 12;
-      return o;
-    }
-
-    [[nodiscard]] static Options Mpc() {
-      Options o;
-      o.max_iterations = 1;
-      o.globalization = GlobalizationMode::kNone;
-      o.max_soc_steps = 0;
-      o.line_search_max_evals = 1;
-      o.num_threads = 1;
-      o.hpipm_max_iter = 25;
-      o.hpipm_tol = 1e-3;
-      o.hpipm_warm_start = true;
-      o.soft_x_bounds = true;
-      o.x_slack_l1 = 500.0;
-      o.x_slack_l2 = 100.0;
-      return o;
-    }
-  };
+  using GlobalizationMode = ct::GlobalizationMode;
+  using Options = SolverOptions;
 
   struct Result {
     bool converged = false;

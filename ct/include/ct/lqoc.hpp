@@ -85,14 +85,15 @@ class LQOCSolver {
     Backend backend = Backend::kAuto;
     double regularization = 0.0;
     double lm_regularization_step = 1e-6;
-    int hpipm_max_iter = 50;
-    double hpipm_tol = 1e-8;
+    int max_iterations = 50;
+    double tolerance = 1e-8;
     double inf_bound_threshold = 1e9;
     bool freeze_allocations = false;
-    bool hpipm_warm_start = true;
+    bool warm_start = true;
     bool soft_x_bounds = false;
     double x_slack_l1 = 1e4;
     double x_slack_l2 = 1e3;
+    bool fixed_budget = false;
   };
 
   LQOCSolver();

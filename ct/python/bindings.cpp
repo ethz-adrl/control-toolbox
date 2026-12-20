@@ -946,14 +946,19 @@ NB_MODULE(_ct, m) {
       .def(nb::init<>())
       .def_rw("backend", &ct::LQOCSolver::Options::backend)
       .def_rw("regularization", &ct::LQOCSolver::Options::regularization)
-      .def_rw("hpipm_max_iter", &ct::LQOCSolver::Options::hpipm_max_iter)
-      .def_rw("hpipm_tol", &ct::LQOCSolver::Options::hpipm_tol)
+      .def_rw("lm_regularization_step",
+              &ct::LQOCSolver::Options::lm_regularization_step)
+      .def_rw("max_iterations", &ct::LQOCSolver::Options::max_iterations)
+      .def_rw("tolerance", &ct::LQOCSolver::Options::tolerance)
+      .def_rw("inf_bound_threshold",
+              &ct::LQOCSolver::Options::inf_bound_threshold)
       .def_rw("freeze_allocations",
               &ct::LQOCSolver::Options::freeze_allocations)
-      .def_rw("hpipm_warm_start", &ct::LQOCSolver::Options::hpipm_warm_start)
+      .def_rw("warm_start", &ct::LQOCSolver::Options::warm_start)
       .def_rw("soft_x_bounds", &ct::LQOCSolver::Options::soft_x_bounds)
       .def_rw("x_slack_l1", &ct::LQOCSolver::Options::x_slack_l1)
-      .def_rw("x_slack_l2", &ct::LQOCSolver::Options::x_slack_l2);
+      .def_rw("x_slack_l2", &ct::LQOCSolver::Options::x_slack_l2)
+      .def_rw("fixed_budget", &ct::LQOCSolver::Options::fixed_budget);
 
   nb::class_<ct::LQOCSolver>(
       m, "LQOCSolver",
@@ -966,6 +971,7 @@ NB_MODULE(_ct, m) {
       .def("reset_warm_start", &ct::LQOCSolver::ResetWarmStart)
       .def("shift_warm_start", &ct::LQOCSolver::ShiftWarmStart, "shift_steps"_a)
       .def("last_hpipm_iters", &ct::LQOCSolver::last_hpipm_iters)
+      .def("last_hpipm_status", &ct::LQOCSolver::last_hpipm_status)
       .def(
           "solve",
           [](ct::LQOCSolver& self, const ct::LQOCProblem& prob) {
@@ -1459,31 +1465,78 @@ NB_MODULE(_ct, m) {
           },
           "t"_a, "x"_a);
 
-  nb::class_<ct::ILQR::Options>(
-      m, "ILQROptions", "Configuration options for ILQR and MPC solvers.")
+  nb::enum_<ct::GlobalizationMode>(
+      m, "GlobalizationMode",
+      "Line-search globalization strategy used by GNMS and ILQR.")
+      .value("FUNNEL", ct::GlobalizationMode::kFunnel)
+      .value("L1_MERIT", ct::GlobalizationMode::kL1Merit)
+      .value("NONE", ct::GlobalizationMode::kNone);
+  m.attr("GNMSGlobalizationMode") = m.attr("GlobalizationMode");
+
+  nb::class_<ct::SolverOptions>(
+      m, "SolverOptions",
+      "Unified configuration options shared by ILQR, GNMS, MPC, and GnmsMPC.")
       .def(nb::init<>())
-      .def_rw("max_iterations", &ct::ILQR::Options::max_iterations)
-      .def_rw("cost_tolerance", &ct::ILQR::Options::cost_tolerance)
-      .def_rw("step_tolerance", &ct::ILQR::Options::step_tolerance)
+      .def_static("offline", &ct::SolverOptions::Offline,
+                  "Preset configured for offline trajectory optimization.")
+      .def_static("mpc", &ct::SolverOptions::Mpc,
+                  "Preset configured for strict Real-Time Iteration (RTI) MPC.")
+      .def_static("mpc_rti", &ct::SolverOptions::Mpc,
+                  "Alias for mpc() Real-Time Iteration (RTI) MPC preset.")
+      .def_static("mpc_globalized", &ct::SolverOptions::MpcGlobalized,
+                  "Derived MPC preset enabling multi-iteration funnel "
+                  "globalization.")
+      .def_static("mpc_box", &ct::SolverOptions::MpcBox,
+                  "Derived MPC preset using sub-ms Box-Riccati input bounds.")
+      .def("with_max_iterations", &ct::SolverOptions::WithMaxIterations,
+           "iterations"_a)
+      .def("with_num_threads", &ct::SolverOptions::WithNumThreads, "threads"_a)
+      .def("with_globalization", &ct::SolverOptions::WithGlobalization,
+           "mode"_a)
+      .def("with_qp_backend", &ct::SolverOptions::WithQpBackend, "backend"_a)
+      .def("with_qp_budget", &ct::SolverOptions::WithQpBudget, "fixed"_a,
+           "max_iter"_a = 25, "tolerance"_a = 1e-3)
+      .def("with_soft_state_bounds", &ct::SolverOptions::WithSoftStateBounds,
+           "enabled"_a, "l1"_a = 500.0, "l2"_a = 100.0)
+      .def("validate", &ct::SolverOptions::Validate)
+      .def("to_lqoc_options", &ct::SolverOptions::ToLqocOptions,
+           "regularization"_a = 0.0)
+      .def_rw("max_iterations", &ct::SolverOptions::max_iterations)
+      .def_rw("num_threads", &ct::SolverOptions::num_threads)
+      .def_rw("cost_tolerance", &ct::SolverOptions::cost_tolerance)
+      .def_rw("step_tolerance", &ct::SolverOptions::step_tolerance)
+      .def_rw("defect_tolerance", &ct::SolverOptions::defect_tolerance)
+      .def_rw("constraint_tolerance", &ct::SolverOptions::constraint_tolerance)
+      .def_rw("globalization", &ct::SolverOptions::globalization)
       .def_rw("line_search_min_alpha",
-              &ct::ILQR::Options::line_search_min_alpha)
-      .def_rw("line_search_decay", &ct::ILQR::Options::line_search_decay)
-      .def_rw("lm_init", &ct::ILQR::Options::lm_init)
-      .def_rw("lm_factor", &ct::ILQR::Options::lm_factor)
-      .def_rw("lm_max", &ct::ILQR::Options::lm_max)
-      .def_rw("qp_backend", &ct::ILQR::Options::qp_backend)
-      .def_rw("hpipm_max_iter", &ct::ILQR::Options::hpipm_max_iter)
-      .def_rw("hpipm_tol", &ct::ILQR::Options::hpipm_tol)
-      .def_rw("hpipm_warm_start", &ct::ILQR::Options::hpipm_warm_start)
-      .def_rw("soft_x_bounds", &ct::ILQR::Options::soft_x_bounds)
-      .def_rw("x_slack_l1", &ct::ILQR::Options::x_slack_l1)
-      .def_rw("x_slack_l2", &ct::ILQR::Options::x_slack_l2)
-      .def_rw("constraint_tolerance", &ct::ILQR::Options::constraint_tolerance)
-      .def_rw("al_rho_init", &ct::ILQR::Options::al_rho_init)
-      .def_rw("al_rho_factor", &ct::ILQR::Options::al_rho_factor)
-      .def_rw("al_rho_max", &ct::ILQR::Options::al_rho_max)
-      .def_rw("al_max_outer_iters", &ct::ILQR::Options::al_max_outer_iters)
-      .def_rw("num_threads", &ct::ILQR::Options::num_threads);
+              &ct::SolverOptions::line_search_min_alpha)
+      .def_rw("line_search_decay", &ct::SolverOptions::line_search_decay)
+      .def_rw("line_search_max_evals",
+              &ct::SolverOptions::line_search_max_evals)
+      .def_rw("max_soc_steps", &ct::SolverOptions::max_soc_steps)
+      .def_rw("armijo_eta", &ct::SolverOptions::armijo_eta)
+      .def_rw("funnel_theta_max_init",
+              &ct::SolverOptions::funnel_theta_max_init)
+      .def_rw("funnel_decay", &ct::SolverOptions::funnel_decay)
+      .def_rw("dx_trust_radius", &ct::SolverOptions::dx_trust_radius)
+      .def_rw("merit_penalty_init", &ct::SolverOptions::merit_penalty_init)
+      .def_rw("lm_init", &ct::SolverOptions::lm_init)
+      .def_rw("lm_factor", &ct::SolverOptions::lm_factor)
+      .def_rw("lm_max", &ct::SolverOptions::lm_max)
+      .def_rw("al_rho_init", &ct::SolverOptions::al_rho_init)
+      .def_rw("al_rho_factor", &ct::SolverOptions::al_rho_factor)
+      .def_rw("al_rho_max", &ct::SolverOptions::al_rho_max)
+      .def_rw("al_max_iterations", &ct::SolverOptions::al_max_iterations)
+      .def_rw("qp_backend", &ct::SolverOptions::qp_backend)
+      .def_rw("qp_max_iterations", &ct::SolverOptions::qp_max_iterations)
+      .def_rw("qp_tolerance", &ct::SolverOptions::qp_tolerance)
+      .def_rw("qp_warm_start", &ct::SolverOptions::qp_warm_start)
+      .def_rw("qp_fixed_budget", &ct::SolverOptions::qp_fixed_budget)
+      .def_rw("soft_x_bounds", &ct::SolverOptions::soft_x_bounds)
+      .def_rw("x_slack_l1", &ct::SolverOptions::x_slack_l1)
+      .def_rw("x_slack_l2", &ct::SolverOptions::x_slack_l2);
+  m.attr("ILQROptions") = m.attr("SolverOptions");
+  m.attr("GNMSOptions") = m.attr("SolverOptions");
 
   nb::class_<ct::ILQR::Result>(
       m, "ILQRResult", "Convergence telemetry returned by ILQR and MPC.")
@@ -1496,8 +1549,8 @@ NB_MODULE(_ct, m) {
               &ct::ILQR::Result::max_constraint_violation);
 
   nb::class_<ct::ILQR>(m, "ILQR", nb::dynamic_attr(),
-                       "Iterative Linear-Quadratic Regulator with Riccati or "
-                       "HPIPM box constraints.")
+                       "Iterative Linear-Quadratic Regulator with Riccati, "
+                       "BoxRiccati, or HPIPM constraints.")
       .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
                        nb::handle_t<ct::CostModel> cost_h, int horizon,
                        double dt) {
@@ -1536,7 +1589,8 @@ NB_MODULE(_ct, m) {
           [](ct::ILQR& self, const ct::Vector& lb, const ct::Vector& ub) {
             self.SetInputBounds(lb, ub);
           },
-          "lb"_a, "ub"_a, "Set box constraints lb <= u <= ub (uses HPIPM).")
+          "lb"_a, "ub"_a,
+          "Set box constraints lb <= u <= ub (uses BoxRiccati or HPIPM).")
       .def(
           "set_state_bounds",
           [](ct::ILQR& self, const ct::Vector& lb, const ct::Vector& ub) {
@@ -1583,56 +1637,6 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("x_trajectory", &ct::ILQR::x_trajectory)
       .def_prop_ro("u_trajectory", &ct::ILQR::u_trajectory)
       .def_prop_ro("feedback_gains", &ct::ILQR::feedback_gains);
-
-  nb::enum_<ct::GNMS::GlobalizationMode>(
-      m, "GNMSGlobalizationMode",
-      "Line-search globalization strategy used by GNMS.")
-      .value("FUNNEL", ct::GNMS::GlobalizationMode::kFunnel)
-      .value("L1_MERIT", ct::GNMS::GlobalizationMode::kL1Merit)
-      .value("NONE", ct::GNMS::GlobalizationMode::kNone);
-
-  nb::class_<ct::GNMS::Options>(
-      m, "GNMSOptions",
-      "Configuration options for Gauss-Newton Multiple Shooting (GNMS).")
-      .def(nb::init<>())
-      .def_static("offline", &ct::GNMS::Options::Offline,
-                  "Preset configured for offline trajectory optimization.")
-      .def_static("mpc", &ct::GNMS::Options::Mpc,
-                  "Preset configured for Real-Time Iteration (RTI) MPC "
-                  "(globalization toggleable).")
-      .def_rw("max_iterations", &ct::GNMS::Options::max_iterations)
-      .def_rw("cost_tolerance", &ct::GNMS::Options::cost_tolerance)
-      .def_rw("step_tolerance", &ct::GNMS::Options::step_tolerance)
-      .def_rw("defect_tolerance", &ct::GNMS::Options::defect_tolerance)
-      .def_rw("constraint_tolerance", &ct::GNMS::Options::constraint_tolerance)
-      .def_rw("globalization", &ct::GNMS::Options::globalization)
-      .def_rw("line_search_max_evals",
-              &ct::GNMS::Options::line_search_max_evals)
-      .def_rw("max_soc_steps", &ct::GNMS::Options::max_soc_steps)
-      .def_rw("armijo_eta", &ct::GNMS::Options::armijo_eta)
-      .def_rw("funnel_theta_max_init",
-              &ct::GNMS::Options::funnel_theta_max_init)
-      .def_rw("funnel_decay", &ct::GNMS::Options::funnel_decay)
-      .def_rw("dx_trust_radius", &ct::GNMS::Options::dx_trust_radius)
-      .def_rw("line_search_min_alpha",
-              &ct::GNMS::Options::line_search_min_alpha)
-      .def_rw("line_search_decay", &ct::GNMS::Options::line_search_decay)
-      .def_rw("lm_init", &ct::GNMS::Options::lm_init)
-      .def_rw("lm_factor", &ct::GNMS::Options::lm_factor)
-      .def_rw("lm_max", &ct::GNMS::Options::lm_max)
-      .def_rw("merit_penalty_init", &ct::GNMS::Options::merit_penalty_init)
-      .def_rw("al_rho_init", &ct::GNMS::Options::al_rho_init)
-      .def_rw("al_rho_factor", &ct::GNMS::Options::al_rho_factor)
-      .def_rw("al_rho_max", &ct::GNMS::Options::al_rho_max)
-      .def_rw("al_max_outer_iters", &ct::GNMS::Options::al_max_outer_iters)
-      .def_rw("num_threads", &ct::GNMS::Options::num_threads)
-      .def_rw("qp_backend", &ct::GNMS::Options::qp_backend)
-      .def_rw("hpipm_max_iter", &ct::GNMS::Options::hpipm_max_iter)
-      .def_rw("hpipm_tol", &ct::GNMS::Options::hpipm_tol)
-      .def_rw("hpipm_warm_start", &ct::GNMS::Options::hpipm_warm_start)
-      .def_rw("soft_x_bounds", &ct::GNMS::Options::soft_x_bounds)
-      .def_rw("x_slack_l1", &ct::GNMS::Options::x_slack_l1)
-      .def_rw("x_slack_l2", &ct::GNMS::Options::x_slack_l2);
 
   nb::class_<ct::GNMS::Result>(m, "GNMSResult",
                                "Convergence telemetry returned by GNMS.")
@@ -1850,7 +1854,7 @@ NB_MODULE(_ct, m) {
       m, "MPC", nb::dynamic_attr(),
       "Real-time warm-started Model Predictive Controller wrapping ILQR.")
       .def_static("default_options", &ct::MPC::DefaultOptions,
-                  "Return default MPC ILQROptions (10 max iterations).")
+                  "Return default Real-Time Iteration SolverOptions for MPC.")
       .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
                        nb::handle_t<ct::CostModel> cost_h, int horizon,
                        double dt) {

@@ -776,16 +776,7 @@ void ILQR::AllocateWorkspace() {
   lq_sol_.Resize(nx_, nu_, horizon_);
   lq_solver_.Resize(nx_, nu_, horizon_, max_ng);
 
-  LQOCSolver::Options lq_opts;
-  lq_opts.backend = opts_.qp_backend;
-  lq_opts.regularization = 0.0;
-  lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
-  lq_opts.hpipm_tol = opts_.hpipm_tol;
-  lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
-  lq_opts.soft_x_bounds = opts_.soft_x_bounds;
-  lq_opts.x_slack_l1 = opts_.x_slack_l1;
-  lq_opts.x_slack_l2 = opts_.x_slack_l2;
-  lq_solver_.SetOptions(lq_opts);
+  lq_solver_.SetOptions(opts_.ToLqocOptions());
 
   const auto h_sz = static_cast<std::size_t>(horizon_);
   x_nom_.assign(h_sz + 1, Vector::Zero(nx_));
@@ -805,39 +796,11 @@ void ILQR::AllocateWorkspace() {
 }
 
 void ILQR::SetOptions(const Options& opts) {
-  if (opts.max_iterations <= 0 || !(opts.cost_tolerance >= 0.0) ||
-      !std::isfinite(opts.cost_tolerance) || !(opts.step_tolerance >= 0.0) ||
-      !std::isfinite(opts.step_tolerance) ||
-      !(opts.line_search_min_alpha > 0.0) ||
-      !std::isfinite(opts.line_search_min_alpha) ||
-      !(opts.line_search_decay > 0.0) || !(opts.line_search_decay < 1.0) ||
-      !(opts.lm_init > 0.0) || !std::isfinite(opts.lm_init) ||
-      !(opts.lm_factor > 1.0) || !std::isfinite(opts.lm_factor) ||
-      !(opts.lm_max >= opts.lm_init) || !std::isfinite(opts.lm_max) ||
-      !(opts.constraint_tolerance >= 0.0) ||
-      !std::isfinite(opts.constraint_tolerance) || !(opts.al_rho_init > 0.0) ||
-      !std::isfinite(opts.al_rho_init) || !(opts.al_rho_factor >= 1.0) ||
-      !std::isfinite(opts.al_rho_factor) ||
-      !(opts.al_rho_max >= opts.al_rho_init) ||
-      !std::isfinite(opts.al_rho_max) || opts.al_max_outer_iters <= 0 ||
-      opts.num_threads <= 0 || opts.hpipm_max_iter <= 0 ||
-      !(opts.hpipm_tol > 0.0) || !std::isfinite(opts.hpipm_tol) ||
-      !(opts.x_slack_l1 >= 0.0) || !std::isfinite(opts.x_slack_l1) ||
-      !(opts.x_slack_l2 >= 0.0) || !std::isfinite(opts.x_slack_l2)) {
-    throw std::invalid_argument("Invalid ILQR solver options");
-  }
+  opts.Validate();
   const bool threads_changed = (opts.num_threads != opts_.num_threads);
   opts_ = opts;
   if (horizon_ > 0) {
-    auto lq_opts = lq_solver_.options();
-    lq_opts.backend = opts_.qp_backend;
-    lq_opts.hpipm_max_iter = opts_.hpipm_max_iter;
-    lq_opts.hpipm_tol = opts_.hpipm_tol;
-    lq_opts.hpipm_warm_start = opts_.hpipm_warm_start;
-    lq_opts.soft_x_bounds = opts_.soft_x_bounds;
-    lq_opts.x_slack_l1 = opts_.x_slack_l1;
-    lq_opts.x_slack_l2 = opts_.x_slack_l2;
-    lq_solver_.SetOptions(lq_opts);
+    lq_solver_.SetOptions(opts_.ToLqocOptions());
     if (threads_changed) {
       RebuildWorkers();
     }
@@ -1125,7 +1088,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   const bool use_direct_qp = has_nl && can_direct_qp;
   const int outer_iters =
       ((has_nl && !use_direct_qp) || (has_x_bounds_ && !can_direct_qp))
-          ? std::max(1, opts_.al_max_outer_iters)
+          ? std::max(1, opts_.al_max_iterations)
           : 1;
 
   Result res;
@@ -1257,26 +1220,33 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
               ? 1e-2
               : opts_.lm_max;
       bool lq_ok = false;
-      while (lm_reg <= lm_cap) {
-        auto lq_opts = lq_solver_.options();
-        lq_opts.regularization = lm_reg;
-        lq_solver_.SetOptions(lq_opts);
-        if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
-          lq_ok = true;
-          have_valid_qp = true;
-          break;
+      if (opts_.qp_fixed_budget) {
+        if (lq_solver_.options().regularization != lm_reg) {
+          lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
         }
-        if (lq_solver_.last_hpipm_status() == 4 ||
-            (opts_.soft_x_bounds && lq_solver_.last_hpipm_status() == 1)) {
-          break;
+        lq_ok = lq_solver_.Solve(lq_prob_, lq_sol_);
+        have_valid_qp = lq_ok;
+      } else {
+        while (lm_reg <= lm_cap) {
+          lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
+          if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
+            lq_ok = true;
+            have_valid_qp = true;
+            break;
+          }
+          if (lq_solver_.last_hpipm_status() == 4 ||
+              (opts_.soft_x_bounds && lq_solver_.last_hpipm_status() == 1)) {
+            break;
+          }
+          lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
         }
-        lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
       }
 
       // If linearized constrained HPIPM QP was infeasible or hit max IPM iters
       // at current iterate, fall back cleanly to smooth AL / box-penalty
       // quadraticization while keeping hard input bounds active.
-      if (!lq_ok && ((has_nl && !force_al_step) || lq_prob_.has_x_bounds)) {
+      if (!opts_.qp_fixed_budget && !lq_ok &&
+          ((has_nl && !force_al_step) || lq_prob_.has_x_bounds)) {
         if (has_nl && !force_al_step) {
           force_al_step = true;
           lq_prob_.has_general_constraints = false;
@@ -1306,9 +1276,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         }
         lm_reg = 0.0;
         while (lm_reg <= opts_.lm_max) {
-          auto lq_opts = lq_solver_.options();
-          lq_opts.regularization = lm_reg;
-          lq_solver_.SetOptions(lq_opts);
+          lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
           if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
             lq_ok = true;
             have_valid_qp = true;
@@ -1362,7 +1330,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       double best_viol_box = viol_box;
       double best_viol_nl = viol_nl;
       double alpha = 1.0;
-      while (alpha >= opts_.line_search_min_alpha) {
+      for (int ls_eval = 0; ls_eval < opts_.line_search_max_evals &&
+                            alpha >= opts_.line_search_min_alpha;
+           ++ls_eval) {
         const double cost_try = RolloutCandidate(x0, t0, alpha);
         if (std::isfinite(cost_try)) {
           const double vb_try = ComputeStateBoundViolation(x_try_);
@@ -1378,9 +1348,11 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                 cost_try + (force_al_step
                                 ? (al_try + state_penalty * vb_try)
                                 : (state_penalty * (vb_try + vnl_try)));
-            const bool improved = (has_x_bounds_ || has_nl)
-                                      ? (merit_try < merit_nom)
-                                      : (cost_try < cost_nom);
+            const bool improved =
+                (opts_.globalization == GlobalizationMode::kNone)
+                    ? true
+                    : ((has_x_bounds_ || has_nl) ? (merit_try < merit_nom)
+                                                 : (cost_try < cost_nom));
             if (improved) {
               accepted = true;
               best_cost = cost_try;

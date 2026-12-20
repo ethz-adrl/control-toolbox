@@ -403,8 +403,8 @@ int main(int argc, char** argv) {
     opts.qp_backend = ct::LQOCSolver::HasHpipmSupport()
                           ? ct::LQOCSolver::Backend::kHpipm
                           : ct::LQOCSolver::Backend::kAuto;
-    opts.hpipm_max_iter = 80;
-    opts.hpipm_tol = 1e-5;
+    opts.qp_max_iterations = 80;
+    opts.qp_tolerance = 1e-5;
 
     ct::GNMS gnms(ddyn, cost, N, cfg.dt, opts);
     gnms.SetInputBounds(u_lb, u_ub);

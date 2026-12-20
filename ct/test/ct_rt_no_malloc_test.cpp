@@ -617,7 +617,7 @@ TEST(RealtimeNoMallocTest, Phase3GnmsAndConstrainedIlqrZeroMalloc) {
 
   ILQR::Options i_opts;
   i_opts.qp_backend = LQOCSolver::Backend::kRiccati;
-  i_opts.al_max_outer_iters = 4;
+  i_opts.al_max_iterations = 4;
   ILQR ilqr(dyn, cost, 15, 0.04, i_opts);
   Vector g_lb(1), g_ub(1);
   g_lb << -2.0;
@@ -879,7 +879,7 @@ TEST(RealtimeNoMallocTest, Tier1BoxRiccatiAndHpipmWarmStartZeroAllocations) {
   if (LQOCSolver::HasHpipmSupport()) {
     GNMS::Options gm_hpipm_opts = GnmsMPC::DefaultOptions();
     gm_hpipm_opts.qp_backend = LQOCSolver::Backend::kHpipm;
-    gm_hpipm_opts.hpipm_warm_start = true;
+    gm_hpipm_opts.qp_warm_start = true;
     GnmsMPC mpc_hpipm(pend, cost, 15, dt, gm_hpipm_opts);
     const Vector x_lb = Vector::Constant(2, -5.0);
     const Vector x_ub = Vector::Constant(2, 5.0);
@@ -1005,6 +1005,76 @@ TEST(RealtimeNoMallocTest, GeometryAndQuantizationZeroMalloc) {
     EXPECT_EQ(g_cpp_alloc_count, 0);
   }
   qn.Reset();
+}
+
+TEST(RealtimeNoMallocTest, HpipmSparseConstraintRebindZeroMalloc) {
+#ifdef CT_USE_HPIPM
+  constexpr int kNx = 8;
+  constexpr int kNu = 2;
+  constexpr int kN = 12;
+  const double inf = std::numeric_limits<double>::infinity();
+
+  LQOCProblem prob;
+  prob.Resize(kNx, kNu, kN);
+  for (int k = 0; k < kN; ++k) {
+    const auto uk = static_cast<std::size_t>(k);
+    prob.Q[uk] = Matrix::Identity(kNx, kNx);
+    prob.R[uk] = Matrix::Identity(kNu, kNu) * 0.1;
+    prob.q[uk].setConstant(-0.2);
+    prob.A[uk] = Matrix::Identity(kNx, kNx);
+    prob.B[uk] = Matrix::Zero(kNx, kNu);
+    prob.B[uk](0, 0) = 0.1;
+    prob.B[uk](1, 1) = 0.1;
+    prob.du_lb[uk] << -1.0, -inf;
+    prob.du_ub[uk] << 1.0, inf;
+  }
+  prob.Q[static_cast<std::size_t>(kN)] = Matrix::Identity(kNx, kNx) * 2.0;
+
+  LQOCProblem::Solution sol;
+  sol.Resize(kNx, kNu, kN);
+
+  LQOCSolver solver;
+  solver.Resize(kNx, kNu, kN);
+  LQOCSolver::Options opts = SolverOptions::Mpc().ToLqocOptions();
+  opts.freeze_allocations = true;
+  solver.SetOptions(opts);
+
+  // Warm call with maximal constraints so pre-allocated buffers are settled.
+  prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
+  for (int k = 1; k <= kN; ++k) {
+    prob.dx_lb[static_cast<std::size_t>(k)].setConstant(-1.0);
+    prob.dx_ub[static_cast<std::size_t>(k)].setConstant(1.0);
+  }
+  ASSERT_TRUE(solver.Solve(prob, sol));
+
+  {
+    RealtimeNoMallocGuard guard;
+    // Cycle between full, sparse, shifted sparse, and unconstrained modes.
+    for (int iter = 0; iter < 6; ++iter) {
+      const int mode = iter % 3;
+      for (int k = 1; k <= kN; ++k) {
+        const auto uk = static_cast<std::size_t>(k);
+        prob.dx_lb[uk].setConstant(-inf);
+        prob.dx_ub[uk].setConstant(inf);
+        if (mode == 1) {
+          prob.dx_lb[uk](0) = -0.4;
+          prob.dx_ub[uk](0) = 0.4;
+          prob.dx_lb[uk](5) = -0.4;
+          prob.dx_ub[uk](5) = 0.4;
+        } else if (mode == 2) {
+          prob.dx_lb[uk](2) = -0.4;
+          prob.dx_ub[uk](2) = 0.4;
+          prob.dx_lb[uk](6) = -0.4;
+          prob.dx_ub[uk](6) = 0.4;
+        }
+      }
+      prob.has_x_bounds = (mode != 0);
+      ASSERT_TRUE(solver.Solve(prob, sol));
+    }
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+#endif
 }
 
 }  // namespace

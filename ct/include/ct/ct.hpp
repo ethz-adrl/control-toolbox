@@ -13,4 +13,5 @@
 #include "ct/lqoc.hpp"
 #include "ct/lqr.hpp"
 #include "ct/mpc.hpp"
+#include "ct/options.hpp"
 #include "ct/types.hpp"
