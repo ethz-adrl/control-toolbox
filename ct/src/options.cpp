@@ -55,7 +55,9 @@ bool SolveQpWithLmBackoff(LQOCSolver& solver, const LQOCProblem& prob,
                           bool check_hpipm_abort) {
   while (lm_reg <= lm_cap) {
     if (solver.options().regularization != lm_reg) {
-      solver.SetOptions(opts.ToLqocOptions(lm_reg));
+      LQOCSolver::Options lq_opts = solver.options();
+      lq_opts.regularization = lm_reg;
+      solver.SetOptions(lq_opts);
     }
     if (solver.Solve(prob, sol)) {
       return true;

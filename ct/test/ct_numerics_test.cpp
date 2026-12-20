@@ -3655,5 +3655,83 @@ TEST(NumericsTest, GnmsAndIlqrRtiFuseInitialEvaluationAndLinearization) {
   }
 }
 
+TEST(NumericsTest, HpipmSelectiveGainsAndCostSkip) {
+#ifndef CT_USE_HPIPM
+  GTEST_SKIP() << "HPIPM support disabled";
+#else
+  constexpr int kNx = 4;
+  constexpr int kNu = 2;
+  constexpr int kN = 12;
+  constexpr int kNg = 1;
+  const double kInf = std::numeric_limits<double>::infinity();
+
+  LQOCProblem prob;
+  prob.Resize(kNx, kNu, kN, kNg);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(kN); ++k) {
+    prob.Q[k] = Matrix::Identity(kNx, kNx) * 2.0;
+    prob.R[k] = Matrix::Identity(kNu, kNu) * 0.25;
+    prob.P[k] = Matrix::Zero(kNu, kNx);
+    prob.A[k] = Matrix::Identity(kNx, kNx);
+    prob.A[k](0, 2) = 0.04;
+    prob.A[k](1, 3) = 0.04;
+    prob.B[k] = Matrix::Zero(kNx, kNu);
+    prob.B[k](2, 0) = 0.04;
+    prob.B[k](3, 1) = 0.04;
+    prob.b[k] << 0.01, -0.005, 0.02, -0.015;
+    prob.q[k] << 0.4, -0.3, 0.1, -0.05;
+    prob.r[k] << 0.02, -0.03;
+    prob.du_lb[k].setConstant(-1.2);
+    prob.du_ub[k].setConstant(1.2);
+    prob.dx_lb[k + 1] << -0.35, -kInf, -0.6, -kInf;
+    prob.dx_ub[k + 1] << 0.35, 0.45, kInf, 0.6;
+    prob.C[k] << 1.0, 1.0, 0.0, 0.0;
+    prob.D[k] << 0.1, -0.1;
+    prob.d_lb[k](0) = -0.5;
+    prob.d_ub[k](0) = 0.5;
+  }
+  prob.Q[static_cast<std::size_t>(kN)] = Matrix::Identity(kNx, kNx) * 6.0;
+  prob.q[static_cast<std::size_t>(kN)] << 1.2, -0.8, 0.2, -0.1;
+  prob.C[static_cast<std::size_t>(kN)] << 1.0, -1.0, 0.0, 0.0;
+  prob.d_lb[static_cast<std::size_t>(kN)](0) = -0.4;
+  prob.d_ub[static_cast<std::size_t>(kN)](0) = 0.4;
+  prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
+  prob.has_general_constraints = true;
+
+  LQOCSolver::Options full_opts;
+  full_opts.backend = LQOCSolver::Backend::kHpipm;
+  full_opts.soft_x_bounds = true;
+  full_opts.x_slack_l1 = 500.0;
+  full_opts.x_slack_l2 = 100.0;
+  full_opts.tolerance = 1e-10;
+  LQOCSolver solver_full;
+  solver_full.Resize(kNx, kNu, kN, kNg);
+  solver_full.SetOptions(full_opts);
+  LQOCProblem::Solution sol_full;
+  sol_full.Resize(kNx, kNu, kN);
+  ASSERT_TRUE(solver_full.Solve(prob, sol_full));
+
+  LQOCSolver::Options sel_opts = full_opts;
+  sel_opts.extract_full_riccati_gains = false;
+  sel_opts.compute_solution_cost = false;
+  LQOCSolver solver_sel;
+  solver_sel.Resize(kNx, kNu, kN, kNg);
+  solver_sel.SetOptions(sel_opts);
+  LQOCProblem::Solution sol_sel;
+  sol_sel.Resize(kNx, kNu, kN);
+  sol_sel.cost = 123.45;
+  ASSERT_TRUE(solver_sel.Solve(prob, sol_sel));
+  EXPECT_DOUBLE_EQ(sol_sel.cost, 0.0);
+  EXPECT_LT((sol_sel.L[0] - sol_full.L[0]).cwiseAbs().maxCoeff(), 1e-9);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(kN); ++k) {
+    EXPECT_LT((sol_sel.du[k] - sol_full.du[k]).cwiseAbs().maxCoeff(), 1e-8);
+    EXPECT_LT((sol_sel.dx[k + 1] - sol_full.dx[k + 1]).cwiseAbs().maxCoeff(),
+              1e-8);
+    EXPECT_LT((sol_sel.lam[k + 1] - sol_full.lam[k + 1]).cwiseAbs().maxCoeff(),
+              1e-7);
+  }
+#endif
+}
+
 }  // namespace
 }  // namespace ct

@@ -776,7 +776,7 @@ void ILQR::AllocateWorkspace() {
   lq_sol_.Resize(nx_, nu_, horizon_);
   lq_solver_.Resize(nx_, nu_, horizon_, max_ng);
 
-  lq_solver_.SetOptions(opts_.ToLqocOptions());
+  SyncLqSolverOptions();
 
   const auto h_sz = static_cast<std::size_t>(horizon_);
   x_nom_.assign(h_sz + 1, Vector::Zero(nx_));
@@ -795,12 +795,18 @@ void ILQR::AllocateWorkspace() {
   RebuildWorkers();
 }
 
+void ILQR::SyncLqSolverOptions(double regularization) {
+  LQOCSolver::Options lq = opts_.ToLqocOptions(regularization);
+  lq.compute_solution_cost = false;
+  lq_solver_.SetOptions(lq);
+}
+
 void ILQR::SetOptions(const Options& opts) {
   opts.Validate();
   const bool threads_changed = (opts.num_threads != opts_.num_threads);
   opts_ = opts;
   if (horizon_ > 0) {
-    lq_solver_.SetOptions(opts_.ToLqocOptions());
+    SyncLqSolverOptions();
     if (threads_changed) {
       RebuildWorkers();
     }
@@ -1246,7 +1252,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       bool lq_ok = false;
       if (opts_.qp_fixed_budget) {
         if (lq_solver_.options().regularization != lm_reg) {
-          lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
+          SyncLqSolverOptions(lm_reg);
         }
         lq_ok = lq_solver_.Solve(lq_prob_, lq_sol_);
       } else {

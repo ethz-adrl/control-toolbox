@@ -1257,5 +1257,59 @@ TEST(RealtimeNoMallocTest, FusedIntegratorsAndSolversZeroMalloc) {
   }
 }
 
+TEST(RealtimeNoMallocTest, HpipmSelectiveGainsZeroMalloc) {
+#ifndef CT_USE_HPIPM
+  GTEST_SKIP() << "HPIPM support disabled";
+#else
+  constexpr int kNx = 4;
+  constexpr int kNu = 2;
+  constexpr int kN = 12;
+  LQOCSolver solver;
+  solver.Resize(kNx, kNu, kN, 0);
+  LQOCSolver::Options opts;
+  opts.backend = LQOCSolver::Backend::kHpipm;
+  opts.soft_x_bounds = true;
+  opts.fixed_budget = true;
+  opts.max_iterations = 20;
+  opts.extract_full_riccati_gains = false;
+  opts.compute_solution_cost = false;
+  solver.SetOptions(opts);
+
+  LQOCProblem prob;
+  prob.Resize(kNx, kNu, kN, 0);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(kN); ++k) {
+    prob.Q[k] = Matrix::Identity(kNx, kNx);
+    prob.R[k] = Matrix::Identity(kNu, kNu) * 0.1;
+    prob.A[k] = Matrix::Identity(kNx, kNx);
+    prob.A[k](0, 2) = 0.025;
+    prob.A[k](1, 3) = 0.025;
+    prob.B[k] = Matrix::Zero(kNx, kNu);
+    prob.B[k](2, 0) = 0.025;
+    prob.B[k](3, 1) = 0.025;
+    prob.q[k] << 0.2, -0.2, 0.0, 0.0;
+    prob.du_lb[k].setConstant(-1.0);
+    prob.du_ub[k].setConstant(1.0);
+    prob.dx_lb[k + 1].setConstant(-0.5);
+    prob.dx_ub[k + 1].setConstant(0.5);
+  }
+  prob.Q[static_cast<std::size_t>(kN)] = Matrix::Identity(kNx, kNx) * 2.0;
+  prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
+
+  LQOCProblem::Solution sol;
+  sol.Resize(kNx, kNu, kN);
+  ASSERT_TRUE(solver.Solve(prob, sol));
+  {
+    RealtimeNoMallocGuard guard;
+    for (int step = 0; step < 5; ++step) {
+      prob.b[0] << 0.01 * (step + 1), -0.01 * (step + 1), 0.0, 0.0;
+      solver.ShiftWarmStart(1);
+      ASSERT_TRUE(solver.Solve(prob, sol));
+    }
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+#endif
+}
+
 }  // namespace
 }  // namespace ct

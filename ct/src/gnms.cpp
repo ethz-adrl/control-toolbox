@@ -156,12 +156,19 @@ void GNMS::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   AllocateWorkspace();
 }
 
+void GNMS::SyncLqSolverOptions(double regularization) {
+  LQOCSolver::Options lq = opts_.ToLqocOptions(regularization);
+  lq.compute_solution_cost = false;
+  lq.extract_full_riccati_gains = !opts_.IsRtiSingleStep();
+  lq_solver_.SetOptions(lq);
+}
+
 void GNMS::SetOptions(const Options& opts) {
   opts.Validate();
   const bool threads_changed = (opts.num_threads != opts_.num_threads);
   opts_ = opts;
   if (horizon_ > 0) {
-    lq_solver_.SetOptions(opts_.ToLqocOptions());
+    SyncLqSolverOptions();
     if (threads_changed) {
       RebuildWorkers();
     }
@@ -238,7 +245,7 @@ void GNMS::AllocateWorkspace() {
   d_ub_soc_saved_.assign(static_cast<std::size_t>(horizon_) + 1,
                          Vector::Zero(max_ng));
 
-  lq_solver_.SetOptions(opts_.ToLqocOptions());
+  SyncLqSolverOptions();
 
   x_nom_.assign(static_cast<std::size_t>(horizon_) + 1, Vector::Zero(nx_));
   u_nom_.assign(static_cast<std::size_t>(horizon_), Vector::Zero(nu_));
@@ -795,7 +802,7 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       bool lq_ok = false;
       if (opts_.qp_fixed_budget) {
         if (lq_solver_.options().regularization != lm_reg) {
-          lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
+          SyncLqSolverOptions(lm_reg);
         }
         lq_ok = lq_solver_.Solve(lq_prob_, lq_sol_);
       } else {

@@ -958,7 +958,11 @@ NB_MODULE(_ct, m) {
       .def_rw("soft_x_bounds", &ct::LQOCSolver::Options::soft_x_bounds)
       .def_rw("x_slack_l1", &ct::LQOCSolver::Options::x_slack_l1)
       .def_rw("x_slack_l2", &ct::LQOCSolver::Options::x_slack_l2)
-      .def_rw("fixed_budget", &ct::LQOCSolver::Options::fixed_budget);
+      .def_rw("fixed_budget", &ct::LQOCSolver::Options::fixed_budget)
+      .def_rw("extract_full_riccati_gains",
+              &ct::LQOCSolver::Options::extract_full_riccati_gains)
+      .def_rw("compute_solution_cost",
+              &ct::LQOCSolver::Options::compute_solution_cost);
 
   nb::class_<ct::LQOCSolver>(
       m, "LQOCSolver",

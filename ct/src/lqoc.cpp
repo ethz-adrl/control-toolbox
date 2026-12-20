@@ -951,7 +951,9 @@ void LQOCSolver::RunRiccatiForwardPass(const LQOCProblem& p,
     sol.lam[k + 1] = sv_[k + 1];
     sol.lam[k + 1].noalias() += S_[k + 1] * sol.dx[k + 1];
   }
-  sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+  sol.cost = opts_.compute_solution_cost
+                 ? ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_)
+                 : 0.0;
 }
 
 // Unconstrained LQR / finite-horizon Riccati backward sweep followed by
@@ -1396,7 +1398,9 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
         }
       }
       sol.lam = box_lam_;
-      sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+      sol.cost = opts_.compute_solution_cost
+                     ? ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_)
+                     : 0.0;
       return true;
     }
 
@@ -1536,7 +1540,9 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
         sol.dx = box_dx_cur_;
         sol.du = box_du_cur_;
         sol.lam = box_lam_;
-        sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+        sol.cost = opts_.compute_solution_cost
+                       ? ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_)
+                       : 0.0;
         return true;
       }
       box_act_[static_cast<std::size_t>(worst_k)]
@@ -1607,7 +1613,9 @@ bool LQOCSolver::SolveBoxRiccati(const LQOCProblem& p,
   sol.dx = box_dx_cur_;
   sol.du = box_du_cur_;
   sol.lam = box_lam_;
-  sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+  sol.cost = opts_.compute_solution_cost
+                 ? ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_)
+                 : 0.0;
   return false;
 }
 
@@ -1868,11 +1876,16 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     d_ocp_qp_sol_get_u(k, &w.qp_sol, sol.du[uk].data());
     d_ocp_qp_sol_get_x(k + 1, &w.qp_sol, sol.dx[uk + 1].data());
     d_ocp_qp_sol_get_pi(k, &w.qp_sol, sol.lam[uk + 1].data());
-    d_ocp_qp_ipm_get_ric_k(&w.qp, &w.arg, &w.ws, k, sol.lv[uk].data());
   }
-  for (int k = 1; k < N; ++k) {
-    const auto uk = static_cast<std::size_t>(k);
-    d_ocp_qp_ipm_get_ric_K(&w.qp, &w.arg, &w.ws, k, sol.L[uk].data());
+  if (opts_.extract_full_riccati_gains) {
+    for (int k = 0; k < N; ++k) {
+      d_ocp_qp_ipm_get_ric_k(&w.qp, &w.arg, &w.ws, k,
+                             sol.lv[static_cast<std::size_t>(k)].data());
+    }
+    for (int k = 1; k < N; ++k) {
+      d_ocp_qp_ipm_get_ric_K(&w.qp, &w.arg, &w.ws, k,
+                             sol.L[static_cast<std::size_t>(k)].data());
+    }
   }
 
   sol.lam[0] = p.q[0];
@@ -1930,13 +1943,17 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     for (int k = 0; k < N; ++k) {
       const auto uk = static_cast<std::size_t>(k);
       if (!sol.du[uk].allFinite() || !sol.dx[uk + 1].allFinite() ||
-          !sol.lv[uk].allFinite() || !sol.L[uk].allFinite()) {
+          (k == 0 && !sol.L[0].allFinite()) ||
+          (opts_.extract_full_riccati_gains &&
+           (!sol.lv[uk].allFinite() || !sol.L[uk].allFinite()))) {
         return false;
       }
     }
   }
 
-  sol.cost = ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_);
+  sol.cost = opts_.compute_solution_cost
+                 ? ComputeSolutionCost(p, sol, tmp_nx_, tmp_nu_)
+                 : 0.0;
   return true;
 #else
   (void)p;

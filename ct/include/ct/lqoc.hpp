@@ -94,6 +94,8 @@ class LQOCSolver {
     double x_slack_l1 = 1e4;
     double x_slack_l2 = 1e3;
     bool fixed_budget = false;
+    bool extract_full_riccati_gains = true;
+    bool compute_solution_cost = true;
   };
 
   LQOCSolver();

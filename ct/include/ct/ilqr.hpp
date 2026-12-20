@@ -216,6 +216,7 @@ class ILQR {
   void ResizeConstraintWorkspace();
   void RebuildWorkers();
   void SyncWorkerCosts();
+  void SyncLqSolverOptions(double regularization = 0.0);
   void RunParallel(int n_threads, void (*fn)(void*, int, int, int),
                    void* ctx) const;
   double RolloutNominal(const ConstVectorRef& x0, double t0,
