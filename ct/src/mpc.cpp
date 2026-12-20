@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 namespace ct {
@@ -42,6 +43,96 @@ int ComputeShiftSteps(double t_now, bool* has_last_time, double* last_time,
   return shift;
 }
 
+template <typename Solver>
+void ConfigureCommon(Solver& solver, StateFeedbackPolicy& policy,
+                     Vector& zero_u, Vector& x_pred, Vector& x_fb, Vector& u_fb,
+                     double& t_fb, bool& has_feedback, bool& has_x_pred,
+                     bool& has_policy, bool& has_last_time, double& last_time,
+                     double& last_shift_time, DiscreteDynamics dynamics,
+                     CostModel cost, int horizon, double dt,
+                     const SolverOptions& opts) {
+  solver.Configure(std::move(dynamics), std::move(cost), horizon, dt, opts);
+  policy.Resize(solver.nx(), solver.nu(), horizon);
+  zero_u = Vector::Zero(solver.nu());
+  x_pred = Vector::Zero(solver.nx());
+  x_fb = Vector::Zero(solver.nx());
+  u_fb = Vector::Zero(solver.nu());
+  t_fb = 0.0;
+  has_feedback = false;
+  has_x_pred = false;
+  has_policy = false;
+  has_last_time = false;
+  last_time = 0.0;
+  last_shift_time = 0.0;
+}
+
+void ResetFlags(bool& has_last_time, double& last_time, double& last_shift_time,
+                bool& has_feedback, bool& has_x_pred, bool& has_policy) {
+  has_last_time = false;
+  last_time = 0.0;
+  last_shift_time = 0.0;
+  has_feedback = false;
+  has_x_pred = false;
+  has_policy = false;
+}
+
+template <typename Solver>
+void FeedbackCommon(const Solver& solver, const StateFeedbackPolicy& policy,
+                    double last_time, bool has_policy, const char* cls_name,
+                    const ConstVectorRef& x_now, VectorRef u0, Vector& x_fb,
+                    Vector& u_fb, double& t_fb, bool& has_feedback) {
+  if (solver.horizon() <= 0 || !has_policy) {
+    throw std::runtime_error(std::string(cls_name) +
+                             "::Feedback requires Prepare() or Step() first");
+  }
+  detail::CheckSize(x_now, solver.nx(), "x_now");
+  detail::CheckSize(u0, solver.nu(), "u0");
+  policy.Evaluate(last_time, x_now, u0);
+  if (solver.has_u_bounds()) {
+    const Vector& lb = solver.u_lb();
+    const Vector& ub = solver.u_ub();
+    for (int i = 0; i < solver.nu(); ++i) {
+      u0(i) = std::clamp(u0(i), lb(i), ub(i));
+    }
+  }
+  x_fb = x_now;
+  u_fb = u0;
+  t_fb = last_time;
+  has_feedback = true;
+}
+
+template <typename Solver>
+typename Solver::Result PrepareCommon(Solver& solver,
+                                      StateFeedbackPolicy& policy, int shift,
+                                      double t_now, Vector& x_pred,
+                                      Vector& x_fb, const Vector& u_fb,
+                                      double t_fb, bool& has_feedback,
+                                      bool& has_x_pred, bool& has_policy) {
+  if (has_feedback) {
+    if (shift <= 0) {
+      x_pred = x_fb;
+    } else {
+      solver.dynamics().Evaluate(t_fb, x_fb, u_fb, x_pred);
+      double t_cur = t_fb + solver.dt();
+      const int steps = std::min(shift, solver.horizon());
+      for (int s = 1; s < steps; ++s) {
+        x_fb = x_pred;
+        const auto u_idx = static_cast<std::size_t>(s - 1);
+        solver.dynamics().Evaluate(t_cur, x_fb, solver.u_trajectory()[u_idx],
+                                   x_pred);
+        t_cur += solver.dt();
+      }
+    }
+    has_x_pred = true;
+  } else if (!has_x_pred) {
+    x_pred = solver.x_trajectory()[0];
+  }
+  const typename Solver::Result res = solver.Solve(x_pred, policy, t_now);
+  has_policy = true;
+  has_feedback = false;
+  return res;
+}
+
 }  // namespace
 
 MPC::Options MPC::DefaultOptions() { return SolverOptions::Mpc(); }
@@ -63,21 +154,19 @@ void MPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
 
 void MPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
                     double dt, const ILQR::Options& opts) {
-  solver_.Configure(std::move(dynamics), std::move(cost), horizon, dt, opts);
-  policy_.Resize(solver_.nx(), solver_.nu(), horizon);
-  zero_u_ = Vector::Zero(solver_.nu());
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
+  ConfigureCommon(solver_, policy_, zero_u_, x_pred_, x_fb_, u_fb_, t_fb_,
+                  has_feedback_, has_x_pred_, has_policy_, has_last_time_,
+                  last_time_, last_shift_time_, std::move(dynamics),
+                  std::move(cost), horizon, dt, opts);
 }
 
 void MPC::Reset() {
   if (solver_.horizon() <= 0) {
     throw std::runtime_error("MPC is unconfigured");
   }
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
+  ResetFlags(has_last_time_, last_time_, last_shift_time_, has_feedback_,
+             has_x_pred_, has_policy_);
+  x_pred_.setZero();
   solver_.SetConstantInitialGuess(zero_u_);
 }
 
@@ -85,18 +174,42 @@ void MPC::Reset(const ConstVectorRef& u_init) {
   if (solver_.horizon() <= 0) {
     throw std::runtime_error("MPC is unconfigured");
   }
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
+  ResetFlags(has_last_time_, last_time_, last_shift_time_, has_feedback_,
+             has_x_pred_, has_policy_);
+  x_pred_.setZero();
   if (u_init.size() > 0) {
+    detail::CheckSize(u_init, solver_.nu(), "u_init");
     solver_.SetConstantInitialGuess(u_init);
   } else {
     solver_.SetConstantInitialGuess(zero_u_);
   }
 }
 
+void MPC::Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
+                double /*t0*/) {
+  if (solver_.horizon() <= 0) {
+    throw std::runtime_error("MPC is unconfigured");
+  }
+  detail::CheckSize(x0, solver_.nx(), "x0");
+  ResetFlags(has_last_time_, last_time_, last_shift_time_, has_feedback_,
+             has_x_pred_, has_policy_);
+  x_pred_ = x0;
+  has_x_pred_ = true;
+  solver_.SetInitialGuess(u_init);
+}
+
+int MPC::UpdateClockAndShift(double t_now) {
+  const int shift =
+      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, &last_shift_time_,
+                        solver_.dt(), solver_.horizon());
+  if (shift > 0) {
+    solver_.ShiftWarmStart(shift);
+  }
+  return shift;
+}
+
 // Full closed-loop MPC tick: advance warm-start horizon, solve bounded iLQR
-// from x_now at t_now, and return the first control input u0.
+// from x_now at t_now, and evaluate Feedback(x_now, u0).
 ILQR::Result MPC::Step(double t_now, const ConstVectorRef& x_now,
                        VectorRef u0) {
   if (solver_.horizon() <= 0) {
@@ -105,16 +218,25 @@ ILQR::Result MPC::Step(double t_now, const ConstVectorRef& x_now,
   detail::CheckSize(x_now, solver_.nx(), "x_now");
   detail::CheckSize(u0, solver_.nu(), "u0");
 
-  const int shift =
-      ComputeShiftSteps(t_now, &has_last_time_, &last_time_, &last_shift_time_,
-                        solver_.dt(), solver_.horizon());
-  if (shift > 0) {
-    solver_.ShiftWarmStart(shift);
-  }
-
-  ILQR::Result res = solver_.Solve(x_now, policy_, t_now);
-  policy_.Evaluate(t_now, x_now, u0);
+  UpdateClockAndShift(t_now);
+  const ILQR::Result res = solver_.Solve(x_now, policy_, t_now);
+  has_policy_ = true;
+  Feedback(x_now, u0);
   return res;
+}
+
+ILQR::Result MPC::Prepare(double t_now) {
+  if (solver_.horizon() <= 0) {
+    throw std::runtime_error("MPC is unconfigured");
+  }
+  const int shift = UpdateClockAndShift(t_now);
+  return PrepareCommon(solver_, policy_, shift, t_now, x_pred_, x_fb_, u_fb_,
+                       t_fb_, has_feedback_, has_x_pred_, has_policy_);
+}
+
+void MPC::Feedback(const ConstVectorRef& x_now, VectorRef u0) const {
+  FeedbackCommon(solver_, policy_, last_time_, has_policy_, "MPC", x_now, u0,
+                 x_fb_, u_fb_, t_fb_, has_feedback_);
 }
 
 GnmsMPC::GnmsMPC(DiscreteDynamics dynamics, CostModel cost, int horizon,
@@ -135,29 +257,18 @@ void GnmsMPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
 
 void GnmsMPC::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
                         double dt, const GNMS::Options& opts) {
-  solver_.Configure(std::move(dynamics), std::move(cost), horizon, dt, opts);
-  policy_.Resize(solver_.nx(), solver_.nu(), horizon);
-  zero_u_ = Vector::Zero(solver_.nu());
-  x_pred_ = Vector::Zero(solver_.nx());
-  x_fb_ = Vector::Zero(solver_.nx());
-  u_fb_ = Vector::Zero(solver_.nu());
-  t_fb_ = 0.0;
-  has_feedback_ = false;
-  has_policy_ = false;
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
+  ConfigureCommon(solver_, policy_, zero_u_, x_pred_, x_fb_, u_fb_, t_fb_,
+                  has_feedback_, has_x_pred_, has_policy_, has_last_time_,
+                  last_time_, last_shift_time_, std::move(dynamics),
+                  std::move(cost), horizon, dt, opts);
 }
 
 void GnmsMPC::Reset() {
   if (solver_.horizon() <= 0) {
     throw std::runtime_error("GnmsMPC is unconfigured");
   }
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
-  has_feedback_ = false;
-  has_policy_ = false;
+  ResetFlags(has_last_time_, last_time_, last_shift_time_, has_feedback_,
+             has_x_pred_, has_policy_);
   x_pred_.setZero();
   solver_.SetConstantInitialGuess(x_pred_, zero_u_, 0.0);
 }
@@ -166,11 +277,8 @@ void GnmsMPC::Reset(const ConstVectorRef& u_init) {
   if (solver_.horizon() <= 0) {
     throw std::runtime_error("GnmsMPC is unconfigured");
   }
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
-  has_feedback_ = false;
-  has_policy_ = false;
+  ResetFlags(has_last_time_, last_time_, last_shift_time_, has_feedback_,
+             has_x_pred_, has_policy_);
   x_pred_.setZero();
   if (u_init.size() > 0) {
     detail::CheckSize(u_init, solver_.nu(), "u_init");
@@ -185,11 +293,10 @@ void GnmsMPC::Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
   if (solver_.horizon() <= 0) {
     throw std::runtime_error("GnmsMPC is unconfigured");
   }
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
-  has_feedback_ = false;
-  has_policy_ = false;
+  ResetFlags(has_last_time_, last_time_, last_shift_time_, has_feedback_,
+             has_x_pred_, has_policy_);
+  x_pred_ = x0;
+  has_x_pred_ = true;
   solver_.SetControlInitialGuess(x0, u_init, t0);
 }
 
@@ -198,11 +305,10 @@ void GnmsMPC::Reset(const std::vector<Vector>& x_init,
   if (solver_.horizon() <= 0) {
     throw std::runtime_error("GnmsMPC is unconfigured");
   }
-  has_last_time_ = false;
-  last_time_ = 0.0;
-  last_shift_time_ = 0.0;
-  has_feedback_ = false;
-  has_policy_ = false;
+  ResetFlags(has_last_time_, last_time_, last_shift_time_, has_feedback_,
+             has_x_pred_, has_policy_);
+  x_pred_ = x_init.empty() ? Vector::Zero(solver_.nx()) : x_init[0];
+  has_x_pred_ = !x_init.empty();
   solver_.SetInitialGuess(x_init, u_init);
 }
 
@@ -231,61 +337,18 @@ GNMS::Result GnmsMPC::Step(double t_now, const ConstVectorRef& x_now,
   return res;
 }
 
-// Real-Time Iteration (RTI) prepare phase: shift warm start and run a bounded
-// GNMS pass starting from the predicted state (propagated from the most recent
-// Feedback(x_now, u0) measurement when available) BEFORE the next measurement
-// arrives.
 GNMS::Result GnmsMPC::Prepare(double t_now) {
   if (solver_.horizon() <= 0) {
     throw std::runtime_error("GnmsMPC is unconfigured");
   }
   const int shift = UpdateClockAndShift(t_now);
-  if (has_feedback_) {
-    if (shift <= 0) {
-      x_pred_ = x_fb_;
-    } else {
-      solver_.dynamics().Evaluate(t_fb_, x_fb_, u_fb_, x_pred_);
-      double t_cur = t_fb_ + solver_.dt();
-      const int steps = std::min(shift, solver_.horizon());
-      for (int s = 1; s < steps; ++s) {
-        x_fb_ = x_pred_;
-        const auto u_idx = static_cast<std::size_t>(s - 1);
-        solver_.dynamics().Evaluate(t_cur, x_fb_, solver_.u_trajectory()[u_idx],
-                                    x_pred_);
-        t_cur += solver_.dt();
-      }
-    }
-  } else {
-    x_pred_ = solver_.x_trajectory()[0];
-  }
-  const GNMS::Result res = solver_.Solve(x_pred_, policy_, t_now);
-  has_policy_ = true;
-  has_feedback_ = false;
-  return res;
+  return PrepareCommon(solver_, policy_, shift, t_now, x_pred_, x_fb_, u_fb_,
+                       t_fb_, has_feedback_, has_x_pred_, has_policy_);
 }
 
-// Real-Time Iteration (RTI) feedback phase: evaluate the already-computed
-// linear feedback policy u0 = u_nom[0] + L_0 * (x_now - x_pred) and clamp,
-// recording (t, x_now, u0) so the next Prepare() closes the loop.
 void GnmsMPC::Feedback(const ConstVectorRef& x_now, VectorRef u0) const {
-  if (solver_.horizon() <= 0 || !has_policy_) {
-    throw std::runtime_error(
-        "GnmsMPC::Feedback requires Prepare() or Step() first");
-  }
-  detail::CheckSize(x_now, solver_.nx(), "x_now");
-  detail::CheckSize(u0, solver_.nu(), "u0");
-  policy_.Evaluate(last_time_, x_now, u0);
-  if (solver_.has_u_bounds()) {
-    const Vector& lb = solver_.u_lb();
-    const Vector& ub = solver_.u_ub();
-    for (int i = 0; i < solver_.nu(); ++i) {
-      u0(i) = std::clamp(u0(i), lb(i), ub(i));
-    }
-  }
-  x_fb_ = x_now;
-  u_fb_ = u0;
-  t_fb_ = last_time_;
-  has_feedback_ = true;
+  FeedbackCommon(solver_, policy_, last_time_, has_policy_, "GnmsMPC", x_now,
+                 u0, x_fb_, u_fb_, t_fb_, has_feedback_);
 }
 
 }  // namespace ct

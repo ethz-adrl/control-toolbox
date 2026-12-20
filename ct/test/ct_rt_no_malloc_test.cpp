@@ -1141,6 +1141,10 @@ TEST(RealtimeNoMallocTest, CachedHpipmSteadyAndRtiZeroMalloc) {
       const double t = static_cast<double>(k) * kDt;
       gmpc.Step(t, x0, u0);
       impc.Step(t, x0, u0);
+      gmpc.Feedback(x0, u0);
+      gmpc.Prepare(t + 0.5 * kDt);
+      impc.Feedback(x0, u0);
+      impc.Prepare(t + 0.5 * kDt);
     }
     EXPECT_EQ(g_cpp_alloc_count, 0);
   }

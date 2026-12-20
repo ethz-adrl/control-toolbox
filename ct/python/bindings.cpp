@@ -1850,164 +1850,107 @@ NB_MODULE(_ct, m) {
       .def_prop_ro("x_trajectory", &ct::DmsSolver::x_trajectory)
       .def_prop_ro("u_trajectory", &ct::DmsSolver::u_trajectory);
 
-  nb::class_<ct::MPC>(
-      m, "MPC", nb::dynamic_attr(),
-      "Real-time warm-started Model Predictive Controller wrapping ILQR.")
-      .def_static("default_options", &ct::MPC::DefaultOptions,
-                  "Return default Real-Time Iteration SolverOptions for MPC.")
-      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
-                       nb::handle_t<ct::CostModel> cost_h, int horizon,
-                       double dt) {
-             nb::object out = nb::cast(
-                 ct::MPC(nb::cast<const ct::DiscreteDynamics&>(dyn_h),
-                         nb::cast<const ct::CostModel&>(cost_h), horizon, dt));
-             InheritKeepalive(out, dyn_h);
-             InheritKeepalive(out, cost_h);
-             return out;
-           }),
-           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a)
-      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
-                       nb::handle_t<ct::CostModel> cost_h, int horizon,
-                       double dt, const ct::ILQR::Options& opts) {
-             nb::object out = nb::cast(ct::MPC(
-                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
-                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt, opts));
-             InheritKeepalive(out, dyn_h);
-             InheritKeepalive(out, cost_h);
-             return out;
-           }),
-           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
-      .def(
-          "set_input_bounds",
-          [](ct::MPC& self, const ct::Vector& lb, const ct::Vector& ub) {
-            self.solver().SetInputBounds(lb, ub);
-          },
-          "lb"_a, "ub"_a, "Set box constraints lb <= u <= ub on internal ILQR.")
-      .def(
-          "set_state_bounds",
-          [](ct::MPC& self, const ct::Vector& lb, const ct::Vector& ub) {
-            self.solver().SetStateBounds(lb, ub);
-          },
-          "lb"_a, "ub"_a, "Set box constraints lb <= x <= ub on internal ILQR.")
-      .def("clear_bounds", [](ct::MPC& self) { self.solver().ClearBounds(); })
-      .def(
-          "reset",
-          [](ct::MPC& self, const ct::Vector& u_init) { self.Reset(u_init); },
-          "u_init"_a = ct::Vector{})
-      .def(
-          "step",
-          [](ct::MPC& self, double t_now, const ct::Vector& x_now) {
-            ct::Vector u0(self.solver().nu());
-            ct::ILQR::Result res;
-            {
-              nb::gil_scoped_release release;
-              res = self.Step(t_now, x_now, u0);
-            }
-            return std::make_pair(u0, res);
-          },
-          "t_now"_a, "x_now"_a,
-          "Solve receding-horizon MPC at time t_now and state x_now; returns "
-          "(u0, ILQRResult).")
-      .def_prop_ro(
-          "solver",
-          &GetRefWithSharedKeepalive<ct::MPC, ct::ILQR, &ct::MPC::solver>)
-      .def_prop_ro("policy", &ct::MPC::policy,
-                   nb::rv_policy::reference_internal);
+  auto bind_mpc_common = [](auto& cls) {
+    using MpcT = typename std::decay_t<decltype(cls)>::Type;
+    using SolverT =
+        std::remove_reference_t<decltype(std::declval<MpcT&>().solver())>;
+    cls.def_static("default_options", &MpcT::DefaultOptions)
+        .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                         nb::handle_t<ct::CostModel> cost_h, int horizon,
+                         double dt) {
+               nb::object out = nb::cast(
+                   MpcT(nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                        nb::cast<const ct::CostModel&>(cost_h), horizon, dt));
+               InheritKeepalive(out, dyn_h);
+               InheritKeepalive(out, cost_h);
+               return out;
+             }),
+             "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a)
+        .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
+                         nb::handle_t<ct::CostModel> cost_h, int horizon,
+                         double dt, const typename SolverT::Options& opts) {
+               nb::object out = nb::cast(MpcT(
+                   nb::cast<const ct::DiscreteDynamics&>(dyn_h),
+                   nb::cast<const ct::CostModel&>(cost_h), horizon, dt, opts));
+               InheritKeepalive(out, dyn_h);
+               InheritKeepalive(out, cost_h);
+               return out;
+             }),
+             "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
+        .def(
+            "set_input_bounds",
+            [](MpcT& self, const ct::Vector& lb, const ct::Vector& ub) {
+              self.solver().SetInputBounds(lb, ub);
+            },
+            "lb"_a, "ub"_a)
+        .def(
+            "set_state_bounds",
+            [](MpcT& self, const ct::Vector& lb, const ct::Vector& ub) {
+              self.solver().SetStateBounds(lb, ub);
+            },
+            "lb"_a, "ub"_a)
+        .def("clear_bounds", [](MpcT& self) { self.solver().ClearBounds(); })
+        .def(
+            "reset",
+            [](MpcT& self, const ct::Vector& u_init) { self.Reset(u_init); },
+            "u_init"_a = ct::Vector{})
+        .def(
+            "reset_trajectory",
+            [](MpcT& self, const ct::Vector& x0,
+               const std::vector<ct::Vector>& u_init,
+               double t0) { self.Reset(x0, u_init, t0); },
+            "x0"_a, "u_init"_a, "t0"_a = 0.0)
+        .def(
+            "step",
+            [](MpcT& self, double t_now, const ct::Vector& x_now) {
+              ct::Vector u0(self.solver().nu());
+              typename SolverT::Result res;
+              {
+                nb::gil_scoped_release release;
+                res = self.Step(t_now, x_now, u0);
+              }
+              return std::make_pair(u0, res);
+            },
+            "t_now"_a, "x_now"_a)
+        .def(
+            "prepare",
+            [](MpcT& self, double t_now) {
+              typename SolverT::Result res;
+              {
+                nb::gil_scoped_release release;
+                res = self.Prepare(t_now);
+              }
+              return res;
+            },
+            "t_now"_a)
+        .def(
+            "feedback",
+            [](const MpcT& self, const ct::Vector& x_now) {
+              ct::Vector u0(self.solver().nu());
+              self.Feedback(x_now, u0);
+              return u0;
+            },
+            "x_now"_a)
+        .def_prop_ro("solver",
+                     &GetRefWithSharedKeepalive<MpcT, SolverT, &MpcT::solver>)
+        .def_prop_ro("policy", &MpcT::policy,
+                     nb::rv_policy::reference_internal);
+  };
 
-  nb::class_<ct::GnmsMPC>(
+  auto py_mpc = nb::class_<ct::MPC>(
+      m, "MPC", nb::dynamic_attr(),
+      "Real-time warm-started Model Predictive Controller wrapping ILQR.");
+  bind_mpc_common(py_mpc);
+
+  auto py_gnms_mpc = nb::class_<ct::GnmsMPC>(
       m, "GnmsMPC", nb::dynamic_attr(),
-      "Real-time warm-started Model Predictive Controller wrapping GNMS.")
-      .def_static("default_options", &ct::GnmsMPC::DefaultOptions)
-      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
-                       nb::handle_t<ct::CostModel> cost_h, int horizon,
-                       double dt) {
-             nb::object out = nb::cast(ct::GnmsMPC(
-                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
-                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt));
-             InheritKeepalive(out, dyn_h);
-             InheritKeepalive(out, cost_h);
-             return out;
-           }),
-           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a)
-      .def(nb::new_([](nb::handle_t<ct::DiscreteDynamics> dyn_h,
-                       nb::handle_t<ct::CostModel> cost_h, int horizon,
-                       double dt, const ct::GNMS::Options& opts) {
-             nb::object out = nb::cast(ct::GnmsMPC(
-                 nb::cast<const ct::DiscreteDynamics&>(dyn_h),
-                 nb::cast<const ct::CostModel&>(cost_h), horizon, dt, opts));
-             InheritKeepalive(out, dyn_h);
-             InheritKeepalive(out, cost_h);
-             return out;
-           }),
-           "dynamics"_a, "cost"_a, "horizon"_a, "dt"_a, "options"_a)
-      .def(
-          "set_input_bounds",
-          [](ct::GnmsMPC& self, const ct::Vector& lb, const ct::Vector& ub) {
-            self.solver().SetInputBounds(lb, ub);
-          },
-          "lb"_a, "ub"_a)
-      .def(
-          "set_state_bounds",
-          [](ct::GnmsMPC& self, const ct::Vector& lb, const ct::Vector& ub) {
-            self.solver().SetStateBounds(lb, ub);
-          },
-          "lb"_a, "ub"_a)
-      .def("clear_bounds",
-           [](ct::GnmsMPC& self) { self.solver().ClearBounds(); })
-      .def(
-          "reset",
-          [](ct::GnmsMPC& self, const ct::Vector& u_init) {
-            self.Reset(u_init);
-          },
-          "u_init"_a = ct::Vector{})
-      .def(
-          "reset_trajectory",
-          [](ct::GnmsMPC& self, const ct::Vector& x0,
-             const std::vector<ct::Vector>& u_init,
-             double t0) { self.Reset(x0, u_init, t0); },
-          "x0"_a, "u_init"_a, "t0"_a = 0.0)
-      .def(
-          "reset_shooting_guess",
-          [](ct::GnmsMPC& self, const std::vector<ct::Vector>& x_init,
-             const std::vector<ct::Vector>& u_init) {
-            self.Reset(x_init, u_init);
-          },
-          "x_init"_a, "u_init"_a)
-      .def(
-          "step",
-          [](ct::GnmsMPC& self, double t_now, const ct::Vector& x_now) {
-            ct::Vector u0(self.solver().nu());
-            ct::GNMS::Result res;
-            {
-              nb::gil_scoped_release release;
-              res = self.Step(t_now, x_now, u0);
-            }
-            return std::make_pair(u0, res);
-          },
-          "t_now"_a, "x_now"_a)
-      .def(
-          "prepare",
-          [](ct::GnmsMPC& self, double t_now) {
-            ct::GNMS::Result res;
-            {
-              nb::gil_scoped_release release;
-              res = self.Prepare(t_now);
-            }
-            return res;
-          },
-          "t_now"_a)
-      .def(
-          "feedback",
-          [](const ct::GnmsMPC& self, const ct::Vector& x_now) {
-            ct::Vector u0(self.solver().nu());
-            self.Feedback(x_now, u0);
-            return u0;
-          },
-          "x_now"_a)
-      .def_prop_ro("solver", &GetRefWithSharedKeepalive<ct::GnmsMPC, ct::GNMS,
-                                                        &ct::GnmsMPC::solver>)
-      .def_prop_ro("policy", &ct::GnmsMPC::policy,
-                   nb::rv_policy::reference_internal);
+      "Real-time warm-started Model Predictive Controller wrapping GNMS.");
+  bind_mpc_common(py_gnms_mpc);
+  py_gnms_mpc.def(
+      "reset_shooting_guess",
+      [](ct::GnmsMPC& self, const std::vector<ct::Vector>& x_init,
+         const std::vector<ct::Vector>& u_init) { self.Reset(x_init, u_init); },
+      "x_init"_a, "u_init"_a);
 
   nb::class_<ct::ExtendedKalmanFilter>(
       m, "ExtendedKalmanFilter", nb::dynamic_attr(),

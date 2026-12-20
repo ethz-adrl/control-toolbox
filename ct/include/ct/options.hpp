@@ -150,6 +150,13 @@ struct SolverOptions {
     return o;
   }
 
+  /// Returns true when configured as a single-step RTI controller (`Mpc()` or
+  /// `MpcBox()`, or fixed-budget / 1-iteration unglobalized solve).
+  [[nodiscard]] bool IsRtiSingleStep() const {
+    return qp_fixed_budget ||
+           (globalization == GlobalizationMode::kNone && max_iterations == 1);
+  }
+
   /// Validates all fields; throws `std::invalid_argument` on invalid values.
   void Validate() const;
 
@@ -157,5 +164,16 @@ struct SolverOptions {
   [[nodiscard]] LQOCSolver::Options ToLqocOptions(
       double regularization = 0.0) const;
 };
+
+namespace detail {
+
+/// Attempts an LQOC solve with adaptive Levenberg-Marquardt backoff on
+/// `lm_reg` up to `lm_cap`, returning true on the first successful solve.
+bool SolveQpWithLmBackoff(LQOCSolver& solver, const LQOCProblem& prob,
+                          LQOCProblem::Solution& sol, const SolverOptions& opts,
+                          double lm_cap, double lm_floor, double& lm_reg,
+                          bool check_hpipm_abort = true);
+
+}  // namespace detail
 
 }  // namespace ct

@@ -1087,7 +1087,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       (opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati);
   const bool use_direct_qp = has_nl && can_direct_qp;
   const int outer_iters =
-      ((has_nl && !use_direct_qp) || (has_x_bounds_ && !can_direct_qp))
+      (!opts_.IsRtiSingleStep() &&
+       ((has_nl && !use_direct_qp) || (has_x_bounds_ && !can_direct_qp)))
           ? std::max(1, opts_.al_max_iterations)
           : 1;
 
@@ -1225,70 +1226,50 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
         }
         lq_ok = lq_solver_.Solve(lq_prob_, lq_sol_);
-        have_valid_qp = lq_ok;
       } else {
-        while (lm_reg <= lm_cap) {
-          lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
-          if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
-            lq_ok = true;
-            have_valid_qp = true;
-            break;
+        lq_ok = detail::SolveQpWithLmBackoff(lq_solver_, lq_prob_, lq_sol_,
+                                             opts_, lm_cap, lm_floor, lm_reg);
+        // Fall back to smooth AL / box-penalty quadraticization while keeping
+        // hard input bounds active if linearized constraints caused QP failure.
+        if (!lq_ok && ((has_nl && !force_al_step) || lq_prob_.has_x_bounds)) {
+          if (has_nl && !force_al_step) {
+            force_al_step = true;
+            lq_prob_.has_general_constraints = false;
+            for (int k = 0; k < horizon_; ++k) {
+              const auto idx = static_cast<std::size_t>(k);
+              const double t_k = t0 + static_cast<double>(k) * dt_;
+              constraints_.AddAugmentedLagrangianStageQuad(
+                  k, t_k, al_rho, x_nom_[idx], u_nom_[idx], lq_prob_.Q[idx],
+                  lq_prob_.R[idx], lq_prob_.P[idx], lq_prob_.q[idx],
+                  lq_prob_.r[idx]);
+            }
+            constraints_.AddAugmentedLagrangianTerminalQuad(
+                t_N, al_rho, x_nom_[term_idx], lq_prob_.Q[term_idx],
+                lq_prob_.q[term_idx]);
           }
-          if (lq_solver_.last_hpipm_status() == 4 ||
-              (opts_.soft_x_bounds && lq_solver_.last_hpipm_status() == 1)) {
-            break;
+          if (lq_prob_.has_x_bounds) {
+            force_xbox_al = true;
+            used_xbox_al = true;
+            lq_prob_.has_x_bounds = false;
+            const double rho_box = std::max(1e4, al_rho);
+            for (std::size_t idx = 1; idx < h_sz; ++idx) {
+              AddBoxPenaltyQuad(x_lb_, x_ub_, rho_box, x_nom_[idx],
+                                lq_prob_.Q[idx], lq_prob_.q[idx]);
+            }
+            AddBoxPenaltyQuad(x_lb_, x_ub_, rho_box, x_nom_[term_idx],
+                              lq_prob_.Q[term_idx], lq_prob_.q[term_idx]);
           }
-          lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
-        }
-      }
-
-      // If linearized constrained HPIPM QP was infeasible or hit max IPM iters
-      // at current iterate, fall back cleanly to smooth AL / box-penalty
-      // quadraticization while keeping hard input bounds active.
-      if (!opts_.qp_fixed_budget && !lq_ok &&
-          ((has_nl && !force_al_step) || lq_prob_.has_x_bounds)) {
-        if (has_nl && !force_al_step) {
-          force_al_step = true;
-          lq_prob_.has_general_constraints = false;
-          for (int k = 0; k < horizon_; ++k) {
-            const auto idx = static_cast<std::size_t>(k);
-            const double t_k = t0 + static_cast<double>(k) * dt_;
-            constraints_.AddAugmentedLagrangianStageQuad(
-                k, t_k, al_rho, x_nom_[idx], u_nom_[idx], lq_prob_.Q[idx],
-                lq_prob_.R[idx], lq_prob_.P[idx], lq_prob_.q[idx],
-                lq_prob_.r[idx]);
-          }
-          constraints_.AddAugmentedLagrangianTerminalQuad(
-              t_N, al_rho, x_nom_[term_idx], lq_prob_.Q[term_idx],
-              lq_prob_.q[term_idx]);
-        }
-        if (lq_prob_.has_x_bounds) {
-          force_xbox_al = true;
-          used_xbox_al = true;
-          lq_prob_.has_x_bounds = false;
-          const double rho_box = std::max(1e4, al_rho);
-          for (std::size_t idx = 1; idx < h_sz; ++idx) {
-            AddBoxPenaltyQuad(x_lb_, x_ub_, rho_box, x_nom_[idx],
-                              lq_prob_.Q[idx], lq_prob_.q[idx]);
-          }
-          AddBoxPenaltyQuad(x_lb_, x_ub_, rho_box, x_nom_[term_idx],
-                            lq_prob_.Q[term_idx], lq_prob_.q[term_idx]);
-        }
-        lm_reg = 0.0;
-        while (lm_reg <= opts_.lm_max) {
-          lq_solver_.SetOptions(opts_.ToLqocOptions(lm_reg));
-          if (lq_solver_.Solve(lq_prob_, lq_sol_)) {
-            lq_ok = true;
-            have_valid_qp = true;
-            break;
-          }
-          lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
+          lm_reg = 0.0;
+          lq_ok = detail::SolveQpWithLmBackoff(
+              lq_solver_, lq_prob_, lq_sol_, opts_, opts_.lm_max, lm_floor,
+              lm_reg, /*check_hpipm_abort=*/false);
         }
       }
 
       if (!lq_ok) {
         break;
       }
+      have_valid_qp = true;
 
       // Terminate early if the QP step norm ||du||_inf is already below
       // step_tolerance and all constraints are within tolerance.
@@ -1342,46 +1323,43 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           x_try_[idx + 1].noalias() = x_nom_[idx + 1] + lq_sol_.dx[idx + 1];
         }
         accepted = true;
-        best_cost = cost_nom;
-        best_al = al_nom;
         best_viol_box = ComputeStateBoundViolation(x_try_);
-        best_viol_nl = viol_nl;
-      } else {
-        for (int ls_eval = 0; ls_eval < opts_.line_search_max_evals &&
-                              alpha >= opts_.line_search_min_alpha;
-             ++ls_eval) {
-          const double cost_try = RolloutCandidate(x0, t0, alpha);
-          if (std::isfinite(cost_try)) {
-            const double vb_try = ComputeStateBoundViolation(x_try_);
-            const double vnl_try =
-                has_nl ? constraints_.ComputeViolation(t0, dt_, x_try_, u_try_)
-                       : 0.0;
-            if (std::isfinite(vnl_try)) {
-              const double al_try =
-                  force_al_step ? constraints_.EvaluateAugmentedLagrangian(
-                                      t0, dt_, al_rho, x_try_, u_try_)
-                                : 0.0;
-              const double merit_try =
-                  cost_try + (force_al_step
-                                  ? (al_try + state_penalty * vb_try)
-                                  : (state_penalty * (vb_try + vnl_try)));
-              const bool improved =
-                  (opts_.globalization == GlobalizationMode::kNone)
-                      ? true
-                      : ((has_x_bounds_ || has_nl) ? (merit_try < merit_nom)
-                                                   : (cost_try < cost_nom));
-              if (improved) {
-                accepted = true;
-                best_cost = cost_try;
-                best_al = al_try;
-                best_viol_box = vb_try;
-                best_viol_nl = vnl_try;
-                break;
-              }
+      }
+      for (int ls_eval = 0;
+           !accepted && ls_eval < opts_.line_search_max_evals &&
+           alpha >= opts_.line_search_min_alpha;
+           ++ls_eval) {
+        const double cost_try = RolloutCandidate(x0, t0, alpha);
+        if (std::isfinite(cost_try)) {
+          const double vb_try = ComputeStateBoundViolation(x_try_);
+          const double vnl_try =
+              has_nl ? constraints_.ComputeViolation(t0, dt_, x_try_, u_try_)
+                     : 0.0;
+          if (std::isfinite(vnl_try)) {
+            const double al_try =
+                force_al_step ? constraints_.EvaluateAugmentedLagrangian(
+                                    t0, dt_, al_rho, x_try_, u_try_)
+                              : 0.0;
+            const double merit_try =
+                cost_try + (force_al_step
+                                ? (al_try + state_penalty * vb_try)
+                                : (state_penalty * (vb_try + vnl_try)));
+            const bool improved =
+                (opts_.globalization == GlobalizationMode::kNone)
+                    ? true
+                    : ((has_x_bounds_ || has_nl) ? (merit_try < merit_nom)
+                                                 : (cost_try < cost_nom));
+            if (improved) {
+              accepted = true;
+              best_cost = cost_try;
+              best_al = al_try;
+              best_viol_box = vb_try;
+              best_viol_nl = vnl_try;
+              break;
             }
           }
-          alpha *= opts_.line_search_decay;
         }
+        alpha *= opts_.line_search_decay;
       }
 
       // --- Phase 4: Accept iterate, decay LM damping, check relative
@@ -1429,7 +1407,8 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       }
     }
 
-    if ((!has_nl && !used_xbox_al) || res.converged ||
+    if ((!has_nl && !used_xbox_al) || outer + 1 >= outer_iters ||
+        res.converged ||
         (viol_box <= opts_.constraint_tolerance &&
          viol_nl <= opts_.constraint_tolerance)) {
       break;

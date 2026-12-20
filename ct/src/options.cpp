@@ -47,4 +47,29 @@ LQOCSolver::Options SolverOptions::ToLqocOptions(double regularization) const {
   return lq;
 }
 
+namespace detail {
+
+bool SolveQpWithLmBackoff(LQOCSolver& solver, const LQOCProblem& prob,
+                          LQOCProblem::Solution& sol, const SolverOptions& opts,
+                          double lm_cap, double lm_floor, double& lm_reg,
+                          bool check_hpipm_abort) {
+  while (lm_reg <= lm_cap) {
+    if (solver.options().regularization != lm_reg) {
+      solver.SetOptions(opts.ToLqocOptions(lm_reg));
+    }
+    if (solver.Solve(prob, sol)) {
+      return true;
+    }
+    if (check_hpipm_abort &&
+        (solver.last_hpipm_status() == 4 ||
+         (opts.soft_x_bounds && solver.last_hpipm_status() == 1))) {
+      break;  // Primal infeasibility or IPM cap is not fixed by lm_reg.
+    }
+    lm_reg = (lm_reg > 0.0) ? (lm_reg * opts.lm_factor) : lm_floor;
+  }
+  return false;
+}
+
+}  // namespace detail
+
 }  // namespace ct

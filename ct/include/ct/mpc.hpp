@@ -6,7 +6,8 @@
 namespace ct {
 
 /// Real-time receding-horizon Model Predictive Controller wrapping ILQR with
-/// automatic warm-start shifting and zero runtime heap allocation.
+/// automatic warm-start shifting, split Prepare/Feedback RTI execution, and
+/// zero runtime heap allocation.
 class MPC {
  public:
   using Options = SolverOptions;
@@ -28,15 +29,33 @@ class MPC {
 
   void Reset();
   void Reset(const ConstVectorRef& u_init);
+  void Reset(const ConstVectorRef& x0, const std::vector<Vector>& u_init,
+             double t0 = 0.0);
 
   ILQR::Result Step(double t_now, const ConstVectorRef& x_now, VectorRef u0);
+
+  /// Split-phase RTI execution: Prepare() shifts warm-start and solves using
+  /// the predicted nominal state before measurement arrival, then Feedback()
+  /// evaluates the affine feedback policy in O(nx * nu) time when x_now
+  /// arrives.
+  ILQR::Result Prepare(double t_now);
+  void Feedback(const ConstVectorRef& x_now, VectorRef u0) const;
 
   [[nodiscard]] const StateFeedbackPolicy& policy() const { return policy_; }
 
  private:
+  int UpdateClockAndShift(double t_now);
+
   ILQR solver_;
   StateFeedbackPolicy policy_;
   Vector zero_u_;
+  Vector x_pred_;
+  mutable Vector x_fb_;
+  mutable Vector u_fb_;
+  mutable double t_fb_ = 0.0;
+  mutable bool has_feedback_ = false;
+  bool has_x_pred_ = false;
+  bool has_policy_ = false;
   bool has_last_time_ = false;
   double last_time_ = 0.0;
   double last_shift_time_ = 0.0;
@@ -93,6 +112,7 @@ class GnmsMPC {
   mutable Vector u_fb_;
   mutable double t_fb_ = 0.0;
   mutable bool has_feedback_ = false;
+  bool has_x_pred_ = false;
   bool has_policy_ = false;
   bool has_last_time_ = false;
   double last_time_ = 0.0;

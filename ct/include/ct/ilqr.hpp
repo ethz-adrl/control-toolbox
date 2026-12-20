@@ -183,6 +183,11 @@ class ILQR {
   void SetConstantInitialGuess(const ConstVectorRef& u_init);
   void ShiftWarmStart(int shift_steps);
 
+  [[nodiscard]] const DiscreteDynamics& dynamics() const { return dynamics_; }
+  [[nodiscard]] bool has_u_bounds() const { return has_u_bounds_; }
+  [[nodiscard]] const Vector& u_lb() const { return u_lb_; }
+  [[nodiscard]] const Vector& u_ub() const { return u_ub_; }
+
   CostModel& cost_model() { return cost_; }
   [[nodiscard]] const CostModel& cost_model() const { return cost_; }
 

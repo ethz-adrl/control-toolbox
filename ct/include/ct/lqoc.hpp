@@ -130,6 +130,8 @@ class LQOCSolver {
 
  private:
   Backend PrepareSolve(const LQOCProblem& problem, LQOCProblem::Solution& sol);
+  bool SolveDispatch(const LQOCProblem& problem, LQOCProblem::Solution& sol,
+                     bool allow_factor_reuse);
   bool SolveRiccati(const LQOCProblem& problem, LQOCProblem::Solution& sol);
   bool SolveRiccatiRHS(const LQOCProblem& problem, LQOCProblem::Solution& sol);
   void RunRiccatiForwardPass(const LQOCProblem& problem,

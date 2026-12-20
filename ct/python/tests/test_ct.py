@@ -1156,3 +1156,26 @@ def test_sparse_state_bounds_mpc():
         assert np.isfinite(res.final_cost)
         assert np.all(np.abs(u) <= 1.5 + 1e-9)
         x = step_fn(k * dt, x, u)
+
+
+def test_mpc_and_gnms_split_rti_parity():
+    dt, horizon = 0.04, 12
+    rk4 = ct.RK4Integrator.from_continuous(
+        2, 1, lambda t, x, u: np.array([x[1], -9.81 * np.sin(x[0]) - 0.1 * x[1] + u[0]])
+    )
+    dyn = rk4.as_discrete_dynamics(dt, 2)
+    cost = ct.CostModel.quadratic(
+        Q=np.diag([10.0, 1.0]), R=np.array([[0.1]]), Qf=np.diag([20.0, 2.0])
+    )
+    for cls in (ct.MPC, ct.GnmsMPC):
+        mpc = cls(dyn, cost, horizon, dt, ct.SolverOptions.mpc_box())
+        mpc.set_input_bounds(np.array([-8.0]), np.array([8.0]))
+        x = np.array([0.8, 0.0])
+        mpc.reset_trajectory(x, [np.zeros(1)] * horizon, 0.0)
+        mpc.prepare(0.0)
+        for k in range(25):
+            u = mpc.feedback(x)
+            assert abs(u[0]) <= 8.0 + 1e-9
+            x = dyn.evaluate(k * dt, x, u)
+            mpc.prepare((k + 1) * dt)
+        assert np.linalg.norm(x) < 0.4

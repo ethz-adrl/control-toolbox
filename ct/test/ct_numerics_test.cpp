@@ -3269,56 +3269,75 @@ TEST(NumericsTest, RtiSkipsTrailingRolloutInGnmsAndIlqr) {
   Qf.diagonal() << 30.0, 3.0;
   CostModel cost = CostModel::Quadratic(Q, R, Qf);
 
-  const SolverOptions rti_opts =
-      SolverOptions::Mpc().WithQpBackend(LQOCSolver::Backend::kBoxRiccati);
-
-  {
-    GnmsMPC mpc(dyn, cost, kHorizon, kDt, rti_opts);
-    mpc.solver().SetInputBounds(Vector::Constant(1, -6.0),
-                                Vector::Constant(1, 6.0));
-    mpc.Reset(Vector::Zero(1));
+  auto verify_controller = [&](auto tag, LQOCSolver::Backend backend,
+                               bool split_rti, bool with_x_bounds) {
+    using ControllerT = decltype(tag);
+    SolverOptions opts = SolverOptions::Mpc().WithQpBackend(backend);
+    ControllerT mpc(dyn, cost, kHorizon, kDt, opts);
+    if (backend != LQOCSolver::Backend::kRiccati) {
+      mpc.solver().SetInputBounds(Vector::Constant(1, -6.0),
+                                  Vector::Constant(1, 6.0));
+    }
+    if (with_x_bounds) {
+      mpc.solver().SetStateBounds(Vector::Constant(2, -1.5),
+                                  Vector::Constant(2, 1.5));
+    }
     Vector x(2);
     x << 0.8, 0.0;
-    Vector u0(1);
-    Vector x_next(2);
-    eval_calls = 0;
-    lin_calls = 0;
-    for (int k = 0; k < 50; ++k) {
+    mpc.Reset(x,
+              std::vector<Vector>(static_cast<std::size_t>(kHorizon),
+                                  Vector::Zero(1)),
+              0.0);
+    if (split_rti) {
       eval_calls = 0;
       lin_calls = 0;
-      const auto r = mpc.Step(static_cast<double>(k) * kDt, x, u0);
-      EXPECT_EQ(r.iterations, 1);
+      const auto pr0 = mpc.Prepare(0.0);
+      EXPECT_EQ(pr0.iterations, 1);
       EXPECT_EQ(eval_calls, kHorizon);
       EXPECT_EQ(lin_calls, kHorizon);
-      EXPECT_LE(std::abs(u0(0)), 6.0 + 1e-9);
-      dyn.Evaluate(static_cast<double>(k) * kDt, x, u0, x_next);
-      x = x_next;
     }
-    EXPECT_LT(x.norm(), 0.15);
-  }
 
-  {
-    MPC mpc(dyn, cost, kHorizon, kDt, rti_opts);
-    mpc.solver().SetInputBounds(Vector::Constant(1, -6.0),
-                                Vector::Constant(1, 6.0));
-    mpc.Reset(Vector::Zero(1));
-    Vector x(2);
-    x << 0.8, 0.0;
     Vector u0(1);
     Vector x_next(2);
     for (int k = 0; k < 50; ++k) {
+      const double t = static_cast<double>(k) * kDt;
       eval_calls = 0;
       lin_calls = 0;
-      const auto r = mpc.Step(static_cast<double>(k) * kDt, x, u0);
-      EXPECT_EQ(r.iterations, 1);
-      EXPECT_EQ(eval_calls, kHorizon);
+      if (split_rti) {
+        mpc.Feedback(x, u0);
+        const auto pr = mpc.Prepare(t + kDt);
+        EXPECT_EQ(pr.iterations, 1);
+        EXPECT_EQ(eval_calls, kHorizon + 1);  // 1 prediction + horizon rollout
+      } else {
+        const auto r = mpc.Step(t, x, u0);
+        EXPECT_EQ(r.iterations, 1);
+        EXPECT_EQ(eval_calls, kHorizon);
+      }
       EXPECT_EQ(lin_calls, kHorizon);
-      EXPECT_LE(std::abs(u0(0)), 6.0 + 1e-9);
-      dyn.Evaluate(static_cast<double>(k) * kDt, x, u0, x_next);
+      if (backend != LQOCSolver::Backend::kRiccati) {
+        EXPECT_LE(std::abs(u0(0)), 6.0 + 1e-9);
+      }
+      dyn.Evaluate(t, x, u0, x_next);
       x = x_next;
     }
     EXPECT_LT(x.norm(), 0.15);
+  };
+
+  for (const auto backend :
+       {LQOCSolver::Backend::kRiccati, LQOCSolver::Backend::kBoxRiccati}) {
+    verify_controller(GnmsMPC{}, backend, false, false);
+    verify_controller(MPC{}, backend, false, false);
+    verify_controller(GnmsMPC{}, backend, true, false);
+    verify_controller(MPC{}, backend, true, false);
   }
+  // ILQR with kBoxRiccati + state bounds uses single-pass AL penalty under RTI.
+  verify_controller(MPC{}, LQOCSolver::Backend::kBoxRiccati, false, true);
+#ifdef CT_USE_HPIPM
+  verify_controller(GnmsMPC{}, LQOCSolver::Backend::kHpipm, false, true);
+  verify_controller(MPC{}, LQOCSolver::Backend::kHpipm, false, true);
+  verify_controller(GnmsMPC{}, LQOCSolver::Backend::kHpipm, true, true);
+  verify_controller(MPC{}, LQOCSolver::Backend::kHpipm, true, true);
+#endif
 }
 
 TEST(NumericsTest, HpipmWorkspaceCacheInvalidatesSlackAndArgs) {
