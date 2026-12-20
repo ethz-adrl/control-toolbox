@@ -1330,40 +1330,58 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       double best_viol_box = viol_box;
       double best_viol_nl = viol_nl;
       double alpha = 1.0;
-      for (int ls_eval = 0; ls_eval < opts_.line_search_max_evals &&
-                            alpha >= opts_.line_search_min_alpha;
-           ++ls_eval) {
-        const double cost_try = RolloutCandidate(x0, t0, alpha);
-        if (std::isfinite(cost_try)) {
-          const double vb_try = ComputeStateBoundViolation(x_try_);
-          const double vnl_try =
-              has_nl ? constraints_.ComputeViolation(t0, dt_, x_try_, u_try_)
-                     : 0.0;
-          if (std::isfinite(vnl_try)) {
-            const double al_try =
-                force_al_step ? constraints_.EvaluateAugmentedLagrangian(
-                                    t0, dt_, al_rho, x_try_, u_try_)
-                              : 0.0;
-            const double merit_try =
-                cost_try + (force_al_step
-                                ? (al_try + state_penalty * vb_try)
-                                : (state_penalty * (vb_try + vnl_try)));
-            const bool improved =
-                (opts_.globalization == GlobalizationMode::kNone)
-                    ? true
-                    : ((has_x_bounds_ || has_nl) ? (merit_try < merit_nom)
-                                                 : (cost_try < cost_nom));
-            if (improved) {
-              accepted = true;
-              best_cost = cost_try;
-              best_al = al_try;
-              best_viol_box = vb_try;
-              best_viol_nl = vnl_try;
-              break;
+      const bool is_final_rti_step =
+          (opts_.globalization == GlobalizationMode::kNone) &&
+          (iter + 1 == opts_.max_iterations) && (outer + 1 == outer_iters);
+      if (is_final_rti_step) {
+        x_try_[0] = x0;
+        for (int k = 0; k < horizon_; ++k) {
+          const auto idx = static_cast<std::size_t>(k);
+          u_try_[idx].noalias() = u_nom_[idx] + lq_sol_.du[idx];
+          ClampInput(u_try_[idx]);
+          x_try_[idx + 1].noalias() = x_nom_[idx + 1] + lq_sol_.dx[idx + 1];
+        }
+        accepted = true;
+        best_cost = cost_nom;
+        best_al = al_nom;
+        best_viol_box = ComputeStateBoundViolation(x_try_);
+        best_viol_nl = viol_nl;
+      } else {
+        for (int ls_eval = 0; ls_eval < opts_.line_search_max_evals &&
+                              alpha >= opts_.line_search_min_alpha;
+             ++ls_eval) {
+          const double cost_try = RolloutCandidate(x0, t0, alpha);
+          if (std::isfinite(cost_try)) {
+            const double vb_try = ComputeStateBoundViolation(x_try_);
+            const double vnl_try =
+                has_nl ? constraints_.ComputeViolation(t0, dt_, x_try_, u_try_)
+                       : 0.0;
+            if (std::isfinite(vnl_try)) {
+              const double al_try =
+                  force_al_step ? constraints_.EvaluateAugmentedLagrangian(
+                                      t0, dt_, al_rho, x_try_, u_try_)
+                                : 0.0;
+              const double merit_try =
+                  cost_try + (force_al_step
+                                  ? (al_try + state_penalty * vb_try)
+                                  : (state_penalty * (vb_try + vnl_try)));
+              const bool improved =
+                  (opts_.globalization == GlobalizationMode::kNone)
+                      ? true
+                      : ((has_x_bounds_ || has_nl) ? (merit_try < merit_nom)
+                                                   : (cost_try < cost_nom));
+              if (improved) {
+                accepted = true;
+                best_cost = cost_try;
+                best_al = al_try;
+                best_viol_box = vb_try;
+                best_viol_nl = vnl_try;
+                break;
+              }
             }
           }
+          alpha *= opts_.line_search_decay;
         }
-        alpha *= opts_.line_search_decay;
       }
 
       // --- Phase 4: Accept iterate, decay LM damping, check relative

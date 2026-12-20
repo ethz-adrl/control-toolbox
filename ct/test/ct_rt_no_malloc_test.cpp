@@ -1077,5 +1077,75 @@ TEST(RealtimeNoMallocTest, HpipmSparseConstraintRebindZeroMalloc) {
 #endif
 }
 
+TEST(RealtimeNoMallocTest, CachedHpipmSteadyAndRtiZeroMalloc) {
+#ifndef CT_USE_HPIPM
+  GTEST_SKIP() << "HPIPM support disabled";
+#else
+  constexpr int kNx = 4;
+  constexpr int kNu = 2;
+  constexpr int kN = 10;
+  constexpr double kDt = 0.03;
+
+  auto step_fn = [&](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                     VectorRef x_next) {
+    x_next = x;
+    x_next(0) += kDt * x(2);
+    x_next(1) += kDt * x(3);
+    x_next(2) += kDt * (-2.0 * std::sin(x(0)) - 0.1 * x(2) + u(0));
+    x_next(3) += kDt * (-2.0 * std::sin(x(1)) - 0.1 * x(3) + u(1));
+  };
+  auto lin_fn = [&](double, const ConstVectorRef& x, const ConstVectorRef&,
+                    MatrixRef A, MatrixRef B) {
+    A.setIdentity();
+    A(0, 2) = kDt;
+    A(1, 3) = kDt;
+    A(2, 0) = -2.0 * std::cos(x(0)) * kDt;
+    A(2, 2) = 1.0 - 0.1 * kDt;
+    A(3, 1) = -2.0 * std::cos(x(1)) * kDt;
+    A(3, 3) = 1.0 - 0.1 * kDt;
+    B.setZero();
+    B(2, 0) = kDt;
+    B(3, 1) = kDt;
+  };
+
+  DiscreteDynamics dyn(kNx, kNu, step_fn, lin_fn);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(kNx, kNx) * 5.0,
+                                        Matrix::Identity(kNu, kNu) * 0.1,
+                                        Matrix::Identity(kNx, kNx) * 10.0);
+
+  Vector x0(kNx);
+  x0 << 0.4, -0.3, 0.0, 0.0;
+  Vector u0(kNu);
+  const SolverOptions rti_opts =
+      SolverOptions::Mpc().WithQpBackend(LQOCSolver::Backend::kHpipm);
+
+  GnmsMPC gmpc(dyn, cost, kN, kDt, rti_opts);
+  gmpc.solver().SetInputBounds(Vector::Constant(kNu, -3.0),
+                               Vector::Constant(kNu, 3.0));
+  gmpc.solver().SetStateBounds(Vector::Constant(kNx, -1.0),
+                               Vector::Constant(kNx, 1.0));
+  gmpc.Reset(Vector::Zero(kNu));
+  gmpc.Step(0.0, x0, u0);
+
+  MPC impc(dyn, cost, kN, kDt, rti_opts);
+  impc.solver().SetInputBounds(Vector::Constant(kNu, -3.0),
+                               Vector::Constant(kNu, 3.0));
+  impc.solver().SetStateBounds(Vector::Constant(kNx, -1.0),
+                               Vector::Constant(kNx, 1.0));
+  impc.Reset(Vector::Zero(kNu));
+  impc.Step(0.0, x0, u0);
+
+  {
+    RealtimeNoMallocGuard guard;
+    for (int k = 1; k <= 6; ++k) {
+      const double t = static_cast<double>(k) * kDt;
+      gmpc.Step(t, x0, u0);
+      impc.Step(t, x0, u0);
+    }
+    EXPECT_EQ(g_cpp_alloc_count, 0);
+  }
+#endif
+}
+
 }  // namespace
 }  // namespace ct

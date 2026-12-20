@@ -243,6 +243,16 @@ struct LQOCSolver::HpipmWorkspace {
   int active_ng = 0;
   bool allocated = false;
   bool has_warm_start = false;
+  bool qp_structure_dirty = true;
+  bool slack_cached_valid = false;
+  double cached_slack_l1 = -1.0;
+  double cached_slack_l2 = -1.0;
+  bool arg_cached_valid = false;
+  int cached_iter_max = -1;
+  double cached_tol = -1.0;
+  int cached_warm_start = -1;
+  int cached_var_init_scheme = -1;
+  double cached_mu0 = -1.0;
 
   void* dim_ptr = nullptr;
   void* qp_ptr = nullptr;
@@ -506,13 +516,19 @@ struct LQOCSolver::HpipmWorkspace {
     shift_lam_ls.assign(n_steps + 1, Vector::Zero(nx));
     shift_lam_us.assign(n_steps + 1, Vector::Zero(nx));
     has_warm_start = false;
+    qp_structure_dirty = true;
+    slack_cached_valid = false;
+    cached_slack_l1 = -1.0;
+    cached_slack_l2 = -1.0;
+    arg_cached_valid = false;
     allocated = true;
   }
 
   // Rebinds HPIPM per-stage constraint counts (nbu, nbx, ng, ns) inside already
   // pre-allocated aligned buffers so unconstrained or inactive bound dimensions
-  // cost zero in IPM with zero heap allocations.
-  void RebindActiveConstraintsInPlace(int use_g_ng) {
+  // cost zero in IPM with zero heap allocations. Returns true if dimensions or
+  // bound indices changed and HPIPM structural pointers must be refreshed.
+  bool RebindActiveConstraintsInPlace(int use_g_ng) {
     bool dim_changed = (active_ng != use_g_ng);
     bool idx_changed = false;
     for (int k = 0; k <= N; ++k) {
@@ -539,9 +555,11 @@ struct LQOCSolver::HpipmWorkspace {
     }
     if (idx_changed) {
       has_warm_start = false;
+      qp_structure_dirty = true;
+      slack_cached_valid = false;
     }
     if (!dim_changed) {
-      return;
+      return idx_changed;
     }
     active_ng = use_g_ng;
 
@@ -578,6 +596,10 @@ struct LQOCSolver::HpipmWorkspace {
     d_ocp_qp_ipm_arg_set_default(SPEED, &arg);
     d_ocp_qp_ipm_ws_create(&dim, &arg, &ws, ws_ptr);
     has_warm_start = false;
+    qp_structure_dirty = true;
+    slack_cached_valid = false;
+    arg_cached_valid = false;
+    return true;
   }
 #else
   void Resize(int, int, int, int) {}
@@ -1637,7 +1659,11 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
       w.ns_req[k] = 0;
     }
   }
-  w.RebindActiveConstraintsInPlace(ng);
+  const bool rebound = w.RebindActiveConstraintsInPlace(ng);
+  const bool push_structure = w.qp_structure_dirty || rebound;
+  const bool push_slack = push_structure || !w.slack_cached_valid ||
+                          w.cached_slack_l1 != opts_.x_slack_l1 ||
+                          w.cached_slack_l2 != opts_.x_slack_l2;
 
   for (std::size_t k = 0; k < n_steps; ++k) {
     w.A_ptrs[k] = const_cast<double*>(p.A[k].data());
@@ -1720,20 +1746,24 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
       d_ocp_qp_set_S(k, w.S_ptrs[uk], &w.qp);
     }
     if (w.nbu_arr[uk] > 0) {
-      d_ocp_qp_set_idxbu(k, w.idxbu_ptrs[uk], &w.qp);
+      if (push_structure) {
+        d_ocp_qp_set_idxbu(k, w.idxbu_ptrs[uk], &w.qp);
+      }
       d_ocp_qp_set_lbu(k, w.lbu_ptrs[uk], &w.qp);
       d_ocp_qp_set_ubu(k, w.ubu_ptrs[uk], &w.qp);
       d_ocp_qp_set_lbu_mask(k, w.lbu_mask[uk].data(), &w.qp);
       d_ocp_qp_set_ubu_mask(k, w.ubu_mask[uk].data(), &w.qp);
     }
     if (w.nbx_arr[uk] > 0) {
-      d_ocp_qp_set_idxbx(k, w.idxbx_ptrs[uk], &w.qp);
+      if (push_structure) {
+        d_ocp_qp_set_idxbx(k, w.idxbx_ptrs[uk], &w.qp);
+      }
       d_ocp_qp_set_lbx(k, w.lbx_ptrs[uk], &w.qp);
       d_ocp_qp_set_ubx(k, w.ubx_ptrs[uk], &w.qp);
       d_ocp_qp_set_lbx_mask(k, w.lbx_mask[uk].data(), &w.qp);
       d_ocp_qp_set_ubx_mask(k, w.ubx_mask[uk].data(), &w.qp);
     }
-    if (w.ns_arr[uk] > 0) {
+    if (w.ns_arr[uk] > 0 && push_slack) {
       const int nbu_k = w.nbu_arr[uk];
       const int nbx_k = w.nbx_arr[uk];
       const int total_c = nbu_k + nbx_k + w.ng_arr[uk];
@@ -1771,6 +1801,12 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
       d_ocp_qp_set_ug_mask(k, w.ug_mask[uk].data(), &w.qp);
     }
   }
+  w.qp_structure_dirty = false;
+  if (push_slack) {
+    w.slack_cached_valid = true;
+    w.cached_slack_l1 = opts_.x_slack_l1;
+    w.cached_slack_l2 = opts_.x_slack_l2;
+  }
 
   int iter_max = opts_.max_iterations;
   double tol = opts_.tolerance;
@@ -1784,16 +1820,48 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   // masked bounds are present.
   int var_init_scheme = (has_any_soft_x && !has_one_sided_soft_x) ? 1 : 0;
   double mu0 = (var_init_scheme == 1) ? 1.0 : 10.0;
-  d_ocp_qp_ipm_arg_set_iter_max(&iter_max, &w.arg);
-  d_ocp_qp_ipm_arg_set_tol_stat(&tol, &w.arg);
-  d_ocp_qp_ipm_arg_set_tol_eq(&tol, &w.arg);
-  d_ocp_qp_ipm_arg_set_tol_ineq(&tol, &w.arg);
-  d_ocp_qp_ipm_arg_set_tol_comp(&tol, &w.arg);
-  d_ocp_qp_ipm_arg_set_reg_prim(&reg_prim, &w.arg);
-  d_ocp_qp_ipm_arg_set_ric_alg(&ric_alg, &w.arg);
-  d_ocp_qp_ipm_arg_set_warm_start(&warm_start, &w.arg);
-  d_ocp_qp_ipm_arg_set_var_init_scheme(&var_init_scheme, &w.arg);
-  d_ocp_qp_ipm_arg_set_mu0(&mu0, &w.arg);
+  if (!w.arg_cached_valid) {
+    d_ocp_qp_ipm_arg_set_iter_max(&iter_max, &w.arg);
+    d_ocp_qp_ipm_arg_set_tol_stat(&tol, &w.arg);
+    d_ocp_qp_ipm_arg_set_tol_eq(&tol, &w.arg);
+    d_ocp_qp_ipm_arg_set_tol_ineq(&tol, &w.arg);
+    d_ocp_qp_ipm_arg_set_tol_comp(&tol, &w.arg);
+    d_ocp_qp_ipm_arg_set_reg_prim(&reg_prim, &w.arg);
+    d_ocp_qp_ipm_arg_set_ric_alg(&ric_alg, &w.arg);
+    d_ocp_qp_ipm_arg_set_warm_start(&warm_start, &w.arg);
+    d_ocp_qp_ipm_arg_set_var_init_scheme(&var_init_scheme, &w.arg);
+    d_ocp_qp_ipm_arg_set_mu0(&mu0, &w.arg);
+    w.arg_cached_valid = true;
+    w.cached_iter_max = iter_max;
+    w.cached_tol = tol;
+    w.cached_warm_start = warm_start;
+    w.cached_var_init_scheme = var_init_scheme;
+    w.cached_mu0 = mu0;
+  } else {
+    if (w.cached_iter_max != iter_max) {
+      d_ocp_qp_ipm_arg_set_iter_max(&iter_max, &w.arg);
+      w.cached_iter_max = iter_max;
+    }
+    if (w.cached_tol != tol) {
+      d_ocp_qp_ipm_arg_set_tol_stat(&tol, &w.arg);
+      d_ocp_qp_ipm_arg_set_tol_eq(&tol, &w.arg);
+      d_ocp_qp_ipm_arg_set_tol_ineq(&tol, &w.arg);
+      d_ocp_qp_ipm_arg_set_tol_comp(&tol, &w.arg);
+      w.cached_tol = tol;
+    }
+    if (w.cached_warm_start != warm_start) {
+      d_ocp_qp_ipm_arg_set_warm_start(&warm_start, &w.arg);
+      w.cached_warm_start = warm_start;
+    }
+    if (w.cached_var_init_scheme != var_init_scheme) {
+      d_ocp_qp_ipm_arg_set_var_init_scheme(&var_init_scheme, &w.arg);
+      w.cached_var_init_scheme = var_init_scheme;
+    }
+    if (w.cached_mu0 != mu0) {
+      d_ocp_qp_ipm_arg_set_mu0(&mu0, &w.arg);
+      w.cached_mu0 = mu0;
+    }
+  }
 
   d_ocp_qp_ipm_solve(&w.qp, &w.qp_sol, &w.arg, &w.ws);
   int status = 0;
@@ -1801,6 +1869,7 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   if (!opts_.fixed_budget && warm_start > 0 && status != 0 && status != 4) {
     int cold = 0;
     d_ocp_qp_ipm_arg_set_warm_start(&cold, &w.arg);
+    w.cached_warm_start = cold;
     d_ocp_qp_ipm_solve(&w.qp, &w.qp_sol, &w.arg, &w.ws);
     d_ocp_qp_ipm_get_status(&w.ws, &status);
   }

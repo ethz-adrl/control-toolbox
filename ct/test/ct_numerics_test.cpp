@@ -3236,5 +3236,147 @@ TEST(NumericsTest, HpipmSparseBoundsWithGeneralConstraintsAndShift) {
 #endif
 }
 
+TEST(NumericsTest, RtiSkipsTrailingRolloutInGnmsAndIlqr) {
+  constexpr int kNx = 2;
+  constexpr int kNu = 1;
+  constexpr int kHorizon = 10;
+  constexpr double kDt = 0.04;
+
+  int eval_calls = 0;
+  int lin_calls = 0;
+  auto step_fn = [&](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                     VectorRef x_next) {
+    ++eval_calls;
+    const double acc = -9.81 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+    x_next(0) = x(0) + kDt * x(1) + 0.5 * kDt * kDt * acc;
+    x_next(1) = x(1) + kDt * acc;
+  };
+  auto lin_fn = [&](double, const ConstVectorRef& x, const ConstVectorRef&,
+                    MatrixRef A, MatrixRef B) {
+    ++lin_calls;
+    const double da_dx0 = -9.81 * std::cos(x(0));
+    const double da_dx1 = -0.1;
+    A << 1.0 + 0.5 * kDt * kDt * da_dx0, kDt + 0.5 * kDt * kDt * da_dx1,
+        kDt * da_dx0, 1.0 + kDt * da_dx1;
+    B << 0.5 * kDt * kDt, kDt;
+  };
+
+  DiscreteDynamics dyn(kNx, kNu, step_fn, lin_fn);
+  Matrix Q = Matrix::Zero(kNx, kNx);
+  Q.diagonal() << 15.0, 1.5;
+  Matrix R = Matrix::Identity(kNu, kNu) * 0.05;
+  Matrix Qf = Matrix::Zero(kNx, kNx);
+  Qf.diagonal() << 30.0, 3.0;
+  CostModel cost = CostModel::Quadratic(Q, R, Qf);
+
+  const SolverOptions rti_opts =
+      SolverOptions::Mpc().WithQpBackend(LQOCSolver::Backend::kBoxRiccati);
+
+  {
+    GnmsMPC mpc(dyn, cost, kHorizon, kDt, rti_opts);
+    mpc.solver().SetInputBounds(Vector::Constant(1, -6.0),
+                                Vector::Constant(1, 6.0));
+    mpc.Reset(Vector::Zero(1));
+    Vector x(2);
+    x << 0.8, 0.0;
+    Vector u0(1);
+    Vector x_next(2);
+    eval_calls = 0;
+    lin_calls = 0;
+    for (int k = 0; k < 50; ++k) {
+      eval_calls = 0;
+      lin_calls = 0;
+      const auto r = mpc.Step(static_cast<double>(k) * kDt, x, u0);
+      EXPECT_EQ(r.iterations, 1);
+      EXPECT_EQ(eval_calls, kHorizon);
+      EXPECT_EQ(lin_calls, kHorizon);
+      EXPECT_LE(std::abs(u0(0)), 6.0 + 1e-9);
+      dyn.Evaluate(static_cast<double>(k) * kDt, x, u0, x_next);
+      x = x_next;
+    }
+    EXPECT_LT(x.norm(), 0.15);
+  }
+
+  {
+    MPC mpc(dyn, cost, kHorizon, kDt, rti_opts);
+    mpc.solver().SetInputBounds(Vector::Constant(1, -6.0),
+                                Vector::Constant(1, 6.0));
+    mpc.Reset(Vector::Zero(1));
+    Vector x(2);
+    x << 0.8, 0.0;
+    Vector u0(1);
+    Vector x_next(2);
+    for (int k = 0; k < 50; ++k) {
+      eval_calls = 0;
+      lin_calls = 0;
+      const auto r = mpc.Step(static_cast<double>(k) * kDt, x, u0);
+      EXPECT_EQ(r.iterations, 1);
+      EXPECT_EQ(eval_calls, kHorizon);
+      EXPECT_EQ(lin_calls, kHorizon);
+      EXPECT_LE(std::abs(u0(0)), 6.0 + 1e-9);
+      dyn.Evaluate(static_cast<double>(k) * kDt, x, u0, x_next);
+      x = x_next;
+    }
+    EXPECT_LT(x.norm(), 0.15);
+  }
+}
+
+TEST(NumericsTest, HpipmWorkspaceCacheInvalidatesSlackAndArgs) {
+#ifndef CT_USE_HPIPM
+  GTEST_SKIP() << "HPIPM support disabled";
+#else
+  constexpr int kNx = 2;
+  constexpr int kNu = 1;
+  constexpr int kN = 8;
+
+  LQOCProblem prob;
+  prob.Resize(kNx, kNu, kN);
+  for (std::size_t k = 0; k < static_cast<std::size_t>(kN); ++k) {
+    prob.Q[k] = Matrix::Identity(kNx, kNx);
+    prob.R[k] = Matrix::Identity(kNu, kNu) * 0.1;
+    prob.A[k] << 1.0, 0.05, 0.0, 1.0;
+    prob.B[k] << 0.00125, 0.05;
+    prob.q[k] << -1.0, 0.0;
+    prob.du_lb[k].setConstant(-1.0);
+    prob.du_ub[k].setConstant(1.0);
+    prob.dx_lb[k + 1] << -0.01, -1.0;
+    prob.dx_ub[k + 1] << 0.01, 1.0;
+  }
+  prob.Q[static_cast<std::size_t>(kN)] = Matrix::Identity(kNx, kNx) * 10.0;
+  prob.q[static_cast<std::size_t>(kN)] << -3.0, 0.0;
+  prob.has_u_bounds = true;
+  prob.has_x_bounds = true;
+
+  LQOCSolver solver;
+  solver.Resize(kNx, kNu, kN);
+  LQOCSolver::Options opts;
+  opts.backend = LQOCSolver::Backend::kHpipm;
+  opts.soft_x_bounds = true;
+  opts.x_slack_l1 = 0.5;
+  opts.x_slack_l2 = 0.1;
+  opts.warm_start = true;
+  opts.max_iterations = 40;
+  opts.tolerance = 1e-10;
+  solver.SetOptions(opts);
+
+  LQOCProblem::Solution sol_low_1, sol_low_2, sol_high;
+  sol_low_1.Resize(kNx, kNu, kN);
+  sol_low_2.Resize(kNx, kNu, kN);
+  sol_high.Resize(kNx, kNu, kN);
+
+  ASSERT_TRUE(solver.Solve(prob, sol_low_1));
+  ASSERT_TRUE(solver.Solve(prob, sol_low_2));
+  EXPECT_NEAR((sol_low_1.du[0] - sol_low_2.du[0]).norm(), 0.0, 1e-5);
+
+  // Raise slack weights: cached Zl/Zu/zl/zu must refresh immediately.
+  opts.x_slack_l1 = 5000.0;
+  opts.x_slack_l2 = 1000.0;
+  solver.SetOptions(opts);
+  ASSERT_TRUE(solver.Solve(prob, sol_high));
+  EXPECT_LT(sol_high.dx[static_cast<std::size_t>(kN)](0),
+            sol_low_1.dx[static_cast<std::size_t>(kN)](0) - 5e-3);
+#endif
+}
+
 }  // namespace
 }  // namespace ct
