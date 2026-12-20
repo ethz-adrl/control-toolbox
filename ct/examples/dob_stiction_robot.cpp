@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
     const std::string arg = argv[i];
     if (arg == "--csv" && i + 1 < argc) {
       csv_path = argv[++i];
-    } else if (arg == "--help") {
+    } else if (arg == "--help" || arg == "-h") {
       std::cout << "Usage: " << argv[0] << " [--csv path]\n";
       return 0;
     }

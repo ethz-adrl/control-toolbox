@@ -18,8 +18,8 @@ Always use **`ct::ct`** (`#include "ct/ct.hpp"`, namespace `ct::`), **`ct::pinoc
 | Hard general NLP / tight path & terminal inequalities | `ct::DmsSolver` / `ct.DmsSolver` | Banded sparse IPOPT (`CT_USE_IPOPT`) |
 | **Online receding-horizon NMPC (multiple shooting)** | **`ct::GnmsMPC` (`DefaultOptions()` / `GNMSOptions.mpc()`)** | **1-iter `Prepare`/`Feedback` RTI (with toggleable Funnel globalization) & `ShiftWarmStart`** |
 | Online receding-horizon MPC (single shooting) | `ct::MPC` / `ct.MPC` | `ILQR`-backed warm-started horizon |
-| Physics simulator control | `ct::mujoco::MuJoCoDynamics` / `ct.MuJoCoDynamics` | Native `mj_step` + `mjd_transitionFD` |
-| State / disturbance estimation | `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `DisturbanceObserver` | Zero-malloc `Predict` / `TryUpdate` |
+| Physics simulator control | `ct::MuJoCoDynamics` (`ct::mujoco`, `"ct/mujoco.hpp"`) / `ct.MuJoCoDynamics` | Native `mj_step` + `mjd_transitionFD` |
+| State / disturbance estimation | `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `DisturbanceObserver` | Zero-malloc `Predict` / `Update` (`TryUpdate` on EKF/UKF) |
 
 ## 2. Integrators & Automatic Differentiation
 
@@ -86,7 +86,7 @@ u0, mpc_res = mpc.step(t_now=0.0, x_now=np.array([1.1, 0.0]))
 
 ### Python / C++: Joint-Parameter EKF & Input Disturbance Observer
 - **Joint Pose + Parameter EKF (`ekf_diff_drive.py` / `.cpp`)**: Augment state with unknown parameters (`x = [px, py, theta, b, s_L, s_R]`) inside `ct.compile_ode(..., auto_jacobian=True)` and pass to `ct.ExtendedKalmanFilter(...)`. Requires persistent turning + forward excitation for `(b, s_L, s_R)` observability.
-- **Input Disturbance Observer (`dob_stiction_robot.py` / `.cpp`)**: Use `ct.DisturbanceObserver` with `ct.DisturbanceMode.InputDisturbance` (`Mode::kInputDisturbance` in C++) to estimate unmodeled forces/torques `d_est` (`x_{k+1} = f(x, u + d)`), then feed forward `-d_est` in control (`u = u_nom - d_est`). Tune `Q_d` vs `R` for disturbance bandwidth vs sensor noise at `v = 0` reversals.
+- **Input Disturbance Observer (`dob_stiction_robot.py` / `.cpp`)**: Use `ct.DisturbanceObserver` with `ct.DisturbanceMode.InputDisturbance` (`Mode::kInputDisturbance` in C++) to estimate unmodeled forces/torques `d_est` (`x_{k+1} = f(x, u + d)`), reading `state` / `disturbance` properties after `predict`/`update`, then feed forward `-d_est` in control (`u = u_nom - d_est`). Tune `Q_d` vs `R` for disturbance bandwidth vs sensor noise at `v = 0` reversals.
 
 ### C++ (`#include "ct/ct.hpp"`): Split-Phase RTI `GnmsMPC`
 ```cpp
@@ -106,5 +106,5 @@ mpc.Feedback(x_now, u_cmd);  // O(nx * nu) policy evaluation + input clamp
    - `CostTerm::Quadratic(Q, R, x_ref, u_ref, P, Qf)` puts `Qf` **6th** (prefer keyword args `Qf=...` in Python).
 2. **Never use Python ODE closures in hot MPC/GNMS loops**: Always use `ct.compile_ode(..., auto_jacobian=True)` or `ct.compile_discrete_dynamics(...)`. Inside `auto_jacobian=True` bodies, use **unqualified** math calls (`sin`, `cos`, `sqrt`, NOT `std::sin`) and `auto` for temporaries.
 3. **Zero-allocation real-time loops**: Construct/configure solvers before entering control loops; even multi-threaded `GNMS` (`WorkerPool`) and `Reset()`/`Set*Bounds()` are zero-allocation at runtime. `LQOCSolver::Options::freeze_allocations = true` can optionally guard solver sizing.
-4. **Offline vs MPC `GNMS` presets**: Keep `GNMSOptions.offline()` (`max_iterations = 80, kFunnel, soft_x_bounds = False`) for offline planning; use `GNMSOptions.mpc()` (RTI: `max_iterations = 1, kNone, soft_x_bounds = True, x_slack_l1 = 500, x_slack_l2 = 100`) online. `Backend.Auto` uses unconstrained `Riccati` when no bounds are set and `HPIPM` (`u` hard, `x` soft) whenever any constraint is active.
+4. **Offline vs MPC `GNMS` presets**: Keep `GNMSOptions.offline()` (`max_iterations = 80, kFunnel, soft_x_bounds = False`) for offline planning; use `GNMSOptions.mpc()` (RTI: `max_iterations = 1, kNone, soft_x_bounds = True, x_slack_l1 = 500, x_slack_l2 = 100`) online. `ct.LQOCBackend.Auto` uses unconstrained `Riccati` when no bounds are set and `HPIPM` (`u` hard, `x` soft) whenever any constraint is active.
 5. **Quick shell linear solves**: Pipe JSON (`{"mode":"dlqr","A":...,"B":...,"Q":...,"R":...}`) into `ct-solve`.

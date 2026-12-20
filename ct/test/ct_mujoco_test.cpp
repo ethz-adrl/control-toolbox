@@ -301,14 +301,12 @@ TEST(MuJoCoBridgeTest, FreeJointAndBallJointTaskSpaceJacobiansAndStepSafety) {
     Vector xp = x, xm = x;
     xp(i) += kEps;
     xm(i) -= kEps;
-    const Vector dp_body =
-        (mj.BodyPosition(xp.head(mj.nq()), arm_id) -
-         mj.BodyPosition(xm.head(mj.nq()), arm_id)) /
-        (2.0 * kEps);
-    const Vector dp_site =
-        (mj.SitePosition(xp.head(mj.nq()), ee_sid) -
-         mj.SitePosition(xm.head(mj.nq()), ee_sid)) /
-        (2.0 * kEps);
+    const Vector dp_body = (mj.BodyPosition(xp.head(mj.nq()), arm_id) -
+                            mj.BodyPosition(xm.head(mj.nq()), arm_id)) /
+                           (2.0 * kEps);
+    const Vector dp_site = (mj.SitePosition(xp.head(mj.nq()), ee_sid) -
+                            mj.SitePosition(xm.head(mj.nq()), ee_sid)) /
+                           (2.0 * kEps);
     EXPECT_LT((J_body.col(i) - dp_body).norm(), 1e-6);
     EXPECT_LT((J_site.col(i) - dp_site).norm(), 1e-6);
 
@@ -354,16 +352,16 @@ TEST(MuJoCoBridgeTest, FreeJointAndBallJointTaskSpaceJacobiansAndStepSafety) {
       "base", Matrix::Identity(3, 3) * 15.0, Matrix::Identity(3, 3) * 20.0,
       p_base_ref, Matrix::Identity(3, 3), Matrix::Identity(3, 3) * 60.0,
       Matrix::Identity(3, 3) * 60.0));
-  cost.AddStageTerm(mj.CreateSitePositionCost(
-      "ee_site", Matrix::Identity(3, 3) * 40.0, p_goal,
-      Matrix::Identity(3, 3) * 200.0));
+  cost.AddStageTerm(
+      mj.CreateSitePositionCost("ee_site", Matrix::Identity(3, 3) * 40.0,
+                                p_goal, Matrix::Identity(3, 3) * 200.0));
   Matrix Q_reg = Matrix::Zero(mj.nx(), mj.nx());
   Q_reg.diagonal().tail(mj.nv()).setConstant(0.4);
   Vector u_hover = Vector::Zero(mj.nu());
   u_hover(0) = mj.TotalMass() * 9.81;
-  cost.AddStageTerm(CostTerm::Quadratic(
-      Q_reg, Matrix::Identity(mj.nu(), mj.nu()) * 0.01, Vector::Zero(mj.nx()),
-      u_hover));
+  cost.AddStageTerm(
+      CostTerm::Quadratic(Q_reg, Matrix::Identity(mj.nu(), mj.nu()) * 0.01,
+                          Vector::Zero(mj.nx()), u_hover));
 
   Vector x_init = Vector::Zero(mj.nx());
   x_init(2) = 0.55;

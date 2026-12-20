@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <mutex>
@@ -30,9 +31,8 @@ void SilenceMujocoWarning(const char* /*msg*/) {}
 
 // Suppresses MuJoCo C stdout/stderr chatter during divergent search trials.
 void EnsureMujocoWarningHook() {
-  std::call_once(g_mj_warning_once, []() {
-    mju_user_warning = &SilenceMujocoWarning;
-  });
+  std::call_once(g_mj_warning_once,
+                 []() { mju_user_warning = &SilenceMujocoWarning; });
 }
 
 void MapQuatTangentCols(const double* q_wxyz, const RowMajorMatrix& jac_v,
@@ -79,7 +79,7 @@ void ReadWorldFrameKinematics(const mjData* d, bool is_site, int id,
   if (R_out) {
     const mjtNum* mat_ptr = is_site ? d->site_xmat : d->xmat;
     const Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>> r_rm(
-        mat_ptr + 9 * id);
+        mat_ptr + 9 * static_cast<std::ptrdiff_t>(id));
     *R_out = r_rm;
   }
 }
@@ -88,7 +88,7 @@ std::string ObjNameOrFallback(const mjModel* m, mjtObj obj_type, int idx,
                               const char* prefix) {
   const char* name = mj_id2name(m, obj_type, idx);
   if (name && name[0] != '\0') {
-    return std::string(name);
+    return {name};
   }
   return std::string(prefix) + "_" + std::to_string(idx);
 }
@@ -156,7 +156,7 @@ struct MuJoCoDynamics::Impl {
       g_next_mj_store_id.fetch_add(1, std::memory_order_relaxed);
   std::shared_ptr<WorkspaceStore> store = std::make_shared<WorkspaceStore>();
 
-  ThreadWorkspace& Workspace() const {
+  [[nodiscard]] ThreadWorkspace& Workspace() const {
     struct LocalEntry {
       std::weak_ptr<WorkspaceStore> store_ref;
       std::weak_ptr<ThreadWorkspace> ws_ref;
@@ -220,7 +220,7 @@ struct MuJoCoDynamics::Impl {
       }
       ws = slot;
     }
-    tlc.entries[store_id] = LocalEntry{store, ws};
+    tlc.entries[store_id] = LocalEntry{.store_ref = store, .ws_ref = ws};
     return *ws;
   }
 
@@ -969,9 +969,9 @@ std::vector<MuJoCoContactInfo> MuJoCoDynamics::ContactDetails() const {
         ObjNameOrFallback(m, mjOBJ_BODY, m->geom_bodyid[con.geom2], "body");
     info.pos = {con.pos[0], con.pos[1], con.pos[2]};
     for (int k = 0; k < 3; ++k) {
-      info.force_world[static_cast<std::size_t>(k)] =
-          cf[0] * con.frame[k] + cf[1] * con.frame[3 + k] +
-          cf[2] * con.frame[6 + k];
+      info.force_world[static_cast<std::size_t>(k)] = cf[0] * con.frame[k] +
+                                                      cf[1] * con.frame[3 + k] +
+                                                      cf[2] * con.frame[6 + k];
     }
     info.dist = con.dist;
     out.push_back(std::move(info));

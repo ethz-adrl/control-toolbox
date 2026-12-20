@@ -352,11 +352,12 @@ int main(int argc, char** argv) {
       Q_reg, R_zero, q_posture, ct::Vector(), ct::Matrix(), Q_reg * 2.0));
   cost.AddStageTerm(pin.CreateGravityCompCost(R_reg, true));
 
-  PandaGazeWorkspace ws{.dyn = pin,
-                        .ee_id = ee_id,
-                        .d_min = cfg.d_min + cfg.band_margin,
-                        .d_max = cfg.d_max - cfg.band_margin,
-                        .predictor = &predictor};
+  PandaGazeWorkspace ws;
+  ws.dyn = pin;
+  ws.ee_id = ee_id;
+  ws.d_min = cfg.d_min + cfg.band_margin;
+  ws.d_max = cfg.d_max - cfg.band_margin;
+  ws.predictor = &predictor;
   const Eigen::Vector3d w_gaze(cfg.w_gaze_xy, cfg.w_gaze_xy, cfg.w_gaze_z);
   const Eigen::Vector3d wf_gaze(cfg.wf_gaze_xy, cfg.wf_gaze_xy, cfg.wf_gaze_z);
   const ct::CostTerm gaze_term = MakePandaGazeAndBandCost(

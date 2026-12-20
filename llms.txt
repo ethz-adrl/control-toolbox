@@ -9,7 +9,7 @@ Use `ct/` (`#include "ct/ct.hpp"`, `ct::pinocchio`, `ct::mujoco`) and `ct_models
 - [AGENTS.md](AGENTS.md): Agent guardrails, Pinocchio state conventions, and lint commands.
 - [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md): Decision tree, API recipes, and common pitfalls.
 - [ct_models/README.md](ct_models/README.md): 7-model catalog (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`).
-- [ct/examples/](ct/examples/): `01_zero_to_mpc_pendulum.cpp`, `02_quadrotor_swung_load.cpp`, `03_panda_taskspace_mpc.cpp`, `04_dual_arm_bimanual_mpc.cpp`, `05_anymal_canyon_jump.cpp`, `06_mujoco_panda_push.cpp`.
+- [ct/examples/](ct/examples/): `01_zero_to_mpc_pendulum.cpp`, `02_quadrotor_swung_load.cpp`, `03_panda_taskspace_mpc.cpp`, `04_dual_arm_bimanual_mpc.cpp`, `05_anymal_canyon_jump.cpp`, `06_mujoco_panda_push.cpp`, `07_panda_gaze_mpc.cpp`.
 - Estimation examples ([ct/examples/](ct/examples/), [ct/python/examples/](ct/python/examples/)): `ekf_diff_drive.{cpp,py}` (joint pose + parameter EKF), `dob_stiction_robot.{cpp,py}` (input DOB for nonlinear friction/stiction).
 
 ## Core C++ Headers (`ct/include/ct/` & `ct_models/include/ct/models/`)

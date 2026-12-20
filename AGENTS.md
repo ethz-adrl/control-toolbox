@@ -4,7 +4,7 @@
 For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::ct`** (`ct/include/ct/ct.hpp`, namespace `ct::`, Python `import ct`) and the modern **`ct::models`** asset library (`ct_models/include/ct/models/models.hpp`, Python `ct.models`) (legacy `ct_core`/`ct_optcon`/`ct_rbd` v3 modules have been retired).
 
 - **Fast build**: Standalone `ct::ct` depends only on `Eigen3::Eigen` (plus optional static `HPIPM`/`BLASFEO` in `libct.a`). Optional `ct::pinocchio` adds Pinocchio v3 (`./ct/install_pinocchio.sh`) behind a Pimpl boundary (`ct/include/ct/pinocchio.hpp`) so downstream translation units pay zero Pinocchio template cost.
-- **Curated Entry Points (`ct/examples/01..06`, `ct/python/examples/`)**: Start from `01_zero_to_mpc_pendulum`, `02_quadrotor_swung_load`, `03_panda_taskspace_mpc`, `04_dual_arm_bimanual_mpc`, `05_anymal_canyon_jump`, or `06_mujoco_panda_push`.
+- **Curated Entry Points (`ct/examples/01..07`, `ct/python/examples/`)**: Start from `01_zero_to_mpc_pendulum`, `02_quadrotor_swung_load`, `03_panda_taskspace_mpc`, `04_dual_arm_bimanual_mpc`, `05_anymal_canyon_jump`, `06_mujoco_panda_push`, or `07_panda_gaze_mpc`.
 - **Solver selection**:
   - `ct::Lqr` / `ct::Dlqr` / `ct::CARE` / `ct::DARE` / `ct::FHDTLQR`: linear regulation.
   - `ct::LQOCSolver` (`kAuto`, `kRiccati`, `kHpipm`, `SolveWithFixedFactorization`): linear-quadratic OCPs.
@@ -21,7 +21,7 @@ For all C++, embedded, Pinocchio, MuJoCo, or Python robotics tasks, use **`ct::c
 - **Hot loops & Python**: Use `ct.compile_ode(..., auto_jacobian=True)` or `PinocchioDynamics` (zero-GIL C++ `computeABADerivatives`), and remember Pinocchio floating-base convention: `q = [px, py, pz, qx, qy, qz, qw, q_joints]` (`xyzw`) and `v = [v_body, omega_body, dq_joints]`. Look up Pinocchio URDF joint indices via `pin.joint_names()` rather than assuming sibling link XML order.
 
 ## Build, Lint & Test Commands
-- Fast preset: `cmake --preset ct && cmake --build --preset ct && ctest --preset ct --timeout 60 --output-on-failure`
+- Release preset (`ct`): `cmake --preset ct && cmake --build --preset ct && ctest --preset ct --timeout 60 --output-on-failure`
 - Release build (`dev` preset): `cmake --preset dev && cmake --build --preset dev && ctest --preset dev --timeout 60 --output-on-failure`
 - Sanitizers & Clang: `cmake --preset asan && cmake --build --preset asan && ctest --preset asan` and `cmake --preset clang && cmake --build --preset clang && ctest --preset clang`
 - Format & static analysis: `cmake --build build/ct --target check-format check-tidy`

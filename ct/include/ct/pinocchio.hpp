@@ -89,8 +89,8 @@ class PinocchioDynamics {
   ~PinocchioDynamics();
   PinocchioDynamics(const PinocchioDynamics& other);
   PinocchioDynamics& operator=(const PinocchioDynamics& other);
-  PinocchioDynamics(PinocchioDynamics&&) noexcept;
-  PinocchioDynamics& operator=(PinocchioDynamics&&) noexcept;
+  PinocchioDynamics(PinocchioDynamics&& other) noexcept;
+  PinocchioDynamics& operator=(PinocchioDynamics&& other) noexcept;
 
   [[nodiscard]] static PinocchioDynamics FromUrdf(
       const std::string& urdf_path, bool floating_base = false,

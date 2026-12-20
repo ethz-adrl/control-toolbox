@@ -46,7 +46,6 @@ list(APPEND CMAKE_PREFIX_PATH "/opt" "/opt/blasfeo" "/opt/hpipm" "/opt/pinocchio
 include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/ct-cmake-helpers.cmake)
 if(CT_IS_TOP_LEVEL)
   include(CTest)
-  include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/clang-cxx-dev-tools.cmake)
 endif()
 
 option(CT_BUILD_MODELS "Build ct_models asset library" ON)
@@ -56,6 +55,9 @@ if(CT_BUILD_MODELS)
   if(CT_BUILD_EXAMPLES)
     include(${CMAKE_CURRENT_SOURCE_DIR}/ct/examples/zero_to_mpc.cmake)
   endif()
+endif()
+if(CT_IS_TOP_LEVEL)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/ct/cmake/clang-cxx-dev-tools.cmake)
 endif()
 
 if(CT_IS_TOP_LEVEL)

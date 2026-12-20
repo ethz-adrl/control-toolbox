@@ -9,7 +9,8 @@
 
 namespace ct {
 
-using namespace pinocchio_detail;
+using pinocchio_detail::EvalFootForce;
+using pinocchio_detail::ExtractNormalizedQ;
 
 void PinocchioDynamics::Impl::PopulateContactForces(
     const ContactParams& params, const Eigen::VectorXd& q_norm,

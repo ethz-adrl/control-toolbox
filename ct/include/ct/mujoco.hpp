@@ -44,8 +44,8 @@ class MuJoCoDynamics {
   ~MuJoCoDynamics();
   MuJoCoDynamics(const MuJoCoDynamics& other);
   MuJoCoDynamics& operator=(const MuJoCoDynamics& other);
-  MuJoCoDynamics(MuJoCoDynamics&&) noexcept;
-  MuJoCoDynamics& operator=(MuJoCoDynamics&&) noexcept;
+  MuJoCoDynamics(MuJoCoDynamics&& other) noexcept;
+  MuJoCoDynamics& operator=(MuJoCoDynamics&& other) noexcept;
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int ndx() const { return ndx_; }
@@ -94,8 +94,7 @@ class MuJoCoDynamics {
   /// Evaluates analytical SE(3) body pose and world-aligned geometric Jacobian
   /// (supports hinge, slide, ball, and free joints).
   void BodyPoseAndJacobian(const ConstVectorRef& x, int body_id, VectorRef p,
-                           MatrixRef R, MatrixRef J_pos,
-                           MatrixRef J_rot) const;
+                           MatrixRef R, MatrixRef J_pos, MatrixRef J_rot) const;
 
   /// Evaluates analytical site position and Jacobian via mj_jacSite (supports
   /// hinge, slide, ball, and free joints).
@@ -141,7 +140,8 @@ class MuJoCoDynamics {
   /// Returns MuJoCo passive/gravity bias forces (qfrc_bias in R^nv) at `q`.
   [[nodiscard]] Vector GravityBias(const ConstVectorRef& q) const;
 
-  /// Returns actuator moment matrix (nu x nv) at `q` satisfying tau = M_act^T u.
+  /// Returns actuator moment matrix (nu x nv) at `q` satisfying tau = M_act^T
+  /// u.
   [[nodiscard]] Matrix ActuatorMomentMatrix(const ConstVectorRef& q) const;
 
   /// Returns actuator control bounds (nu x 2: [lb, ub], +/-inf if unlimited).

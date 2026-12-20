@@ -140,7 +140,7 @@ Or if installed locally: `find_package(ct REQUIRED)` and link `ct::ct` (plus opt
 
 ### Build & Run Tests
 ```bash
-# Fast ct::ct + ct::pinocchio + ct::models preset (GCC/AppleClang, strict warnings + HPIPM)
+# Release ct::ct + optional backends preset (Pinocchio/MuJoCo/IPOPT when installed, HPIPM, strict warnings)
 cmake --preset ct && cmake --build --preset ct && ctest --preset ct --output-on-failure
 
 # Release build with full optional backends

@@ -16,7 +16,11 @@ namespace ct {
 
 namespace {
 
-using namespace pinocchio_detail;
+using pinocchio_detail::BuildQuatTangentMap;
+using pinocchio_detail::EvalFootForce;
+using pinocchio_detail::ExtractNormalizedQ;
+using pinocchio_detail::HasFreeFlyerRoot;
+using pinocchio_detail::Sigmoid;
 
 void RequireConfigured(const PinocchioDynamics::Impl* impl) {
   if (!impl || !impl->model) {
@@ -652,7 +656,7 @@ Vector PinocchioDynamics::GravityTorque(const ConstVectorRef& q) const {
   RequireConfigured(impl_.get());
   detail::CheckSize(q, nq_, "q");
   if (nu_ <= 0) {
-    return Vector();
+    return {};
   }
   std::array<double, 4> qh = {0.0, 0.0, 0.0, 1.0};
   Eigen::Matrix3d R_wb = Eigen::Matrix3d::Identity();

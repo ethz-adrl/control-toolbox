@@ -9,7 +9,10 @@
 
 namespace ct {
 
-using namespace pinocchio_detail;
+using pinocchio_detail::BuildQuatTangentMap;
+using pinocchio_detail::EvalFootForce;
+using pinocchio_detail::ExtractNormalizedQ;
+using pinocchio_detail::Skew3;
 
 // Computes continuous-time state-space linearization (A = df/dx, B = df/du)
 // using Pinocchio's analytical Articulated Body Algorithm derivatives.
