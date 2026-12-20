@@ -1,130 +1,138 @@
 # Control Toolbox (CT v4)
 
-Fast, zero-allocation C++20 optimal control, trajectory optimization, MPC, and estimation library with Python bindings (`nanobind` + `.pyi` stubs), zero-GIL C/C++ JIT dynamics (`ct.compile_ode`), curated 7-robot asset library (`ct::models`), optional **Pinocchio** (`ct::pinocchio`) and **MuJoCo** (`ct::mujoco`) rigid-body engines, and CLI solver (`ct-solve`).
+**Zero-allocation C++20 optimal control, trajectory optimization, model predictive control (MPC), and estimation for robotics**, with Python (`nanobind`) bindings, zero-GIL JIT ODE compilation (`ct.compile_ode`), analytical **Pinocchio** & **MuJoCo** rigid-body dynamics, and a standalone CLI solver (`ct-solve`).
 
-> **Supported Platforms:** **Ubuntu 22.04 / 24.04 LTS** (`x86_64`, `aarch64`) and **macOS 15+ / OS X** (`arm64` Apple Silicon & Intel Homebrew) — full native support for AppleClang, BLASFEO/HPIPM, IPOPT, Pinocchio v3, MuJoCo (`mujoco.framework`), CTest/ASan, `ct-solve`, and Python `ct.compile_ode`. See [Quick Start](#dependencies-ubuntu-22042404-lts--macos-15).
->
-> **Original Paper:** Giftthaler et al., *"The Control Toolbox — An Open-Source C++ Library for Robotics, Optimal and Model Predictive Control,"* IEEE SIMPAR 2018 ([arXiv:1801.04290](https://arxiv.org/abs/1801.04290)) — see [How to Cite](#how-to-cite).
->
-> **For AI coding agents:** See [AGENTS.md](AGENTS.md), [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md), and [llms.txt](llms.txt).
+- **Supported Platforms:** Ubuntu 22.04 / 24.04 LTS (`x86_64`, `aarch64`) and macOS 15+ (`arm64` Apple Silicon & Intel Homebrew).
+- **Original Paper:** Giftthaler et al., *"The Control Toolbox — An Open-Source C++ Library for Robotics, Optimal and Model Predictive Control,"* IEEE SIMPAR 2018 ([arXiv:1801.04290](https://arxiv.org/abs/1801.04290)) — see [How to Cite](#how-to-cite).
+- **Agent & Tooling Docs:** [AGENTS.md](AGENTS.md) · [skills/control-toolbox/SKILL.md](skills/control-toolbox/SKILL.md) · [llms.txt](llms.txt)
+
+---
+
+## Key Capabilities
+
+| Area | Highlights |
+| --- | --- |
+| **Trajectory Optimization & MPC** | `GNMS` (multi-threaded Gauss-Newton Multiple Shooting with **Funnel + 1-step SOC** globalization), `ILQR` (parallel closed-loop rollout), `DmsSolver` (sparse IPOPT DMS), and sub-millisecond `GnmsMPC` / `MPC` (split `Prepare` / `Feedback` Real-Time Iteration). |
+| **LQOC / QP Backends** | Analytical Riccati (`Lqr` / `Dlqr` / `CARE` / `DARE` / `FHDTLQR`), projected-Newton active-set **Box-Riccati**, and warm-started sparse **HPIPM** interior-point QP (`LQOCSolver` + `SolveWithFixedFactorization`). |
+| **Unified Solver Presets** | Single `SolverOptions` configuration (`ILQROptions` / `GNMSOptions` aliases) with four scenarios: `Offline()`, `Mpc()` (RTI + soft state bounds), `MpcGlobalized()`, and `MpcBox()`. |
+| **Rigid-Body Physics (`ct::pinocchio`, `ct::mujoco`)** | Runtime URDF/MJCF loading with Pinocchio v3 ABA + analytical `computeABADerivatives` + smooth analytical terrain contacts (`kFlat`, `kCanyon`, `kStairs`, `kCustom`), or native MuJoCo (`mj_step` + `mjd_transitionFD`). |
+| **Custom Dynamics & Stack AD** | `RK4`, `SemiImplicitEuler`, `ImplicitEuler`, adaptive `ODE45`, `FromSwitched` / `PhaseSequence`, C library plugins (`FromCLibrary`), stack-allocated AD (`Dual<N>`, `MakeAutoDiffOde`), and Python `ct.compile_ode(..., auto_jacobian=True)`. |
+| **Cost & Estimation** | `CostModel::Composite` with `TimeActivation` profiles and task-space $SE(3)$ tracking (`TaskSpacePosition`, `TaskSpacePose` via exact $SO(3)$ left inverse Jacobian), plus `PID`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`, and `DisturbanceObserver`. |
+
+---
 
 ## Examples
 
-All flagship examples follow a consistent, self-documenting structure (`Config` block at the top, numbered setup stages, `--help`, and `--csv` export) so both humans and agents can read, run, and modify them in minutes.
+Flagship examples follow a uniform structure (`Config` struct at the top, numbered setup stages, `--help`, and `--csv` export).
 
 <table>
   <tr>
     <td align="center" width="50%">
-      <a href="ct/examples/06_mujoco_panda_push.cpp"><img src="docs/media/mujoco_panda_push.gif" alt="MuJoCo Panda URDF Tabletop Crate Push"/></a><br/>
+      <a href="ct/examples/06_mujoco_panda_push.cpp"><img src="docs/media/mujoco_panda_push.gif" alt="MuJoCo Panda Tabletop Crate Push"/></a><br/>
       <b>06 · MuJoCo Panda Cluttered Tabletop Push</b> (<a href="ct/examples/06_mujoco_panda_push.cpp">C++</a>)<br/>
-      Real <code>panda.urdf</code> in MuJoCo <code>mjSpec</code> · <code>mjd_transitionFD</code> contact gradients (<code>15.2 ms/step</code>, <code>2.7 cm</code> goal error)
+      <code>panda.urdf</code> + obstacles in MuJoCo <code>mjSpec</code> · <code>mjd_transitionFD</code> contact gradients
     </td>
     <td align="center" width="50%">
-      <a href="ct/examples/05_anymal_canyon_jump.cpp"><img src="docs/media/anymal_canyon.gif" alt="ANYmal C 1.1m Canyon Leap"/></a><br/>
+      <a href="ct/examples/05_anymal_canyon_jump.cpp"><img src="docs/media/anymal_canyon.gif" alt="ANYmal C 1.1 m Canyon Leap"/></a><br/>
       <b>05 · ANYmal C 1.1 m Canyon Leap</b> (<a href="ct/examples/05_anymal_canyon_jump.cpp">C++</a>)<br/>
-      37-state floating base · <code>ct::pinocchio</code> ABA + analytical contact derivs (<code>21.5 s</code>)
+      37-state floating base · <code>ct::pinocchio</code> ABA + analytical terrain contact derivatives
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <a href="ct/examples/04_dual_arm_bimanual_mpc.cpp"><img src="docs/media/dual_arm_bimanual.gif" alt="15-DOF G1 Switched-System Handover"/></a><br/>
       <b>04 · Unitree G1 Switched-System Handover</b> (<a href="ct/examples/04_dual_arm_bimanual_mpc.cpp">C++</a> · <a href="ct/python/examples/04_dual_arm_handover.py">Python</a>)<br/>
-      15-DOF upper body · <code>FromSwitched</code> 2.0 kg payload transfer (<code>192 ms</code>)
+      15-DOF upper body · <code>FromSwitched</code> 2.0 kg payload transfer
     </td>
     <td align="center" width="50%">
       <a href="ct/examples/03_panda_taskspace_mpc.cpp"><img src="docs/media/panda_mpc.gif" alt="Franka Panda Task-Space MPC"/></a><br/>
       <b>03 · Franka Panda SE(3) MPC</b> (<a href="ct/examples/03_panda_taskspace_mpc.cpp">C++</a> · <a href="ct/python/examples/03_panda_taskspace_mpc.py">Python</a>)<br/>
-      7-DOF arm · <code>TaskSpacePoseTimeVarying</code> + <code>GnmsMPC</code> (<code>1.3 ms/step</code>, <code>1.3 cm</code> error)
+      7-DOF arm · <code>TaskSpacePoseTimeVarying</code> + <code>GnmsMPC</code> torque limits
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
       <a href="ct/examples/02_quadrotor_swung_load.cpp"><img src="docs/media/quadrotor_load.gif" alt="Quadrotor with Slung Load"/></a><br/>
       <b>02 · Quadrotor + Cable-Suspended Load</b> (<a href="ct/examples/02_quadrotor_swung_load.cpp">C++</a>)<br/>
-      16-state coupled Euler-Lagrange ODE · multi-threaded <code>GNMS</code> (<code>78 ms</code>)
+      16-state coupled Euler-Lagrange ODE · multi-threaded <code>GNMS</code> + HPIPM
     </td>
     <td align="center" width="50%">
       <a href="ct/examples/01_zero_to_mpc_pendulum.cpp"><img src="docs/media/pendulum_mpc.gif" alt="Zero-to-MPC Pendulum Swing-Up"/></a><br/>
       <b>01 · Constrained Double Pendulum Swing-Up</b> (<a href="ct/examples/01_zero_to_mpc_pendulum.cpp">C++</a> · <a href="ct/python/examples/01_zero_to_mpc_pendulum.py">Python</a>)<br/>
-      <code>GnmsMPC</code> + HPIPM (|τ₁|≤2.8, |τ₂|≤1.1 Nm, <code>125/160</code> saturated)
+      <code>GnmsMPC</code> + HPIPM actuator saturation (|τ₁| ≤ 2.8, |τ₂| ≤ 1.1 Nm)
     </td>
   </tr>
 </table>
 
-### Build & Run Examples
+<details>
+<summary><b>Example Index & Run Commands (01–07 + Starters)</b></summary>
+
+| Target | Model (`ct_models`) | Demonstrates | Source |
+| --- | --- | --- | --- |
+| `ct_ex_01_pendulum_mpc` | `double_pendulum` | `double_pendulum.hpp`, `GnmsMPC`, HPIPM bounds | [C++](ct/examples/01_zero_to_mpc_pendulum.cpp) · [Py](ct/python/examples/01_zero_to_mpc_pendulum.py) |
+| `ct_ex_02_quadrotor_load` | `quadrotor_with_load` | 16-state ODE, multi-threaded `GNMS`, `HPIPM` | [C++](ct/examples/02_quadrotor_swung_load.cpp) |
+| `ct_ex_03_panda_mpc` | `panda` | `PinocchioDynamics`, `TaskSpacePoseTimeVarying`, `GnmsMPC` | [C++](ct/examples/03_panda_taskspace_mpc.cpp) · [Py](ct/python/examples/03_panda_taskspace_mpc.py) |
+| `ct_ex_04_dual_arm_mpc` | `humanoid_dual_arm` | `FromUrdfString`, `FromSwitched`, `PhaseSequence`, `RBFGauss` | [C++](ct/examples/04_dual_arm_bimanual_mpc.cpp) · [Py](ct/python/examples/04_dual_arm_handover.py) |
+| `ct_ex_05_anymal_canyon` | `anymal_c` | Free-flyer Pinocchio ABA, `TerrainKind::kCanyon`, `StateBarrier` | [C++](ct/examples/05_anymal_canyon_jump.cpp) |
+| `ct_ex_06_mujoco_panda_push` | `panda` | MuJoCo `FromSpec` URDF, `mjd_transitionFD`, `BodyPositionAndJacobian` | [C++](ct/examples/06_mujoco_panda_push.cpp) |
+| `ct_ex_07_panda_gaze` | `panda` | Optical gaze `CostTerm::Custom` + HPIPM `[0.28, 0.44] m` range corridor | [C++](ct/examples/07_panda_gaze_mpc.cpp) · [Preview](ct/examples/README.md) |
+
+Additional single-file starters in `ct/examples/` and `ct/python/examples/`: [`lqr_pendulum.cpp`](ct/examples/lqr_pendulum.cpp), [`ilqr_box_pendulum.cpp`](ct/examples/ilqr_box_pendulum.cpp), [`mujoco_cartpole_mpc.cpp`](ct/examples/mujoco_cartpole_mpc.cpp), [`ekf_diff_drive.cpp`](ct/examples/ekf_diff_drive.cpp) / [`.py`](ct/python/examples/ekf_diff_drive.py), and [`dob_stiction_robot.cpp`](ct/examples/dob_stiction_robot.cpp) / [`.py`](ct/python/examples/dob_stiction_robot.py).
 
 ```bash
-# C++ curated examples (each also accepts --csv out.csv and --help)
 cmake --preset ct && cmake --build --preset ct
-./build/ct/ct_ex_01_pendulum_mpc      # Constrained double pendulum swing-up MPC
-./build/ct/ct_ex_02_quadrotor_load    # 16-state quadrotor + cable-suspended payload
-./build/ct/ct_ex_03_panda_mpc         # 7-DOF Franka Panda SE(3) figure-8 MPC
-./build/ct/ct_ex_04_dual_arm_mpc      # 15-DOF Unitree G1 switched-system 2 kg handover
-./build/ct/ct_ex_05_anymal_canyon     # 37-state ANYmal C 1.1 m canyon jump
-./build/ct/ct_ex_06_mujoco_panda_push  # Real Panda URDF cluttered pushing in MuJoCo (mjd_transitionFD)
-./build/ct/ct_ex_07_panda_gaze         # 7-DOF Panda causal optical gaze + HPIPM [0.28, 0.44] m corridor
-
-# Python equivalents (after installing the Python package)
-python3 ct/python/examples/01_zero_to_mpc_pendulum.py
+./build/ct/ct_ex_03_panda_mpc          # pass --csv out.csv or --help to any flagship example
 python3 ct/python/examples/03_panda_taskspace_mpc.py
-python3 ct/python/examples/04_dual_arm_handover.py
 ```
 
-| Example | Model (`ct_models`) | Core CT Features Demonstrated | Tunable `Config` Knobs |
-| --- | --- | --- | --- |
-| [`01_zero_to_mpc_pendulum.cpp`](ct/examples/01_zero_to_mpc_pendulum.cpp) | `double_pendulum` | 4-state `double_pendulum.hpp`, `GnmsMPC`, HPIPM bounds | `tau1_max`, `tau2_max`, `horizon`, `dt` |
-| [`02_quadrotor_swung_load.cpp`](ct/examples/02_quadrotor_swung_load.cpp) | `quadrotor_with_load` | 16-state coupled ODE, multi-threaded `GNMS`, `HPIPM` | `goal_x/y/z`, `horizon`, `u_lb/u_ub` |
-| [`03_panda_taskspace_mpc.cpp`](ct/examples/03_panda_taskspace_mpc.cpp) | `panda` | `PinocchioDynamics`, `TaskSpacePoseTimeVarying`, `GnmsMPC` | `w_lissajous`, `q_pos`, `q_rot`, `horizon` |
-| [`04_dual_arm_bimanual_mpc.cpp`](ct/examples/04_dual_arm_bimanual_mpc.cpp) | `humanoid_dual_arm` | `FromUrdfString`, `FromSwitched`, `PhaseSequence`, `RBFGauss` | `payload_mass_kg`, `t_handover`, `q_meet` |
-| [`05_anymal_canyon_jump.cpp`](ct/examples/05_anymal_canyon_jump.cpp) | `anymal_c` | Free-flyer Pinocchio ABA, `TerrainKind::kCanyon`, `StateBarrier` | `canyon_x0/x1`, `x_land`, `t_takeoff/land` |
-| [`06_mujoco_panda_push.cpp`](ct/examples/06_mujoco_panda_push.cpp) | `panda` | MuJoCo `FromSpec` URDF, `mjd_transitionFD`, `BodyPositionAndJacobian` | `goal_x/y`, `horizon` |
-| [`07_panda_gaze_mpc.cpp`](ct/examples/07_panda_gaze_mpc.cpp) | `panda` | `PinocchioDynamics`, `CostTerm::Custom` Gauss-Newton gaze, `HPIPM` range path constraints | `d_min/d_max`, `w_gaze_xy`, `seed`, `horizon` |
+</details>
 
-Minimal single-file starters are also included in `ct/examples/` (and `ct/python/examples/`): [`lqr_pendulum.cpp`](ct/examples/lqr_pendulum.cpp) (`ct_ex_lqr_pendulum`), [`ilqr_box_pendulum.cpp`](ct/examples/ilqr_box_pendulum.cpp) (`ct_ex_ilqr_box_pendulum`), [`mujoco_cartpole_mpc.cpp`](ct/examples/mujoco_cartpole_mpc.cpp) (`ct_ex_mujoco_cartpole_mpc`), [`ekf_diff_drive.cpp`](ct/examples/ekf_diff_drive.cpp) / [`.py`](ct/python/examples/ekf_diff_drive.py) (`ct_ex_ekf_diff_drive`), and [`dob_stiction_robot.cpp`](ct/examples/dob_stiction_robot.cpp) / [`.py`](ct/python/examples/dob_stiction_robot.py) (`ct_ex_dob_stiction_robot`).
+---
 
-> **Pinocchio Analytical Contact Dynamics (`ct::pinocchio`):** On the 2.6 s (`N = 260`) quadruped 1.1 m canyon jump benchmark (`05_anymal_canyon_jump`), `PinocchioDynamics` loading `anymal_c.urdf` at runtime with analytical `computeABADerivatives` + analytical contact derivatives solves in **`~21.5 s`** with zero codegen.
->
-> **MuJoCo Contact Physics (`ct::mujoco`):** `06_mujoco_panda_push` parses `panda.urdf` via `mj_parseXML` into an `mjSpec` cluttered tabletop with 3 physical obstacle pillars (`nx=18, nu=7`) and runs `GnmsMPC` at **`15.2 ms/step`** (`2.7 cm` goal error, `0` obstacle hits) using thread-local `mjd_transitionFD` workspaces. Solver scope: out-of-contact steps have `||d(crate)/du|| == 0`, so pushing tasks need explicit end-effector-to-object alignment costs plus soft contact compliance (`solref[0] >= 3*dt`).
+## Repository Layout & Assets
 
-## Modules
-- **`ct::ct`** (`ct/`): Modern compiled C++20 optimal control core:
-  - **Modeling & Integration**: `DiscreteDynamics`, `RK4Integrator` (variational Jacobians), `SemiImplicitEulerIntegrator`, `ImplicitEulerIntegrator`, `ODE45Integrator`, `SwitchedDiscreteDynamics`, `PhaseSequence`, `ExactDiscretize`, `FiniteDiffLinearizer`, `FromCLibrary`, and stack-allocated AD (`ct/ad.hpp`: `Dual<N>`, `MakeAutoDiffOde`, `MakeAutoDiffDiscrete`).
-  - **Optimal Control & MPC**: `Lqr`/`Dlqr`/`CARE`/`DARE`/`FHDTLQR`, `LQOCSolver` (unconstrained Riccati + constrained HPIPM IPM with `SolveWithFixedFactorization`), `ILQR`, **`GNMS`** (multi-threaded Gauss-Newton Multiple Shooting with `Options::Offline()` and RTI `Mpc()`, plus toggleable **Funnel + 1-step SOC** globalization), **`DmsSolver`** (sparse IPOPT DMS), `MPC`, and **`GnmsMPC`** (split `Prepare`/`Feedback` RTI + optional Funnel MPC).
-  - **Composite Time-Varying & Task-Space Costs**: `CostModel::Composite`, `TimeActivation` (`Constant`, `Single`, `Barrier`, `Linear`, `Periodic`, `RBFGauss`, `Custom`), `CostTerm` (`Quadratic`, `QuadraticTimeVarying`, `SmoothAbs`, `StateBarrier`, `ControlBarrier`, `Mixed`, `Linear`, **`TaskSpacePosition`**, **`TaskSpacePose`** using exact $SO(3)$ left inverse Jacobian, `Custom`), and `ConstraintSet`.
-  - **Control & Estimation**: `PID`, `StateFeedbackPolicy`, `ExtendedKalmanFilter`, `UnscentedKalmanFilter`, `SteadyStateKalmanFilter`, `DisturbanceObserver`.
-- **`ct::pinocchio`** (`ct/include/ct/pinocchio.hpp`): Optional **Pinocchio v3** bridge (`PinocchioDynamics`) supporting URDF and MJCF models (`FromUrdf`, `FromUrdfString`, `FromMjcf`), **analytical `computeABADerivatives`** + exact free-flyer quaternion chain rule + smooth multi-terrain contact model (`TerrainKind::kFlat`, `kCanyon`, `kStairs`, `kCustom`) + operational frame `CreateTaskSpacePositionCost` / `CreateTaskSpacePoseCost`.
-- **`ct::mujoco`** (`ct/include/ct/mujoco.hpp`): Optional native MuJoCo bridge (`mj_step` + `mjd_transitionFD`).
-- **`ct::models`** (`ct_models/`): Lightweight, self-contained **Example Asset Library** of 7 models (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`) with standalone C++20 headers plus URDF + MJCF descriptions and `ct.models` in Python.
-- **`ct` Python package**: `nanobind` bindings for NumPy with `.pyi` stubs plus `ct.compile_ode` / `ct.compile_discrete_dynamics` (supports `auto_jacobian=True`).
-- **`ct-solve`**: Standalone zero-dependency JSON CLI for `lqr`, `dlqr`, and `lqoc`.
+| Component | Target | Contents |
+| --- | --- | --- |
+| Core Library | `ct::ct` | [ct/](ct/) — Dynamics, integrators, stack AD, LQOC (`HPIPM` + Box-Riccati), `ILQR`, `GNMS`, `MPC`, `GnmsMPC`, estimation, and `ct-solve` CLI. |
+| Pinocchio Bridge | `ct::pinocchio` | [pinocchio.hpp](ct/include/ct/pinocchio.hpp) — Analytical ABA + derivatives, free-flyer quaternions, terrain contact, task-space costs. |
+| MuJoCo Bridge | `ct::mujoco` | [mujoco.hpp](ct/include/ct/mujoco.hpp) — Native `mj_step`, `mjd_transitionFD`, body/site Jacobians, contact diagnostics. |
+| IPOPT DMS | `ct::dms` | Sparse Nonlinear Programming Direct Multiple Shooting (`DmsSolver`). |
+| Robot Assets | `ct::models` | [ct_models/](ct_models/) — Header-only ODEs + URDF/MJCF assets (`pendulum`, `double_pendulum`, `quadrotor`, `quadrotor_with_load`, `panda`, `anymal_c`, `humanoid_dual_arm`; see [`ct_models/README.md`](ct_models/README.md)). |
 
-## Model Asset Library (`ct_models`)
-
-See [`ct_models/README.md`](ct_models/README.md) for full asset details, operational frame names, and upstream permissive licenses:
-
-| Model | Kind | `nx` | `nu` | Assets & Analytical Headers |
-| --- | --- | :---: | :---: | --- |
-| `pendulum` | Standalone | 2 | 1 | `ct/models/pendulum.hpp`, `pendulum.urdf`, `pendulum.xml` |
-| `double_pendulum` | Standalone | 4 | 2 | `ct/models/double_pendulum.hpp`, `double_pendulum.urdf`, `double_pendulum.xml` |
-| `quadrotor` | Standalone | 12 | 4 | `ct/models/quadrotor.hpp`, `quadrotor.urdf`, `quadrotor.xml` |
-| `quadrotor_with_load` | Standalone | 16 | 4 | `ct/models/quadrotor_with_load.hpp`, `quadrotor_with_load.urdf`, `quadrotor_with_load.xml` |
-| `panda` | Manipulator (Apache-2.0) | 14 | 7 | `panda.urdf`, `panda.xml` (`ee_frame`) |
-| `anymal_c` | Quadruped (BSD-3-Clause) | 37 | 12 | `anymal_c.urdf`, `anymal_c.xml` (`LF/RF/LH/RH_FOOT`) |
-| `humanoid_dual_arm` | 15-DOF G1 Upper Body (BSD-3-Clause) | 30 | 15 | `humanoid_dual_arm.urdf`, `humanoid_dual_arm.xml` (`left/right_rubber_hand`) |
+---
 
 ## Quick Start
 
-### Dependencies (Ubuntu 22.04/24.04 LTS & macOS 15+)
-- **Ubuntu (`x86_64` / `aarch64`)**:
-  - Minimal `ct::ct` (`Eigen3` + `cmake` ≥ 3.20 + C++20): `./ct/install_deps.sh --minimal` (optional `./ct/install_hpipm.sh` for BLASFEO `0.1.4.3` + HPIPM `0.1.4`).
-  - Full C++/Python dependencies (adds Clang, IPOPT, GTest, Python ≥ 3.10): `./ct/install_deps.sh --full` (append `--cppadcg` only if building CppADCodeGen).
-- **macOS (`arm64` Apple Silicon & `x86_64`, Xcode Command Line Tools + Homebrew)**:
-  - Install Xcode CLT (`xcode-select --install`), then `./ct/install_deps.sh --minimal` (or `--full` for Homebrew `eigen@3`, `ipopt`, `pkgconf`, `googletest`, `python`, `numpy`), plus `./ct/install_hpipm.sh`.
-  - If installing your own downstream C++ executables against shared backends on macOS, set `set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)` in your `CMakeLists.txt`.
-  - Optional lint targets (`check-format`, `check-tidy`) use `clang-format` / `clang-tidy` (on macOS, install via `brew install clang-format llvm`).
-- **Optional Pinocchio v3 (`ct::pinocchio`) & MuJoCo 3.5 (`ct::mujoco`)**: `./ct/install_pinocchio.sh` and `./ct/install_mujoco.sh` (installs DMG `mujoco.framework` on macOS).
+### 1. Dependencies
 
-### CMake `FetchContent` / `find_package` (`ct::ct`)
+* **Ubuntu 22.04 / 24.04 (`x86_64` / `aarch64`):**
+  * Core (`Eigen3` + CMake ≥ 3.20 + C++20): [`./ct/install_deps.sh`](ct/install_deps.sh) `--minimal`
+  * Optional BLASFEO + HPIPM: [`./ct/install_hpipm.sh`](ct/install_hpipm.sh)
+  * Full dev tools (Clang, IPOPT, GTest, Python ≥ 3.10): [`./ct/install_deps.sh`](ct/install_deps.sh) `--full`
+* **macOS 15+ (Xcode CLT + Homebrew):**
+  * Run `xcode-select --install`, then [`./ct/install_deps.sh`](ct/install_deps.sh) `--minimal` (or `--full`) and [`./ct/install_hpipm.sh`](ct/install_hpipm.sh).
+  * For downstream C++ installs linked to shared backends, set `set(CMAKE_INSTALL_RPATH_USE_LINK_PATH TRUE)`.
+* **Optional Rigid-Body Engines (Ubuntu & macOS):**
+  * Pinocchio v3: [`./ct/install_pinocchio.sh`](ct/install_pinocchio.sh)
+  * MuJoCo 3.5: [`./ct/install_mujoco.sh`](ct/install_mujoco.sh)
+
+### 2. Build, Test, and Lint
+
+```bash
+# Release build (ct::ct + enabled optional backends) and CTest
+cmake --preset ct && cmake --build --preset ct && ctest --preset ct --output-on-failure
+
+# Full-feature Release, Clang, or ASan+UBSan presets
+cmake --preset dev && cmake --build --preset dev && ctest --preset dev
+cmake --preset clang && cmake --build --preset clang && ctest --preset clang
+cmake --preset asan && cmake --build --preset asan && ctest --preset asan
+
+# Formatting and static checks (requires clang-format / clang-tidy)
+cmake --build build/ct --target check-format check-tidy
+```
+
+### 3. CMake Integration (`FetchContent` or `find_package`)
+
 ```cmake
 include(FetchContent)
 FetchContent_Declare(
@@ -136,28 +144,17 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(ct)
 target_link_libraries(my_app PRIVATE ct::ct)
 ```
-Or if installed locally: `find_package(ct REQUIRED)` and link `ct::ct` (plus optional `ct::pinocchio`, `ct::mujoco`, and `find_package(ct_models)` -> `ct::models`).
 
-### Build & Run Tests
-```bash
-# Release ct::ct + optional backends preset (Pinocchio/MuJoCo/IPOPT when installed, HPIPM, strict warnings)
-cmake --preset ct && cmake --build --preset ct && ctest --preset ct --output-on-failure
+For local installs, use `find_package(ct REQUIRED)` (`ct::ct`, optional `ct::pinocchio`, `ct::mujoco`, `ct::dms`) and `find_package(ct_models)` (`ct::models`).
 
-# Release build with full optional backends
-cmake --preset dev && cmake --build --preset dev && ctest --preset dev --timeout 60 --output-on-failure
+### 4. Python Package & Minimal MPC Example
 
-# Clang / ASan+UBSan presets and lint targets
-cmake --preset clang && cmake --build --preset clang && ctest --preset clang
-cmake --preset asan && cmake --build --preset asan && ctest --preset asan
-cmake --build build/ct --target check-format check-tidy
-```
+The Python distribution bundles `ct._ct`, `ct.models` assets, and the `ct-solve` CLI (`ct-solve --mode lqr`):
 
-### Python Installation & Quick Example
-The Python package bundles `ct._ct`, `ct.models` URDF/MJCF assets, and the `ct-solve` CLI (`ct-solve --mode lqr`):
 ```bash
 pip install "scikit-build-core>=0.10" "nanobind>=2.4" "numpy>=1.24" pytest
 pip install --no-build-isolation --no-deps .   # or -e . for editable development
-# With uv / isolated dependencies in custom prefixes:
+# With custom backend prefixes (e.g. /opt/hpipm):
 # uv pip install --no-build-isolation --no-deps -C "cmake.define.CMAKE_PREFIX_PATH=/opt/blasfeo;/opt/hpipm;/opt/pinocchio;/opt/mujoco" .
 pytest -v ct/python/tests
 ```
@@ -166,7 +163,6 @@ pytest -v ct/python/tests
 import numpy as np
 import ct
 
-# Load any robot model from ct.models into PinocchioDynamics:
 pin = ct.PinocchioDynamics.from_urdf(ct.models.urdf_path("panda"))
 dyn = pin.as_discrete_dynamics(0.02, substeps=1, use_semi_implicit=True)
 
@@ -181,12 +177,13 @@ cost.add_stage_term(ts)
 cost.add_terminal_term(ts)
 cost.add_stage_term(ct.CostTerm.quadratic(np.eye(pin.nx) * 0.05, np.eye(pin.nu) * 1e-3, x_ref=x0))
 
-mpc = ct.GnmsMPC(dyn, cost, 20, 0.02, ct.GnmsMPC.default_options())
+mpc = ct.GnmsMPC(dyn, cost, 20, 0.02, ct.SolverOptions.mpc())
 mpc.set_input_bounds(-pin.effort_limits(), pin.effort_limits())
 u0, res = mpc.step(0.0, x0)
 ```
 
-### Standard Benchmarks
+### 5. Benchmarks
+
 ```bash
 ./build/ct/ct/ct_bench_double_pendulum
 ./build/ct/ct/ct_bench_quadrotor
@@ -195,18 +192,20 @@ u0, res = mpc.step(0.0, x0)
 ./build/ct/ct_ex_05_anymal_canyon
 ```
 
+---
+
 ## How to Cite
 
 If you use the Control Toolbox in academic work, please cite the original CT paper:
 
-- Markus Giftthaler, Michael Neunert, Markus Stäuble, and Jonas Buchli, *"The Control Toolbox — An Open-Source C++ Library for Robotics, Optimal and Model Predictive Control,"* **2018 IEEE International Conference on Simulation, Modeling, and Programming for Autonomous Robots (SIMPAR)**, pp. 123–129 (Best Student Paper Award, [arXiv:1801.04290](https://arxiv.org/abs/1801.04290)).
+> Markus Giftthaler, Michael Neunert, Markus Stäuble, and Jonas Buchli, *"The Control Toolbox — An Open-Source C++ Library for Robotics, Optimal and Model Predictive Control,"* **2018 IEEE International Conference on Simulation, Modeling, and Programming for Autonomous Robots (SIMPAR)**, pp. 123–129 (Best Student Paper Award, [arXiv:1801.04290](https://arxiv.org/abs/1801.04290)).
 
 ```bibtex
-@article{adrlCT,
-  title={The control toolbox -- An open-source C++ library for robotics, optimal and model predictive control},
-  author={Markus Giftthaler and Michael Neunert and Markus St{\"a}uble and Jonas Buchli},
-  journal={2018 IEEE International Conference on Simulation, Modeling, and Programming for Autonomous Robots (SIMPAR)},
-  year={2018},
-  pages={123-129}
+@inproceedings{adrlCT,
+  title     = {The Control Toolbox -- An Open-Source C++ Library for Robotics, Optimal and Model Predictive Control},
+  author    = {Giftthaler, Markus and Neunert, Michael and St{\"a}uble, Markus and Buchli, Jonas},
+  booktitle = {2018 IEEE International Conference on Simulation, Modeling, and Programming for Autonomous Robots (SIMPAR)},
+  year      = {2018},
+  pages     = {123--129}
 }
 ```

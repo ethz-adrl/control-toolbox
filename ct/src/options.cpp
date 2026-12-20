@@ -55,6 +55,10 @@ bool SolveQpWithLmBackoff(LQOCSolver& solver, const LQOCProblem& prob,
                           bool check_hpipm_abort) {
   while (lm_reg <= lm_cap) {
     if (solver.options().regularization != lm_reg) {
+      // Mutate solver.options() in place instead of rebuilding via
+      // opts.ToLqocOptions(lm_reg) so internal solver overrides (e.g.
+      // compute_solution_cost / extract_full_riccati_gains from
+      // SyncLqSolverOptions) are preserved across LM backoff attempts.
       LQOCSolver::Options lq_opts = solver.options();
       lq_opts.regularization = lm_reg;
       solver.SetOptions(lq_opts);

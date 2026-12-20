@@ -94,7 +94,13 @@ class LQOCSolver {
     double x_slack_l1 = 1e4;
     double x_slack_l2 = 1e3;
     bool fixed_budget = false;
+    /// When false, skips HPIPM extraction of stage-wise lv[0..N-1] and
+    /// feedback gains L[1..N-1] while still recovering stage-0 L[0] for
+    /// split-RTI Feedback(). Keep true for closed-loop iLQR or offline GNMS
+    /// policy export.
     bool extract_full_riccati_gains = true;
+    /// When false, skips computing sol.cost (sets sol.cost = 0.0) because outer
+    /// SQP/RTI solvers evaluate nonlinear cost directly.
     bool compute_solution_cost = true;
   };
 

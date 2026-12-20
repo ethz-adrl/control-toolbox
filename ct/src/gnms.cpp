@@ -156,6 +156,10 @@ void GNMS::Configure(DiscreteDynamics dynamics, CostModel cost, int horizon,
   AllocateWorkspace();
 }
 
+// Synchronize LQOCSolver options with GNMS internal needs: GNMS evaluates
+// nonlinear objective directly (so QP solution cost is unneeded), and in
+// single-step RTI mode Feedback() only consumes stage-0 L[0] (recovered
+// unconditionally by SolveHpipm).
 void GNMS::SyncLqSolverOptions(double regularization) {
   LQOCSolver::Options lq = opts_.ToLqocOptions(regularization);
   lq.compute_solution_cost = false;
@@ -608,6 +612,9 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
       const auto idx = static_cast<std::size_t>(k);
       const double t_k = c->t0 + static_cast<double>(k) * s->dt_;
       if (c->eval_initial) {
+        // Single-pass initial sweep (used on iter 0): fuses stage cost,
+        // nominal shooting rollout x_shoot_, and sensitivities (A, B) so RK4
+        // stage evaluations / Pinocchio ABA factorizations are shared once.
         s->stage_costs_[idx] =
             cm.EvaluateStage(k, t_k, s->x_nom_[idx], s->u_nom_[idx]);
         dyn.EvaluateAndLinearize(t_k, s->x_nom_[idx], s->u_nom_[idx],
@@ -615,6 +622,8 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
                                  s->lq_prob_.B[idx]);
         s->defects_[idx].noalias() = s->x_shoot_[idx] - s->x_nom_[idx + 1];
       } else {
+        // Reuse x_shoot_ computed by the accepting step/globalizer so
+        // finite-difference linearization skips the nominal forward call.
         dyn.LinearizeAt(t_k, s->x_nom_[idx], s->u_nom_[idx], s->x_shoot_[idx],
                         s->lq_prob_.A[idx], s->lq_prob_.B[idx]);
       }
@@ -759,6 +768,7 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   double def_nom = 0.0;
   double al_rho = opts_.al_rho_init;
   if (opts_.max_iterations > 0) {
+    // Run nominal rollout and iter-0 linearization in a single parallel sweep.
     BuildLinearizedProblem(t0, has_nl && !use_direct_qp, al_rho,
                            /*eval_initial=*/true, &cost_nom, &def_nom);
   } else {

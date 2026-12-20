@@ -195,6 +195,9 @@ void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
   LinearizeImpl(x, u, nullptr, A, B);
 }
 
+// Fuses x_dot evaluation with analytical ABA derivatives (A, B) in one shared
+// Pinocchio pass (ABA + computeABADerivatives + single terrain/contact
+// pass), avoiding duplicate forward-dynamics calls per solver knot.
 void PinocchioDynamics::EvaluateAndLinearize(double /*t*/,
                                              const ConstVectorRef& x,
                                              const ConstVectorRef& u,

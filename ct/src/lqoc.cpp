@@ -1638,6 +1638,10 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
   const double cap = opts_.inf_bound_threshold;
   const bool use_reg = opts_.regularization > 0.0;
 
+  // Pack only active finite box bounds (< inf_bound_threshold) into dense
+  // per-stage index arrays so inactive dimensions create zero HPIPM slack or
+  // inequality rows; RebindActiveConstraintsInPlace updates dims inside
+  // pre-allocated scratch buffers with zero runtime heap allocations.
   bool has_any_soft_x = false;
   bool has_one_sided_soft_x = false;
   for (std::size_t k = 0; k <= n_steps; ++k) {
@@ -1877,6 +1881,8 @@ bool LQOCSolver::SolveHpipm(const LQOCProblem& p, LQOCProblem::Solution& sol) {
     d_ocp_qp_sol_get_x(k + 1, &w.qp_sol, sol.dx[uk + 1].data());
     d_ocp_qp_sol_get_pi(k, &w.qp_sol, sol.lam[uk + 1].data());
   }
+  // Skip extracting k=0..N-1 lv and k=1..N-1 feedback gains when callers only
+  // need the primal-dual QP step and stage-0 L[0] feedback (e.g. RTI MPC).
   if (opts_.extract_full_riccati_gains) {
     for (int k = 0; k < N; ++k) {
       d_ocp_qp_ipm_get_ric_k(&w.qp, &w.arg, &w.ws, k,

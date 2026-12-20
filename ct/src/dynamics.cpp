@@ -239,6 +239,9 @@ void DiscreteDynamics::EvaluateAndLinearize(double t, const ConstVectorRef& x,
   detail::CheckSize(x_next, nx_, "x_next");
   detail::CheckShape(A, nx_, nx_, "A");
   detail::CheckShape(B, nx_, nu_, "B");
+  // Dispatch tier: (1) fused integrator/Pinocchio pass sharing stage evals,
+  // (2) step + caller analytic Jacobian, or (3) forward FD reusing x_next as
+  // the unperturbed nominal evaluation (avoids an extra step_fn_ call).
   if (step_and_lin_fn_) {
     step_and_lin_fn_(t, x, u, x_next, A, B);
     return;

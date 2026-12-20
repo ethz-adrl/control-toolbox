@@ -795,6 +795,10 @@ void ILQR::AllocateWorkspace() {
   RebuildWorkers();
 }
 
+// Synchronize LQOCSolver options with ILQR internal needs: ILQR computes
+// nonlinear rollout cost itself, while keeping extract_full_riccati_gains=true
+// because RolloutNominal/RolloutCandidate apply closed-loop L[k] and lv[k]
+// across all stages k=0..N-1.
 void ILQR::SyncLqSolverOptions(double regularization) {
   LQOCSolver::Options lq = opts_.ToLqocOptions(regularization);
   lq.compute_solution_cost = false;
@@ -1113,6 +1117,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           ? std::max(1, opts_.al_max_iterations)
           : 1;
 
+  // When single-threaded, fuse the iter-0 nominal rollout with (A, B)
+  // sensitivities via EvaluateAndLinearize so Phase 1 skips a second sweep.
+  // With multiple threads, leave linearization to the Phase-1 WorkerPool.
   const bool fuse_iter0 =
       (opts_.max_iterations > 0) && (opts_.num_threads <= 1 || horizon_ < 4);
   Result res;
@@ -1344,6 +1351,9 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           (opts_.globalization == GlobalizationMode::kNone) &&
           (iter + 1 == opts_.max_iterations) && (outer + 1 == outer_iters);
       if (is_final_rti_step) {
+        // Un-globalized single-step RTI skips the redundant Phase-3 forward
+        // rollout and accepts the clamped QP primal update directly; Step() and
+        // Prepare() perform at most one fused dynamics+sensitivity sweep/tick.
         x_try_[0] = x0;
         for (int k = 0; k < horizon_; ++k) {
           const auto idx = static_cast<std::size_t>(k);

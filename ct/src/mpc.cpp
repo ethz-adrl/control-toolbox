@@ -108,6 +108,9 @@ typename Solver::Result PrepareCommon(Solver& solver,
                                       Vector& x_fb, const Vector& u_fb,
                                       double t_fb, bool& has_feedback,
                                       bool& has_x_pred, bool& has_policy) {
+  // Split-phase RTI cycle: advance x_pred from the last Feedback() sample
+  // across `shift` predicted steps so Solve() warms the next control policy
+  // before the next measurement arrives, keeping Feedback() O(nx * nu).
   if (has_feedback) {
     if (shift <= 0) {
       x_pred = x_fb;
