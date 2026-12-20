@@ -21,6 +21,10 @@ using LinearizeFn =
     std::function<void(double t, const ConstVectorRef& x,
                        const ConstVectorRef& u, MatrixRef A, MatrixRef B)>;
 
+using EvalAndLinearizeFn = std::function<void(
+    double t, const ConstVectorRef& x, const ConstVectorRef& u, VectorRef y,
+    MatrixRef A, MatrixRef B)>;
+
 /// Optional step/substep observer callback used during multi-step ODE
 /// rollouts. Return true to continue integration, false to stop early.
 using StepObserverFn = std::function<bool(double t, const ConstVectorRef& x)>;
@@ -137,6 +141,10 @@ class DiscreteDynamics {
   DiscreteDynamics(int nx, int nu, DiscreteDynamicsFn step_fn,
                    LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6,
                    FdScheme fd_scheme = FdScheme::kForward);
+  DiscreteDynamics(int nx, int nu, DiscreteDynamicsFn step_fn,
+                   LinearizeFn linearize_fn, EvalAndLinearizeFn step_and_lin_fn,
+                   double fd_eps = 1e-6,
+                   FdScheme fd_scheme = FdScheme::kForward);
 
   [[nodiscard]] static DiscreteDynamics FromCLibrary(
       int nx, int nu, const std::string& library_path,
@@ -166,11 +174,18 @@ class DiscreteDynamics {
   void Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
                  LinearizeFn linearize_fn = nullptr, double fd_eps = 1e-6,
                  FdScheme fd_scheme = FdScheme::kForward);
+  void Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
+                 LinearizeFn linearize_fn, EvalAndLinearizeFn step_and_lin_fn,
+                 double fd_eps = 1e-6, FdScheme fd_scheme = FdScheme::kForward);
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
   [[nodiscard]] bool has_analytic_jacobian() const {
-    return static_cast<bool>(linearize_fn_);
+    return static_cast<bool>(linearize_fn_) ||
+           static_cast<bool>(step_and_lin_fn_);
+  }
+  [[nodiscard]] bool has_fused_eval_and_linearize() const {
+    return static_cast<bool>(step_and_lin_fn_);
   }
   [[nodiscard]] FdScheme fd_scheme() const { return fd_.scheme(); }
 
@@ -186,11 +201,19 @@ class DiscreteDynamics {
                    const ConstVectorRef& x_next_nominal, MatrixRef A,
                    MatrixRef B) const;
 
+  /// Evaluates x_next = f(t, x, u) and discrete sensitivities (A, B) in a
+  /// single fused pass whenever supported by the underlying integrator or
+  /// model.
+  void EvaluateAndLinearize(double t, const ConstVectorRef& x,
+                            const ConstVectorRef& u, VectorRef x_next,
+                            MatrixRef A, MatrixRef B) const;
+
  private:
   int nx_ = 0;
   int nu_ = 0;
   DiscreteDynamicsFn step_fn_;
   LinearizeFn linearize_fn_;
+  EvalAndLinearizeFn step_and_lin_fn_;
   FiniteDiffLinearizer fd_;
 };
 
@@ -201,7 +224,8 @@ class RK4Integrator {
  public:
   RK4Integrator() = default;
   RK4Integrator(int nx, int nu, ContinuousOdeFn ode_fn,
-                LinearizeFn jacobian_fn = nullptr);
+                LinearizeFn jacobian_fn = nullptr,
+                EvalAndLinearizeFn eval_and_lin_fn = nullptr);
 
   [[nodiscard]] static RK4Integrator FromCLibrary(
       int nx, int nu, const std::string& library_path,
@@ -209,12 +233,14 @@ class RK4Integrator {
       const std::string& lin_symbol = "");
 
   void Configure(int nx, int nu, ContinuousOdeFn ode_fn,
-                 LinearizeFn jacobian_fn = nullptr);
+                 LinearizeFn jacobian_fn = nullptr,
+                 EvalAndLinearizeFn eval_and_lin_fn = nullptr);
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
   [[nodiscard]] bool has_analytic_jacobian() const {
-    return static_cast<bool>(jacobian_fn_);
+    return static_cast<bool>(jacobian_fn_) ||
+           static_cast<bool>(eval_and_lin_fn_);
   }
 
   void Step(double t, double dt, const ConstVectorRef& x,
@@ -232,6 +258,12 @@ class RK4Integrator {
                      const ConstVectorRef& u, MatrixRef A, MatrixRef B,
                      int substeps = 1) const;
 
+  /// Computes both x_next and discrete sensitivities (A_d, B_d) in a single
+  /// fused RK4 pass without duplicate ODE evaluations.
+  void StepAndLinearize(double t, double dt, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef x_next, MatrixRef A,
+                        MatrixRef B, int substeps = 1) const;
+
   /// Wraps this integrator with fixed dt/substeps into a DiscreteDynamics.
   /// Automatically uses exact RK4 variational sensitivities when a continuous
   /// Jacobian was configured on this integrator; otherwise uses finite
@@ -248,10 +280,16 @@ class RK4Integrator {
       double fd_eps = 1e-6) const;
 
  private:
+  bool StepImpl(double t, double dt, const ConstVectorRef& x,
+                const ConstVectorRef& u, VectorRef* x_out, MatrixRef* A_out,
+                MatrixRef* B_out, int substeps,
+                const StepObserverFn& observer) const;
+
   int nx_ = 0;
   int nu_ = 0;
   ContinuousOdeFn ode_fn_;
   LinearizeFn jacobian_fn_;
+  EvalAndLinearizeFn eval_and_lin_fn_;
 
   mutable Vector k1_;
   mutable Vector k2_;
@@ -287,7 +325,8 @@ class SemiImplicitEulerIntegrator {
   SemiImplicitEulerIntegrator() = default;
   SemiImplicitEulerIntegrator(int nq, int nv, int nu, ContinuousOdeFn ode_fn,
                               LinearizeFn jacobian_fn = nullptr,
-                              bool velocity_is_qdot = false);
+                              bool velocity_is_qdot = false,
+                              EvalAndLinearizeFn eval_and_lin_fn = nullptr);
 
   [[nodiscard]] static SemiImplicitEulerIntegrator FromCLibrary(
       int nq, int nv, int nu, const std::string& library_path,
@@ -296,7 +335,8 @@ class SemiImplicitEulerIntegrator {
 
   void Configure(int nq, int nv, int nu, ContinuousOdeFn ode_fn,
                  LinearizeFn jacobian_fn = nullptr,
-                 bool velocity_is_qdot = false);
+                 bool velocity_is_qdot = false,
+                 EvalAndLinearizeFn eval_and_lin_fn = nullptr);
 
   [[nodiscard]] int nq() const { return nq_; }
   [[nodiscard]] int nv() const { return nv_; }
@@ -304,7 +344,8 @@ class SemiImplicitEulerIntegrator {
   [[nodiscard]] int nu() const { return nu_; }
   [[nodiscard]] bool velocity_is_qdot() const { return velocity_is_qdot_; }
   [[nodiscard]] bool has_analytic_jacobian() const {
-    return static_cast<bool>(jacobian_fn_);
+    return static_cast<bool>(jacobian_fn_) ||
+           static_cast<bool>(eval_and_lin_fn_);
   }
 
   void Step(double t, double dt, const ConstVectorRef& x,
@@ -318,6 +359,10 @@ class SemiImplicitEulerIntegrator {
                      const ConstVectorRef& u, MatrixRef A, MatrixRef B,
                      int substeps = 1) const;
 
+  void StepAndLinearize(double t, double dt, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef x_next, MatrixRef A,
+                        MatrixRef B, int substeps = 1) const;
+
   [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(
       double dt, int substeps = 1, double fd_eps = 1e-6,
       FiniteDiffLinearizer::Scheme fd_scheme =
@@ -328,6 +373,11 @@ class SemiImplicitEulerIntegrator {
       double fd_eps = 1e-6) const;
 
  private:
+  bool StepImpl(double t, double dt, const ConstVectorRef& x,
+                const ConstVectorRef& u, VectorRef* x_out, MatrixRef* A_out,
+                MatrixRef* B_out, int substeps,
+                const StepObserverFn& observer) const;
+
   int nq_ = 0;
   int nv_ = 0;
   int nx_ = 0;
@@ -335,6 +385,7 @@ class SemiImplicitEulerIntegrator {
   bool velocity_is_qdot_ = false;
   ContinuousOdeFn ode_fn_;
   LinearizeFn jacobian_fn_;
+  EvalAndLinearizeFn eval_and_lin_fn_;
 
   mutable Vector k1_;
   mutable Vector k2_;
@@ -372,7 +423,8 @@ class ImplicitEulerIntegrator {
 
   ImplicitEulerIntegrator() = default;
   ImplicitEulerIntegrator(int nx, int nu, ContinuousOdeFn ode_fn,
-                          LinearizeFn jacobian_fn = nullptr);
+                          LinearizeFn jacobian_fn = nullptr,
+                          EvalAndLinearizeFn eval_and_lin_fn = nullptr);
 
   [[nodiscard]] static ImplicitEulerIntegrator FromCLibrary(
       int nx, int nu, const std::string& library_path,
@@ -380,7 +432,8 @@ class ImplicitEulerIntegrator {
       const std::string& lin_symbol = "");
 
   void Configure(int nx, int nu, ContinuousOdeFn ode_fn,
-                 LinearizeFn jacobian_fn = nullptr);
+                 LinearizeFn jacobian_fn = nullptr,
+                 EvalAndLinearizeFn eval_and_lin_fn = nullptr);
 
   void SetOptions(const Options& opts);
   [[nodiscard]] const Options& options() const { return opts_; }
@@ -388,7 +441,8 @@ class ImplicitEulerIntegrator {
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
   [[nodiscard]] bool has_analytic_jacobian() const {
-    return static_cast<bool>(jacobian_fn_);
+    return static_cast<bool>(jacobian_fn_) ||
+           static_cast<bool>(eval_and_lin_fn_);
   }
 
   void Step(double t, double dt, const ConstVectorRef& x,
@@ -402,6 +456,10 @@ class ImplicitEulerIntegrator {
                      const ConstVectorRef& u, MatrixRef A, MatrixRef B,
                      int substeps = 1) const;
 
+  void StepAndLinearize(double t, double dt, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef x_next, MatrixRef A,
+                        MatrixRef B, int substeps = 1) const;
+
   /// Wraps Backward Euler as DiscreteDynamics using exact IFT sensitivities
   /// (analytic Ac/Bc when configured, or continuous forward-FD Ac/Bc).
   [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(double dt, int substeps = 1,
@@ -412,6 +470,10 @@ class ImplicitEulerIntegrator {
       double fd_eps = 1e-6) const;
 
  private:
+  bool StepImpl(double t, double dt, const ConstVectorRef& x,
+                const ConstVectorRef& u, VectorRef* x_out, MatrixRef* A_out,
+                MatrixRef* B_out, int substeps,
+                const StepObserverFn& observer) const;
   void SolveSubstep(double t_cur, double h, const ConstVectorRef& u,
                     VectorRef x_io) const;
 
@@ -420,6 +482,7 @@ class ImplicitEulerIntegrator {
   Options opts_;
   ContinuousOdeFn ode_fn_;
   LinearizeFn jacobian_fn_;
+  EvalAndLinearizeFn eval_and_lin_fn_;
   FiniteDiffLinearizer fd_;
 
   mutable Vector f_buf_;
@@ -457,7 +520,8 @@ class ODE45Integrator {
 
   ODE45Integrator() = default;
   ODE45Integrator(int nx, int nu, ContinuousOdeFn ode_fn,
-                  LinearizeFn jacobian_fn = nullptr);
+                  LinearizeFn jacobian_fn = nullptr,
+                  EvalAndLinearizeFn eval_and_lin_fn = nullptr);
 
   [[nodiscard]] static ODE45Integrator FromCLibrary(
       int nx, int nu, const std::string& library_path,
@@ -465,14 +529,16 @@ class ODE45Integrator {
       const std::string& lin_symbol = "");
 
   void Configure(int nx, int nu, ContinuousOdeFn ode_fn,
-                 LinearizeFn jacobian_fn = nullptr);
+                 LinearizeFn jacobian_fn = nullptr,
+                 EvalAndLinearizeFn eval_and_lin_fn = nullptr);
   void SetOptions(const Options& opts);
   [[nodiscard]] const Options& options() const { return opts_; }
 
   [[nodiscard]] int nx() const { return nx_; }
   [[nodiscard]] int nu() const { return nu_; }
   [[nodiscard]] bool has_analytic_jacobian() const {
-    return static_cast<bool>(jacobian_fn_);
+    return static_cast<bool>(jacobian_fn_) ||
+           static_cast<bool>(eval_and_lin_fn_);
   }
 
   /// Integrates x over [t0, t1] adaptively with optional observer callback.
@@ -489,6 +555,12 @@ class ODE45Integrator {
   void LinearizeStep(double t, double dt, const ConstVectorRef& x,
                      const ConstVectorRef& u, MatrixRef A, MatrixRef B) const;
 
+  /// Computes both x_next and discrete sensitivities (A_d, B_d) in a single
+  /// adaptive Dormand-Prince integration pass.
+  void StepAndLinearize(double t, double dt, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef x_next, MatrixRef A,
+                        MatrixRef B) const;
+
   [[nodiscard]] DiscreteDynamics AsDiscreteDynamics(
       double dt, double fd_eps = 1e-6,
       FiniteDiffLinearizer::Scheme fd_scheme =
@@ -497,14 +569,15 @@ class ODE45Integrator {
  private:
   bool IntegrateImpl(double t0, double t1, const ConstVectorRef& x,
                      const ConstVectorRef& u, VectorRef x_out,
-                     const StepObserverFn& observer, Matrix* A_out,
-                     Matrix* B_out) const;
+                     const StepObserverFn& observer, MatrixRef* A_out,
+                     MatrixRef* B_out) const;
 
   int nx_ = 0;
   int nu_ = 0;
   Options opts_{};
   ContinuousOdeFn ode_fn_;
   LinearizeFn jacobian_fn_;
+  EvalAndLinearizeFn eval_and_lin_fn_;
 
   mutable Vector k1_;
   mutable Vector k2_;
@@ -517,6 +590,7 @@ class ODE45Integrator {
   mutable Vector x_next_;
   mutable Vector x_tmp_;
   mutable Vector err_vec_;
+  mutable Vector x_discard_;
 
   mutable Matrix ac_;
   mutable Matrix bc_;

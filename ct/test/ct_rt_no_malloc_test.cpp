@@ -1151,5 +1151,111 @@ TEST(RealtimeNoMallocTest, CachedHpipmSteadyAndRtiZeroMalloc) {
 #endif
 }
 
+TEST(RealtimeNoMallocTest, FusedIntegratorsAndSolversZeroMalloc) {
+  constexpr int kNx = 2;
+  constexpr int kNu = 1;
+  constexpr int kN = 10;
+  constexpr double kDt = 0.025;
+
+  auto ode_fn = [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                   VectorRef xdot) {
+    xdot(0) = x(1);
+    xdot(1) = -3.0 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+  };
+  auto jac_fn = [](double, const ConstVectorRef& x, const ConstVectorRef&,
+                   MatrixRef A, MatrixRef B) {
+    A << 0.0, 1.0, -3.0 * std::cos(x(0)), -0.1;
+    B << 0.0, 1.0;
+  };
+  auto fused_fn = [](double, const ConstVectorRef& x, const ConstVectorRef& u,
+                     VectorRef xdot, MatrixRef A, MatrixRef B) {
+    xdot(0) = x(1);
+    xdot(1) = -3.0 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+    A << 0.0, 1.0, -3.0 * std::cos(x(0)), -0.1;
+    B << 0.0, 1.0;
+  };
+
+  RK4Integrator rk4(kNx, kNu, ode_fn, jac_fn, fused_fn);
+  SemiImplicitEulerIntegrator sie_t(1, 1, kNu, ode_fn, jac_fn, true, fused_fn);
+  SemiImplicitEulerIntegrator sie_f(1, 1, kNu, ode_fn, jac_fn, false, fused_fn);
+  ImplicitEulerIntegrator ie_a(kNx, kNu, ode_fn, jac_fn, fused_fn);
+  ImplicitEulerIntegrator ie_fd(kNx, kNu, ode_fn);
+  ODE45Integrator ode45(kNx, kNu, ode_fn, jac_fn, fused_fn);
+
+  DiscreteDynamics dyn_rk4 = rk4.AsDiscreteDynamics(kDt, 1);
+  DiscreteDynamics dyn_sie = sie_t.AsDiscreteDynamics(kDt, 1);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(kNx, kNx) * 5.0,
+                                        Matrix::Identity(kNu, kNu) * 0.1,
+                                        Matrix::Identity(kNx, kNx) * 10.0);
+
+  Vector x0(kNx), u0(kNu), xn(kNx);
+  x0 << 0.4, -0.2;
+  u0 << 0.5;
+  Matrix A(kNx, kNx), B(kNx, kNu);
+
+  const SolverOptions rti_opts = SolverOptions::Mpc();
+  GnmsMPC gmpc(dyn_rk4, cost, kN, kDt, rti_opts);
+  gmpc.Reset(Vector::Zero(kNu));
+  gmpc.Step(0.0, x0, VectorRef(u0));
+
+  MPC impc(dyn_sie, cost, kN, kDt, rti_opts);
+  impc.Reset(Vector::Zero(kNu));
+  impc.Step(0.0, x0, VectorRef(u0));
+
+  // Warm calls outside guard.
+  rk4.StepAndLinearize(0.0, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                       MatrixRef(B), 2);
+  sie_t.StepAndLinearize(0.0, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                         MatrixRef(B), 2);
+  sie_f.StepAndLinearize(0.0, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                         MatrixRef(B), 2);
+  ie_a.StepAndLinearize(0.0, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                        MatrixRef(B), 2);
+  ie_fd.StepAndLinearize(0.0, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                         MatrixRef(B), 2);
+  ode45.LinearizeStep(0.0, kDt, x0, u0, MatrixRef(A), MatrixRef(B));
+  ode45.StepAndLinearize(0.0, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                         MatrixRef(B));
+
+  auto check_zero_alloc = [&](const char* label, auto&& fn) {
+    SCOPED_TRACE(label);
+    RealtimeNoMallocGuard guard;
+    fn();
+    EXPECT_EQ(g_cpp_alloc_count, 0) << label;
+  };
+  for (int k = 1; k <= 4; ++k) {
+    const double t = static_cast<double>(k) * kDt;
+    check_zero_alloc("rk4", [&]() {
+      rk4.StepAndLinearize(t, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                           MatrixRef(B), 2);
+    });
+    check_zero_alloc("sie_t", [&]() {
+      sie_t.StepAndLinearize(t, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                             MatrixRef(B), 2);
+    });
+    check_zero_alloc("sie_f", [&]() {
+      sie_f.StepAndLinearize(t, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                             MatrixRef(B), 2);
+    });
+    check_zero_alloc("ie_a", [&]() {
+      ie_a.StepAndLinearize(t, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                            MatrixRef(B), 2);
+    });
+    check_zero_alloc("ie_fd", [&]() {
+      ie_fd.StepAndLinearize(t, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                             MatrixRef(B), 2);
+    });
+    check_zero_alloc("ode45_lin", [&]() {
+      ode45.LinearizeStep(t, kDt, x0, u0, MatrixRef(A), MatrixRef(B));
+    });
+    check_zero_alloc("ode45_fused", [&]() {
+      ode45.StepAndLinearize(t, kDt, x0, u0, VectorRef(xn), MatrixRef(A),
+                             MatrixRef(B));
+    });
+    check_zero_alloc("gmpc", [&]() { gmpc.Step(t, x0, VectorRef(u0)); });
+    check_zero_alloc("impc", [&]() { impc.Step(t, x0, VectorRef(u0)); });
+  }
+}
+
 }  // namespace
 }  // namespace ct

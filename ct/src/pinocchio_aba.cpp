@@ -66,25 +66,9 @@ void PinocchioDynamics::Evaluate(double /*t*/, const ConstVectorRef& x,
                    impl_->tau_buf, pinocchio::Convention::LOCAL);
   }
 
-  if (!floating_base_) {
-    x_dot.head(nq_) = impl_->v_buf;
-  } else {
-    x_dot.head<3>().noalias() = R_wb * impl_->v_buf.head<3>();
-    const Eigen::Vector3d w = impl_->v_buf.segment<3>(3);
-    const double k_stab = quat_stab_gain_ * (1.0 - qn * qn);
-    x_dot(3) =
-        0.5 * (qh[3] * w(0) - qh[2] * w(1) + qh[1] * w(2)) + k_stab * x(3);
-    x_dot(4) =
-        0.5 * (qh[2] * w(0) + qh[3] * w(1) - qh[0] * w(2)) + k_stab * x(4);
-    x_dot(5) =
-        0.5 * (-qh[1] * w(0) + qh[0] * w(1) + qh[3] * w(2)) + k_stab * x(5);
-    x_dot(6) =
-        0.5 * (-qh[0] * w(0) - qh[1] * w(1) - qh[2] * w(2)) + k_stab * x(6);
-    if (nu_ > 0) {
-      x_dot.segment(7, nu_) = impl_->v_buf.tail(nu_);
-    }
-  }
-  x_dot.tail(nv_) = impl_->data->ddq;
+  pinocchio_detail::WriteStateDot(x, nq_, nv_, nu_, floating_base_,
+                                  quat_stab_gain_, qn, qh.data(), R_wb,
+                                  impl_->v_buf, impl_->data->ddq, x_dot);
 }
 
 }  // namespace ct

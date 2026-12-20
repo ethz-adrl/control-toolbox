@@ -961,9 +961,12 @@ void ILQR::ClampInput(VectorRef u) const {
 // Integrates forward from x0 using closed-loop feedback when a prior nominal
 // policy (x_nom_, u_nom_, lq_sol_.L) is available:
 //   u_new[k] = clamp(u_nom[k] + L[k] * (x_new[k] - x_nom[k]))
+// When also_linearize_ab is true, fuses discrete dynamics evaluation and
+// state/input Jacobian evaluation along the rollout in a single pass.
 // Falls back cleanly to open-loop integration of u_nom_ when !has_feedback_ or
 // if closed-loop rollout yields non-finite states or costs.
-double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
+double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0,
+                            bool also_linearize_ab) {
   if (has_feedback_) {
     x_try_[0] = x0;
     double total_cost = 0.0;
@@ -982,7 +985,13 @@ double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
         break;
       }
       total_cost += stage_cost;
-      dynamics_.Evaluate(t_k, x_try_[idx], u_try_[idx], x_try_[idx + 1]);
+      if (also_linearize_ab) {
+        dynamics_.EvaluateAndLinearize(t_k, x_try_[idx], u_try_[idx],
+                                       x_try_[idx + 1], lq_prob_.A[idx],
+                                       lq_prob_.B[idx]);
+      } else {
+        dynamics_.Evaluate(t_k, x_try_[idx], u_try_[idx], x_try_[idx + 1]);
+      }
       if (!x_try_[idx + 1].allFinite()) {
         ok = false;
         break;
@@ -1015,7 +1024,13 @@ double ILQR::RolloutNominal(const ConstVectorRef& x0, double t0) {
     ClampInput(u_nom_[idx]);
     const double stage_cost =
         cost_.EvaluateStage(k, t_k, x_nom_[idx], u_nom_[idx]);
-    dynamics_.Evaluate(t_k, x_nom_[idx], u_nom_[idx], x_nom_[idx + 1]);
+    if (also_linearize_ab) {
+      dynamics_.EvaluateAndLinearize(t_k, x_nom_[idx], u_nom_[idx],
+                                     x_nom_[idx + 1], lq_prob_.A[idx],
+                                     lq_prob_.B[idx]);
+    } else {
+      dynamics_.Evaluate(t_k, x_nom_[idx], u_nom_[idx], x_nom_[idx + 1]);
+    }
     if (!std::isfinite(stage_cost) || !x_nom_[idx + 1].allFinite()) {
       return std::numeric_limits<double>::infinity();
     }
@@ -1092,8 +1107,11 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
           ? std::max(1, opts_.al_max_iterations)
           : 1;
 
+  const bool fuse_iter0 =
+      (opts_.max_iterations > 0) && (opts_.num_threads <= 1 || horizon_ < 4);
   Result res;
-  double cost_nom = RolloutNominal(x0, t0);
+  double cost_nom = RolloutNominal(x0, t0, fuse_iter0);
+  bool ab_precomputed = fuse_iter0 && std::isfinite(cost_nom);
   double viol_box = ComputeStateBoundViolation(x_nom_);
   double viol_nl =
       has_nl ? constraints_.ComputeViolation(t0, dt_, x_nom_, u_nom_) : 0.0;
@@ -1137,11 +1155,13 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         int n_threads;
         bool force_xbox_al;
         double rho_box;
+        bool compute_ab;
       } ctx{.self = this,
             .t0 = t0,
             .n_threads = n_threads,
             .force_xbox_al = force_xbox_al,
-            .rho_box = rho_box_stage};
+            .rho_box = rho_box_stage,
+            .compute_ab = !ab_precomputed};
 
       auto run_range = [](void* raw, int tid, int k_begin, int k_end) {
         auto* c = static_cast<LinCtx*>(raw);
@@ -1156,9 +1176,11 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         for (int k = k_begin; k < k_end; ++k) {
           const auto idx = static_cast<std::size_t>(k);
           const double t_k = c->t0 + static_cast<double>(k) * s->dt_;
-          dyn.LinearizeAt(t_k, s->x_nom_[idx], s->u_nom_[idx],
-                          s->x_nom_[idx + 1], s->lq_prob_.A[idx],
-                          s->lq_prob_.B[idx]);
+          if (c->compute_ab) {
+            dyn.LinearizeAt(t_k, s->x_nom_[idx], s->u_nom_[idx],
+                            s->x_nom_[idx + 1], s->lq_prob_.A[idx],
+                            s->lq_prob_.B[idx]);
+          }
           s->lq_prob_.b[idx].setZero();
           cm.QuadraticizeStage(k, t_k, s->x_nom_[idx], s->u_nom_[idx],
                                s->lq_prob_.Q[idx], s->lq_prob_.R[idx],
@@ -1179,6 +1201,7 @@ ILQR::Result ILQR::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         }
       };
       RunParallel(n_threads, run_range, &ctx);
+      ab_precomputed = false;
 
       const auto h_sz = static_cast<std::size_t>(horizon_);
       const auto term_idx = h_sz;

@@ -144,13 +144,29 @@ void FiniteDiffLinearizer::LinearizeStateWithNominal(const MapFn& fn, double t,
 DiscreteDynamics::DiscreteDynamics(int nx, int nu, DiscreteDynamicsFn step_fn,
                                    LinearizeFn linearize_fn, double fd_eps,
                                    FdScheme fd_scheme) {
-  Configure(nx, nu, std::move(step_fn), std::move(linearize_fn), fd_eps,
-            fd_scheme);
+  Configure(nx, nu, std::move(step_fn), std::move(linearize_fn), nullptr,
+            fd_eps, fd_scheme);
+}
+
+DiscreteDynamics::DiscreteDynamics(int nx, int nu, DiscreteDynamicsFn step_fn,
+                                   LinearizeFn linearize_fn,
+                                   EvalAndLinearizeFn step_and_lin_fn,
+                                   double fd_eps, FdScheme fd_scheme) {
+  Configure(nx, nu, std::move(step_fn), std::move(linearize_fn),
+            std::move(step_and_lin_fn), fd_eps, fd_scheme);
 }
 
 void DiscreteDynamics::Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
                                  LinearizeFn linearize_fn, double fd_eps,
                                  FdScheme fd_scheme) {
+  Configure(nx, nu, std::move(step_fn), std::move(linearize_fn), nullptr,
+            fd_eps, fd_scheme);
+}
+
+void DiscreteDynamics::Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
+                                 LinearizeFn linearize_fn,
+                                 EvalAndLinearizeFn step_and_lin_fn,
+                                 double fd_eps, FdScheme fd_scheme) {
   if (!step_fn) {
     throw std::invalid_argument("DiscreteDynamics step_fn must not be empty");
   }
@@ -160,6 +176,7 @@ void DiscreteDynamics::Configure(int nx, int nu, DiscreteDynamicsFn step_fn,
   nu_ = nu;
   step_fn_ = std::move(step_fn);
   linearize_fn_ = std::move(linearize_fn);
+  step_and_lin_fn_ = std::move(step_and_lin_fn);
   fd_.set_eps(fd_eps);
   fd_.set_scheme(fd_scheme);
   fd_.Resize(nx_, nu_, nx_);
@@ -210,13 +227,44 @@ void DiscreteDynamics::LinearizeAt(double t, const ConstVectorRef& x,
   fd_.Linearize(step_fn_, t, x, u, A, B);
 }
 
+void DiscreteDynamics::EvaluateAndLinearize(double t, const ConstVectorRef& x,
+                                            const ConstVectorRef& u,
+                                            VectorRef x_next, MatrixRef A,
+                                            MatrixRef B) const {
+  if (!step_fn_) {
+    throw std::runtime_error("DiscreteDynamics is unconfigured");
+  }
+  detail::CheckSize(x, nx_, "x");
+  detail::CheckSize(u, nu_, "u");
+  detail::CheckSize(x_next, nx_, "x_next");
+  detail::CheckShape(A, nx_, nx_, "A");
+  detail::CheckShape(B, nx_, nu_, "B");
+  if (step_and_lin_fn_) {
+    step_and_lin_fn_(t, x, u, x_next, A, B);
+    return;
+  }
+  step_fn_(t, x, u, x_next);
+  if (linearize_fn_) {
+    linearize_fn_(t, x, u, A, B);
+    return;
+  }
+  if (fd_.scheme() == FdScheme::kForward) {
+    fd_.LinearizeWithNominal(step_fn_, t, x, u, x_next, A, B);
+    return;
+  }
+  fd_.Linearize(step_fn_, t, x, u, A, B);
+}
+
 RK4Integrator::RK4Integrator(int nx, int nu, ContinuousOdeFn ode_fn,
-                             LinearizeFn jacobian_fn) {
-  Configure(nx, nu, std::move(ode_fn), std::move(jacobian_fn));
+                             LinearizeFn jacobian_fn,
+                             EvalAndLinearizeFn eval_and_lin_fn) {
+  Configure(nx, nu, std::move(ode_fn), std::move(jacobian_fn),
+            std::move(eval_and_lin_fn));
 }
 
 void RK4Integrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
-                              LinearizeFn jacobian_fn) {
+                              LinearizeFn jacobian_fn,
+                              EvalAndLinearizeFn eval_and_lin_fn) {
   if (!ode_fn) {
     throw std::invalid_argument("RK4Integrator ode_fn must not be empty");
   }
@@ -226,6 +274,7 @@ void RK4Integrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
   nu_ = nu;
   ode_fn_ = std::move(ode_fn);
   jacobian_fn_ = std::move(jacobian_fn);
+  eval_and_lin_fn_ = std::move(eval_and_lin_fn);
 
   k1_.resize(nx_);
   k2_.resize(nx_);
@@ -250,15 +299,33 @@ void RK4Integrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
   tmp_xu_.resize(nx_, nu_);
 }
 
-void RK4Integrator::Step(double t, double dt, const ConstVectorRef& x,
-                         const ConstVectorRef& u, VectorRef x_next,
-                         int substeps) const {
+// Propagates RK4 states and/or discrete variational sensitivities
+// (Phi_x = dx_{t+dt}/dx_t, Phi_u = dx_{t+dt}/du) in a single pass.
+bool RK4Integrator::StepImpl(double t, double dt, const ConstVectorRef& x,
+                             const ConstVectorRef& u, VectorRef* x_out,
+                             MatrixRef* A_out, MatrixRef* B_out, int substeps,
+                             const StepObserverFn& observer) const {
   if (!ode_fn_) {
     throw std::runtime_error("RK4Integrator is unconfigured");
   }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
-  detail::CheckSize(x_next, nx_, "x_next");
+  const bool need_x = (x_out != nullptr);
+  const bool need_jac = (A_out != nullptr && B_out != nullptr);
+  if (need_x) {
+    detail::CheckSize(*x_out, nx_, "x_next");
+  }
+  if (need_jac) {
+    detail::CheckShape(*A_out, nx_, nx_, "A");
+    detail::CheckShape(*B_out, nx_, nu_, "B");
+    if (!jacobian_fn_ && !eval_and_lin_fn_) {
+      throw std::runtime_error(
+          "RK4Integrator sensitivity propagation requires jacobian_fn or "
+          "eval_and_lin_fn");
+    }
+    phi_x_.setIdentity();
+    phi_u_.setZero();
+  }
   detail::CheckPositive(substeps, "substeps");
 
   const double h = dt / static_cast<double>(substeps);
@@ -267,96 +334,120 @@ void RK4Integrator::Step(double t, double dt, const ConstVectorRef& x,
 
   x_cur_ = x;
   double t_cur = t;
+  if (observer && !observer(t_cur, x_cur_)) {
+    if (need_x) {
+      *x_out = x_cur_;
+    }
+    return false;
+  }
+
+  auto eval_stage = [&](double t_st, const ConstVectorRef& x_st, VectorRef k_st,
+                        bool need_k_st) {
+    if (need_jac) {
+      if (eval_and_lin_fn_) {
+        eval_and_lin_fn_(t_st, x_st, u, k_st, ac_, bc_);
+      } else {
+        if (need_k_st) {
+          ode_fn_(t_st, x_st, u, k_st);
+        }
+        jacobian_fn_(t_st, x_st, u, ac_, bc_);
+      }
+    } else if (need_k_st) {
+      ode_fn_(t_st, x_st, u, k_st);
+    }
+  };
+
   for (int s = 0; s < substeps; ++s) {
-    ode_fn_(t_cur, x_cur_, u, k1_);
+    const bool advance_state = need_x || observer || (s + 1 < substeps);
+
+    eval_stage(t_cur, x_cur_, k1_, true);
+    if (need_jac) {
+      s1x_.noalias() = ac_ * phi_x_;
+      s1u_ = bc_;
+      s1u_.noalias() += ac_ * phi_u_;
+    }
 
     x_tmp_.noalias() = x_cur_ + half_h * k1_;
-    ode_fn_(t_cur + half_h, x_tmp_, u, k2_);
+    eval_stage(t_cur + half_h, x_tmp_, k2_, true);
+    if (need_jac) {
+      tmp_xx_.noalias() = phi_x_ + half_h * s1x_;
+      tmp_xu_.noalias() = phi_u_ + half_h * s1u_;
+      s2x_.noalias() = ac_ * tmp_xx_;
+      s2u_ = bc_;
+      s2u_.noalias() += ac_ * tmp_xu_;
+    }
 
     x_tmp_.noalias() = x_cur_ + half_h * k2_;
-    ode_fn_(t_cur + half_h, x_tmp_, u, k3_);
+    eval_stage(t_cur + half_h, x_tmp_, k3_, true);
+    if (need_jac) {
+      tmp_xx_.noalias() = phi_x_ + half_h * s2x_;
+      tmp_xu_.noalias() = phi_u_ + half_h * s2u_;
+      s3x_.noalias() = ac_ * tmp_xx_;
+      s3u_ = bc_;
+      s3u_.noalias() += ac_ * tmp_xu_;
+    }
 
     x_tmp_.noalias() = x_cur_ + h * k3_;
-    ode_fn_(t_cur + h, x_tmp_, u, k4_);
+    eval_stage(t_cur + h, x_tmp_, k4_, advance_state);
+    if (need_jac) {
+      tmp_xx_.noalias() = phi_x_ + h * s3x_;
+      tmp_xu_.noalias() = phi_u_ + h * s3u_;
+      s4x_.noalias() = ac_ * tmp_xx_;
+      s4u_ = bc_;
+      s4u_.noalias() += ac_ * tmp_xu_;
 
-    x_cur_.noalias() += sixth_h * (k1_ + 2.0 * k2_ + 2.0 * k3_ + k4_);
-    t_cur += h;
+      phi_x_.noalias() += sixth_h * (s1x_ + 2.0 * s2x_ + 2.0 * s3x_ + s4x_);
+      phi_u_.noalias() += sixth_h * (s1u_ + 2.0 * s2u_ + 2.0 * s3u_ + s4u_);
+    }
+
+    if (advance_state) {
+      x_cur_.noalias() += sixth_h * (k1_ + 2.0 * k2_ + 2.0 * k3_ + k4_);
+      t_cur += h;
+      if (observer && !observer(t_cur, x_cur_)) {
+        if (need_x) {
+          *x_out = x_cur_;
+        }
+        return false;
+      }
+    }
   }
-  x_next = x_cur_;
+
+  if (need_x) {
+    *x_out = x_cur_;
+  }
+  if (need_jac) {
+    *A_out = phi_x_;
+    *B_out = phi_u_;
+  }
+  return true;
 }
 
-// Propagates exact variational sensitivities (Phi_x = dx_{t+dt}/dx_t,
-// Phi_u = dx_{t+dt}/du) alongside the 4th-order Runge-Kutta stages:
-//   s_ix = A_c(x_i) * (Phi_x + c_i h s_{i-1,x}),  s_iu = B_c(x_i) + A_c(x_i) *
-//   ...
-// Avoids stepping whole-horizon finite differences across substeps.
+void RK4Integrator::Step(double t, double dt, const ConstVectorRef& x,
+                         const ConstVectorRef& u, VectorRef x_next,
+                         int substeps) const {
+  StepImpl(t, dt, x, u, &x_next, nullptr, nullptr, substeps, nullptr);
+}
+
+bool RK4Integrator::StepWithObserver(double t, double dt,
+                                     const ConstVectorRef& x,
+                                     const ConstVectorRef& u, VectorRef x_next,
+                                     int substeps,
+                                     const StepObserverFn& observer) const {
+  return StepImpl(t, dt, x, u, &x_next, nullptr, nullptr, substeps, observer);
+}
+
 void RK4Integrator::LinearizeStep(double t, double dt, const ConstVectorRef& x,
                                   const ConstVectorRef& u, MatrixRef A,
                                   MatrixRef B, int substeps) const {
-  if (!ode_fn_ || !jacobian_fn_) {
-    throw std::runtime_error(
-        "RK4Integrator::LinearizeStep requires both ode_fn and jacobian_fn");
-  }
-  detail::CheckSize(x, nx_, "x");
-  detail::CheckSize(u, nu_, "u");
-  detail::CheckShape(A, nx_, nx_, "A");
-  detail::CheckShape(B, nx_, nu_, "B");
-  detail::CheckPositive(substeps, "substeps");
+  StepImpl(t, dt, x, u, nullptr, &A, &B, substeps, nullptr);
+}
 
-  const double h = dt / static_cast<double>(substeps);
-  const double half_h = 0.5 * h;
-  const double sixth_h = h / 6.0;
-
-  x_cur_ = x;
-  phi_x_.setIdentity();
-  phi_u_.setZero();
-  double t_cur = t;
-
-  for (int s = 0; s < substeps; ++s) {
-    // Stage 1
-    ode_fn_(t_cur, x_cur_, u, k1_);
-    jacobian_fn_(t_cur, x_cur_, u, ac_, bc_);
-    s1x_.noalias() = ac_ * phi_x_;
-    s1u_.noalias() = bc_ + ac_ * phi_u_;
-
-    // Stage 2
-    x_tmp_.noalias() = x_cur_ + half_h * k1_;
-    ode_fn_(t_cur + half_h, x_tmp_, u, k2_);
-    jacobian_fn_(t_cur + half_h, x_tmp_, u, ac_, bc_);
-    tmp_xx_.noalias() = phi_x_ + half_h * s1x_;
-    tmp_xu_.noalias() = phi_u_ + half_h * s1u_;
-    s2x_.noalias() = ac_ * tmp_xx_;
-    s2u_.noalias() = bc_ + ac_ * tmp_xu_;
-
-    // Stage 3
-    x_tmp_.noalias() = x_cur_ + half_h * k2_;
-    ode_fn_(t_cur + half_h, x_tmp_, u, k3_);
-    jacobian_fn_(t_cur + half_h, x_tmp_, u, ac_, bc_);
-    tmp_xx_.noalias() = phi_x_ + half_h * s2x_;
-    tmp_xu_.noalias() = phi_u_ + half_h * s2u_;
-    s3x_.noalias() = ac_ * tmp_xx_;
-    s3u_.noalias() = bc_ + ac_ * tmp_xu_;
-
-    // Stage 4 (skip redundant ODE evaluation on final substep)
-    x_tmp_.noalias() = x_cur_ + h * k3_;
-    if (s + 1 < substeps) {
-      ode_fn_(t_cur + h, x_tmp_, u, k4_);
-    }
-    jacobian_fn_(t_cur + h, x_tmp_, u, ac_, bc_);
-    tmp_xx_.noalias() = phi_x_ + h * s3x_;
-    tmp_xu_.noalias() = phi_u_ + h * s3u_;
-    s4x_.noalias() = ac_ * tmp_xx_;
-    s4u_.noalias() = bc_ + ac_ * tmp_xu_;
-
-    phi_x_.noalias() += sixth_h * (s1x_ + 2.0 * s2x_ + 2.0 * s3x_ + s4x_);
-    phi_u_.noalias() += sixth_h * (s1u_ + 2.0 * s2u_ + 2.0 * s3u_ + s4u_);
-    if (s + 1 < substeps) {
-      x_cur_.noalias() += sixth_h * (k1_ + 2.0 * k2_ + 2.0 * k3_ + k4_);
-      t_cur += h;
-    }
-  }
-  A = phi_x_;
-  B = phi_u_;
+void RK4Integrator::StepAndLinearize(double t, double dt,
+                                     const ConstVectorRef& x,
+                                     const ConstVectorRef& u, VectorRef x_next,
+                                     MatrixRef A, MatrixRef B,
+                                     int substeps) const {
+  StepImpl(t, dt, x, u, &x_next, &A, &B, substeps, nullptr);
 }
 
 DiscreteDynamics RK4Integrator::AsDiscreteDynamics(
@@ -370,11 +461,18 @@ DiscreteDynamics RK4Integrator::AsDiscreteDynamics(
   // stage buffers safe against lifetime or finite-diff re-entrancy.
   RK4Integrator integr = *this;
   LinearizeFn lin_fn;
-  if (jacobian_fn_) {
+  EvalAndLinearizeFn step_and_lin_fn;
+  if (has_analytic_jacobian()) {
     lin_fn = [integr, dt, substeps](double t, const ConstVectorRef& x,
                                     const ConstVectorRef& u, MatrixRef A,
                                     MatrixRef B) {
       integr.LinearizeStep(t, dt, x, u, A, B, substeps);
+    };
+    step_and_lin_fn = [integr, dt, substeps](double t, const ConstVectorRef& x,
+                                             const ConstVectorRef& u,
+                                             VectorRef x_next, MatrixRef A,
+                                             MatrixRef B) {
+      integr.StepAndLinearize(t, dt, x, u, x_next, A, B, substeps);
     };
   }
   return {nx_,
@@ -384,6 +482,7 @@ DiscreteDynamics RK4Integrator::AsDiscreteDynamics(
             integr.Step(t, dt, x, u, x_next, substeps);
           },
           std::move(lin_fn),
+          std::move(step_and_lin_fn),
           fd_eps,
           fd_scheme};
 }
@@ -400,6 +499,7 @@ DiscreteDynamics RK4Integrator::AsDiscreteDynamics(
   }
   RK4Integrator integr = *this;
   integr.jacobian_fn_ = std::move(continuous_jacobian_fn);
+  integr.eval_and_lin_fn_ = nullptr;
   return integr.AsDiscreteDynamics(dt, substeps, fd_eps);
 }
 
@@ -618,9 +718,9 @@ RK4Integrator RK4Integrator::FromCLibrary(int nx, int nu,
 
 SemiImplicitEulerIntegrator::SemiImplicitEulerIntegrator(
     int nq, int nv, int nu, ContinuousOdeFn ode_fn, LinearizeFn jacobian_fn,
-    bool velocity_is_qdot) {
+    bool velocity_is_qdot, EvalAndLinearizeFn eval_and_lin_fn) {
   Configure(nq, nv, nu, std::move(ode_fn), std::move(jacobian_fn),
-            velocity_is_qdot);
+            velocity_is_qdot, std::move(eval_and_lin_fn));
 }
 
 SemiImplicitEulerIntegrator SemiImplicitEulerIntegrator::FromCLibrary(
@@ -634,10 +734,9 @@ SemiImplicitEulerIntegrator SemiImplicitEulerIntegrator::FromCLibrary(
   return {nq, nv, nu, std::move(ode_fn), std::move(lin_fn), velocity_is_qdot};
 }
 
-void SemiImplicitEulerIntegrator::Configure(int nq, int nv, int nu,
-                                            ContinuousOdeFn ode_fn,
-                                            LinearizeFn jacobian_fn,
-                                            bool velocity_is_qdot) {
+void SemiImplicitEulerIntegrator::Configure(
+    int nq, int nv, int nu, ContinuousOdeFn ode_fn, LinearizeFn jacobian_fn,
+    bool velocity_is_qdot, EvalAndLinearizeFn eval_and_lin_fn) {
   if (!ode_fn) {
     throw std::invalid_argument(
         "SemiImplicitEulerIntegrator ode_fn must not be empty");
@@ -657,6 +756,7 @@ void SemiImplicitEulerIntegrator::Configure(int nq, int nv, int nu,
   velocity_is_qdot_ = velocity_is_qdot;
   ode_fn_ = std::move(ode_fn);
   jacobian_fn_ = std::move(jacobian_fn);
+  eval_and_lin_fn_ = std::move(eval_and_lin_fn);
 
   k1_.resize(nx_);
   k2_.resize(nx_);
@@ -679,131 +779,189 @@ void SemiImplicitEulerIntegrator::Configure(int nq, int nv, int nu,
   tmp_qu_.resize(nq_, nu_);
 }
 
-void SemiImplicitEulerIntegrator::Step(double t, double dt,
-                                       const ConstVectorRef& x,
-                                       const ConstVectorRef& u,
-                                       VectorRef x_next, int substeps) const {
-  if (!ode_fn_) {
-    throw std::runtime_error("SemiImplicitEulerIntegrator is unconfigured");
-  }
-  detail::CheckSize(x, nx_, "x");
-  detail::CheckSize(u, nu_, "u");
-  detail::CheckSize(x_next, nx_, "x_next");
-  detail::CheckPositive(substeps, "substeps");
-
-  const double h = dt / static_cast<double>(substeps);
-  x_cur_ = x;
-  double t_cur = t;
-
-  for (int s = 0; s < substeps; ++s) {
-    ode_fn_(t_cur, x_cur_, u, k1_);
-    if (velocity_is_qdot_) {
-      x_cur_.tail(nv_).noalias() += h * k1_.tail(nv_);
-      x_cur_.head(nq_).noalias() += h * x_cur_.tail(nv_);
-    } else {
-      x_tmp_.head(nq_) = x_cur_.head(nq_);
-      x_tmp_.tail(nv_).noalias() = x_cur_.tail(nv_) + h * k1_.tail(nv_);
-      ode_fn_(t_cur, x_tmp_, u, k2_);
-      x_cur_.head(nq_).noalias() += h * k2_.head(nq_);
-      x_cur_.tail(nv_) = x_tmp_.tail(nv_);
-    }
-    t_cur += h;
-  }
-  x_next = x_cur_;
-}
-
-// Symplectic / semi-implicit Euler variational sensitivity step:
+// Symplectic / semi-implicit Euler integration and variational sensitivity
+// propagation:
 // first advance velocity v_{s+1} = v_s + h * a(q_s, v_s, u) and update (svx,
 // svu), then feed the updated velocity sensitivities into position q_{s+1} =
 // q_s + h * qdot(q_s, v_{s+1}).
-void SemiImplicitEulerIntegrator::LinearizeStep(double t, double dt,
-                                                const ConstVectorRef& x,
-                                                const ConstVectorRef& u,
-                                                MatrixRef A, MatrixRef B,
-                                                int substeps) const {
-  if (!ode_fn_ || !jacobian_fn_) {
+bool SemiImplicitEulerIntegrator::StepImpl(
+    double t, double dt, const ConstVectorRef& x, const ConstVectorRef& u,
+    VectorRef* x_out, MatrixRef* A_out, MatrixRef* B_out, int substeps,
+    const StepObserverFn& observer) const {
+  if (!ode_fn_) {
+    throw std::runtime_error("SemiImplicitEulerIntegrator is unconfigured");
+  }
+  const bool need_x = (x_out != nullptr);
+  const bool need_jac = (A_out != nullptr && B_out != nullptr);
+  if (need_jac && !has_analytic_jacobian()) {
     throw std::runtime_error(
-        "SemiImplicitEulerIntegrator::LinearizeStep requires both ode_fn and "
-        "jacobian_fn");
+        "SemiImplicitEulerIntegrator::LinearizeStep requires jacobian_fn or "
+        "eval_and_lin_fn");
   }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
-  detail::CheckShape(A, nx_, nx_, "A");
-  detail::CheckShape(B, nx_, nu_, "B");
+  if (need_x) {
+    detail::CheckSize(*x_out, nx_, "x_next");
+  }
+  if (need_jac) {
+    detail::CheckShape(*A_out, nx_, nx_, "A");
+    detail::CheckShape(*B_out, nx_, nu_, "B");
+    phi_x_.setIdentity();
+    phi_u_.setZero();
+  }
   detail::CheckPositive(substeps, "substeps");
 
   const double h = dt / static_cast<double>(substeps);
   x_cur_ = x;
-  phi_x_.setIdentity();
-  phi_u_.setZero();
   double t_cur = t;
+  if (observer && !observer(t_cur, x_cur_)) {
+    if (need_x) {
+      *x_out = x_cur_;
+    }
+    if (need_jac) {
+      *A_out = phi_x_;
+      *B_out = phi_u_;
+    }
+    return false;
+  }
 
   for (int s = 0; s < substeps; ++s) {
-    const bool need_advance = (s + 1 < substeps) || !velocity_is_qdot_;
-    if (need_advance) {
+    const bool advance_state =
+        need_x || static_cast<bool>(observer) || (s + 1 < substeps);
+    const bool need_k1 = advance_state || !velocity_is_qdot_;
+
+    if (need_jac) {
+      if (eval_and_lin_fn_ && (need_k1 || !jacobian_fn_)) {
+        eval_and_lin_fn_(t_cur, x_cur_, u, k1_, ac1_, bc1_);
+      } else {
+        if (need_k1) {
+          ode_fn_(t_cur, x_cur_, u, k1_);
+        }
+        jacobian_fn_(t_cur, x_cur_, u, ac1_, bc1_);
+      }
+
+      const auto a1_vq = ac1_.block(nq_, 0, nv_, nq_);
+      const auto a1_vv = ac1_.block(nq_, nq_, nv_, nv_);
+      const auto b1_v = bc1_.bottomRows(nv_);
+      const auto phi_q = phi_x_.topRows(nq_);
+      const auto phi_v = phi_x_.bottomRows(nv_);
+      const auto phi_qu = phi_u_.topRows(nq_);
+      const auto phi_vu = phi_u_.bottomRows(nv_);
+
+      tmp_vx_.noalias() = a1_vq * phi_q;
+      svx_.noalias() = phi_v + h * tmp_vx_;
+      tmp_vx_.noalias() = a1_vv * phi_v;
+      svx_.noalias() += h * tmp_vx_;
+
+      tmp_vu_.noalias() = a1_vq * phi_qu;
+      svu_.noalias() = phi_vu + h * (b1_v + tmp_vu_);
+      tmp_vu_.noalias() = a1_vv * phi_vu;
+      svu_.noalias() += h * tmp_vu_;
+    } else if (need_k1) {
       ode_fn_(t_cur, x_cur_, u, k1_);
     }
-    jacobian_fn_(t_cur, x_cur_, u, ac1_, bc1_);
-
-    const auto a1_vq = ac1_.block(nq_, 0, nv_, nq_);
-    const auto a1_vv = ac1_.block(nq_, nq_, nv_, nv_);
-    const auto b1_v = bc1_.bottomRows(nv_);
-    const auto phi_q = phi_x_.topRows(nq_);
-    const auto phi_v = phi_x_.bottomRows(nv_);
-    const auto phi_qu = phi_u_.topRows(nq_);
-    const auto phi_vu = phi_u_.bottomRows(nv_);
-
-    tmp_vx_.noalias() = a1_vq * phi_q;
-    svx_.noalias() = phi_v + h * tmp_vx_;
-    tmp_vx_.noalias() = a1_vv * phi_v;
-    svx_.noalias() += h * tmp_vx_;
-
-    tmp_vu_.noalias() = a1_vq * phi_qu;
-    svu_.noalias() = phi_vu + h * (b1_v + tmp_vu_);
-    tmp_vu_.noalias() = a1_vv * phi_vu;
-    svu_.noalias() += h * tmp_vu_;
 
     if (velocity_is_qdot_) {
-      sqx_.noalias() = phi_q + h * svx_;
-      squ_.noalias() = phi_qu + h * svu_;
-      if (s + 1 < substeps) {
+      if (need_jac) {
+        sqx_.noalias() = phi_x_.topRows(nq_) + h * svx_;
+        squ_.noalias() = phi_u_.topRows(nq_) + h * svu_;
+      }
+      if (advance_state) {
         x_cur_.tail(nv_).noalias() += h * k1_.tail(nv_);
         x_cur_.head(nq_).noalias() += h * x_cur_.tail(nv_);
       }
     } else {
       x_tmp_.head(nq_) = x_cur_.head(nq_);
       x_tmp_.tail(nv_).noalias() = x_cur_.tail(nv_) + h * k1_.tail(nv_);
-      jacobian_fn_(t_cur, x_tmp_, u, ac2_, bc2_);
 
-      const auto a2_qq = ac2_.block(0, 0, nq_, nq_);
-      const auto a2_qv = ac2_.block(0, nq_, nq_, nv_);
-      const auto b2_q = bc2_.topRows(nq_);
-      tmp_qx_.noalias() = a2_qq * phi_q;
-      sqx_.noalias() = phi_q + h * tmp_qx_;
-      tmp_qx_.noalias() = a2_qv * svx_;
-      sqx_.noalias() += h * tmp_qx_;
+      if (need_jac) {
+        if (eval_and_lin_fn_ && (advance_state || !jacobian_fn_)) {
+          eval_and_lin_fn_(t_cur, x_tmp_, u, k2_, ac2_, bc2_);
+        } else {
+          if (advance_state) {
+            ode_fn_(t_cur, x_tmp_, u, k2_);
+          }
+          jacobian_fn_(t_cur, x_tmp_, u, ac2_, bc2_);
+        }
 
-      tmp_qu_.noalias() = a2_qq * phi_qu;
-      squ_.noalias() = phi_qu + h * (b2_q + tmp_qu_);
-      tmp_qu_.noalias() = a2_qv * svu_;
-      squ_.noalias() += h * tmp_qu_;
+        const auto phi_q = phi_x_.topRows(nq_);
+        const auto phi_qu = phi_u_.topRows(nq_);
+        const auto a2_qq = ac2_.block(0, 0, nq_, nq_);
+        const auto a2_qv = ac2_.block(0, nq_, nq_, nv_);
+        const auto b2_q = bc2_.topRows(nq_);
+        tmp_qx_.noalias() = a2_qq * phi_q;
+        sqx_.noalias() = phi_q + h * tmp_qx_;
+        tmp_qx_.noalias() = a2_qv * svx_;
+        sqx_.noalias() += h * tmp_qx_;
 
-      if (s + 1 < substeps) {
+        tmp_qu_.noalias() = a2_qq * phi_qu;
+        squ_.noalias() = phi_qu + h * (b2_q + tmp_qu_);
+        tmp_qu_.noalias() = a2_qv * svu_;
+        squ_.noalias() += h * tmp_qu_;
+      } else if (advance_state) {
         ode_fn_(t_cur, x_tmp_, u, k2_);
+      }
+
+      if (advance_state) {
         x_cur_.head(nq_).noalias() += h * k2_.head(nq_);
         x_cur_.tail(nv_) = x_tmp_.tail(nv_);
       }
     }
 
-    phi_x_.topRows(nq_) = sqx_;
-    phi_x_.bottomRows(nv_) = svx_;
-    phi_u_.topRows(nq_) = squ_;
-    phi_u_.bottomRows(nv_) = svu_;
+    if (need_jac) {
+      phi_x_.topRows(nq_) = sqx_;
+      phi_x_.bottomRows(nv_) = svx_;
+      phi_u_.topRows(nq_) = squ_;
+      phi_u_.bottomRows(nv_) = svu_;
+    }
     t_cur += h;
+    if (observer && !observer(t_cur, x_cur_)) {
+      if (need_x) {
+        *x_out = x_cur_;
+      }
+      if (need_jac) {
+        *A_out = phi_x_;
+        *B_out = phi_u_;
+      }
+      return false;
+    }
   }
 
-  A = phi_x_;
-  B = phi_u_;
+  if (need_x) {
+    *x_out = x_cur_;
+  }
+  if (need_jac) {
+    *A_out = phi_x_;
+    *B_out = phi_u_;
+  }
+  return true;
+}
+
+void SemiImplicitEulerIntegrator::Step(double t, double dt,
+                                       const ConstVectorRef& x,
+                                       const ConstVectorRef& u,
+                                       VectorRef x_next, int substeps) const {
+  StepImpl(t, dt, x, u, &x_next, nullptr, nullptr, substeps, nullptr);
+}
+
+bool SemiImplicitEulerIntegrator::StepWithObserver(
+    double t, double dt, const ConstVectorRef& x, const ConstVectorRef& u,
+    VectorRef x_next, int substeps, const StepObserverFn& observer) const {
+  return StepImpl(t, dt, x, u, &x_next, nullptr, nullptr, substeps, observer);
+}
+
+void SemiImplicitEulerIntegrator::LinearizeStep(double t, double dt,
+                                                const ConstVectorRef& x,
+                                                const ConstVectorRef& u,
+                                                MatrixRef A, MatrixRef B,
+                                                int substeps) const {
+  StepImpl(t, dt, x, u, nullptr, &A, &B, substeps, nullptr);
+}
+
+void SemiImplicitEulerIntegrator::StepAndLinearize(
+    double t, double dt, const ConstVectorRef& x, const ConstVectorRef& u,
+    VectorRef x_next, MatrixRef A, MatrixRef B, int substeps) const {
+  StepImpl(t, dt, x, u, &x_next, &A, &B, substeps, nullptr);
 }
 
 DiscreteDynamics SemiImplicitEulerIntegrator::AsDiscreteDynamics(
@@ -815,11 +973,18 @@ DiscreteDynamics SemiImplicitEulerIntegrator::AsDiscreteDynamics(
   }
   SemiImplicitEulerIntegrator integr = *this;
   LinearizeFn lin_fn;
-  if (jacobian_fn_) {
+  EvalAndLinearizeFn step_and_lin_fn;
+  if (has_analytic_jacobian()) {
     lin_fn = [integr, dt, substeps](double t, const ConstVectorRef& x,
                                     const ConstVectorRef& u, MatrixRef A,
                                     MatrixRef B) {
       integr.LinearizeStep(t, dt, x, u, A, B, substeps);
+    };
+    step_and_lin_fn = [integr, dt, substeps](double t, const ConstVectorRef& x,
+                                             const ConstVectorRef& u,
+                                             VectorRef x_next, MatrixRef A,
+                                             MatrixRef B) {
+      integr.StepAndLinearize(t, dt, x, u, x_next, A, B, substeps);
     };
   }
   return {nx_,
@@ -829,6 +994,7 @@ DiscreteDynamics SemiImplicitEulerIntegrator::AsDiscreteDynamics(
             integr.Step(t, dt, x, u, x_next, substeps);
           },
           std::move(lin_fn),
+          std::move(step_and_lin_fn),
           fd_eps,
           fd_scheme};
 }
@@ -845,13 +1011,15 @@ DiscreteDynamics SemiImplicitEulerIntegrator::AsDiscreteDynamics(
   }
   SemiImplicitEulerIntegrator integr = *this;
   integr.jacobian_fn_ = std::move(continuous_jacobian_fn);
+  integr.eval_and_lin_fn_ = nullptr;
   return integr.AsDiscreteDynamics(dt, substeps, fd_eps);
 }
 
-ImplicitEulerIntegrator::ImplicitEulerIntegrator(int nx, int nu,
-                                                 ContinuousOdeFn ode_fn,
-                                                 LinearizeFn jacobian_fn) {
-  Configure(nx, nu, std::move(ode_fn), std::move(jacobian_fn));
+ImplicitEulerIntegrator::ImplicitEulerIntegrator(
+    int nx, int nu, ContinuousOdeFn ode_fn, LinearizeFn jacobian_fn,
+    EvalAndLinearizeFn eval_and_lin_fn) {
+  Configure(nx, nu, std::move(ode_fn), std::move(jacobian_fn),
+            std::move(eval_and_lin_fn));
 }
 
 ImplicitEulerIntegrator ImplicitEulerIntegrator::FromCLibrary(
@@ -863,7 +1031,8 @@ ImplicitEulerIntegrator ImplicitEulerIntegrator::FromCLibrary(
 }
 
 void ImplicitEulerIntegrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
-                                        LinearizeFn jacobian_fn) {
+                                        LinearizeFn jacobian_fn,
+                                        EvalAndLinearizeFn eval_and_lin_fn) {
   if (!ode_fn) {
     throw std::invalid_argument(
         "ImplicitEulerIntegrator ode_fn must not be empty");
@@ -874,6 +1043,7 @@ void ImplicitEulerIntegrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
   nu_ = nu;
   ode_fn_ = std::move(ode_fn);
   jacobian_fn_ = std::move(jacobian_fn);
+  eval_and_lin_fn_ = std::move(eval_and_lin_fn);
 
   fd_.set_eps(opts_.fd_eps);
   fd_.set_scheme(FiniteDiffLinearizer::Scheme::kForward);
@@ -938,6 +1108,8 @@ void ImplicitEulerIntegrator::SolveSubstep(double t_cur, double h,
 
     if (jacobian_fn_) {
       jacobian_fn_(t_next, x_next_, u, ac_, bc_);
+    } else if (eval_and_lin_fn_) {
+      eval_and_lin_fn_(t_next, x_next_, u, f_cand_, ac_, bc_);
     } else {
       fd_.LinearizeStateWithNominal(ode_fn_, t_next, x_next_, u, f_buf_, ac_);
     }
@@ -975,25 +1147,104 @@ void ImplicitEulerIntegrator::SolveSubstep(double t_cur, double h,
   x_io = x_next_;
 }
 
-void ImplicitEulerIntegrator::Step(double t, double dt, const ConstVectorRef& x,
-                                   const ConstVectorRef& u, VectorRef x_next,
-                                   int substeps) const {
+bool ImplicitEulerIntegrator::StepImpl(double t, double dt,
+                                       const ConstVectorRef& x,
+                                       const ConstVectorRef& u,
+                                       VectorRef* x_out, MatrixRef* A_out,
+                                       MatrixRef* B_out, int substeps,
+                                       const StepObserverFn& observer) const {
   if (!ode_fn_) {
     throw std::runtime_error("ImplicitEulerIntegrator is unconfigured");
   }
+  const bool need_x = (x_out != nullptr);
+  const bool need_jac = (A_out != nullptr && B_out != nullptr);
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
-  detail::CheckSize(x_next, nx_, "x_next");
+  if (need_x) {
+    detail::CheckSize(*x_out, nx_, "x_next");
+  }
+  if (need_jac) {
+    detail::CheckShape(*A_out, nx_, nx_, "A");
+    detail::CheckShape(*B_out, nx_, nu_, "B");
+    phi_x_.setIdentity();
+    phi_u_.setZero();
+  }
   detail::CheckPositive(substeps, "substeps");
 
   const double h = dt / static_cast<double>(substeps);
   x_cur_ = x;
   double t_cur = t;
-  for (int s = 0; s < substeps; ++s) {
-    SolveSubstep(t_cur, h, u, x_cur_);
-    t_cur += h;
+  if (observer && !observer(t_cur, x_cur_)) {
+    if (need_x) {
+      *x_out = x_cur_;
+    }
+    if (need_jac) {
+      *A_out = phi_x_;
+      *B_out = phi_u_;
+    }
+    return false;
   }
-  x_next = x_cur_;
+
+  for (int s = 0; s < substeps; ++s) {
+    SolveSubstep(t_cur, h, u, VectorRef(x_cur_));
+    const double t_next = t_cur + h;
+    if (need_jac) {
+      if (jacobian_fn_) {
+        jacobian_fn_(t_next, x_cur_, u, ac_, bc_);
+      } else if (eval_and_lin_fn_) {
+        eval_and_lin_fn_(t_next, x_cur_, u, f_buf_, ac_, bc_);
+      } else {
+        ode_fn_(t_next, x_cur_, u, f_buf_);
+        fd_.LinearizeWithNominal(ode_fn_, t_next, x_cur_, u, f_buf_, ac_, bc_);
+      }
+
+      // Implicit Function Theorem (IFT) sensitivity propagation along
+      // x_{s+1} - h * f(x_{s+1}, u) = x_s:
+      //   (I - h A_c) * Phi_x^{+} = Phi_x
+      //   (I - h A_c) * Phi_u^{+} = Phi_u + h * B_c
+      lu_mat_.noalias() = eye_ - h * ac_;
+      if (!FactorizeLUInPlace(lu_mat_, piv_)) {
+        throw std::runtime_error(
+            "ImplicitEulerIntegrator singular Jacobian (I - h * A_c)");
+      }
+      rhs_u_.noalias() = phi_u_ + h * bc_;
+      SolveLUInPlace(lu_mat_, piv_, MatrixRef(phi_x_));
+      SolveLUInPlace(lu_mat_, piv_, MatrixRef(rhs_u_));
+      phi_u_ = rhs_u_;
+    }
+    t_cur = t_next;
+    if (observer && !observer(t_cur, x_cur_)) {
+      if (need_x) {
+        *x_out = x_cur_;
+      }
+      if (need_jac) {
+        *A_out = phi_x_;
+        *B_out = phi_u_;
+      }
+      return false;
+    }
+  }
+
+  if (need_x) {
+    *x_out = x_cur_;
+  }
+  if (need_jac) {
+    *A_out = phi_x_;
+    *B_out = phi_u_;
+  }
+  return true;
+}
+
+void ImplicitEulerIntegrator::Step(double t, double dt, const ConstVectorRef& x,
+                                   const ConstVectorRef& u, VectorRef x_next,
+                                   int substeps) const {
+  StepImpl(t, dt, x, u, &x_next, nullptr, nullptr, substeps, nullptr);
+}
+
+bool ImplicitEulerIntegrator::StepWithObserver(
+    double t, double dt, const ConstVectorRef& x, const ConstVectorRef& u,
+    VectorRef x_next, int substeps, const StepObserverFn& observer) const {
+  return StepImpl(t, dt, x, u, &x_next, nullptr, nullptr, substeps, observer);
 }
 
 void ImplicitEulerIntegrator::LinearizeStep(double t, double dt,
@@ -1001,49 +1252,13 @@ void ImplicitEulerIntegrator::LinearizeStep(double t, double dt,
                                             const ConstVectorRef& u,
                                             MatrixRef A, MatrixRef B,
                                             int substeps) const {
-  if (!ode_fn_) {
-    throw std::runtime_error("ImplicitEulerIntegrator is unconfigured");
-  }
-  detail::CheckSize(x, nx_, "x");
-  detail::CheckSize(u, nu_, "u");
-  detail::CheckShape(A, nx_, nx_, "A");
-  detail::CheckShape(B, nx_, nu_, "B");
-  detail::CheckPositive(substeps, "substeps");
+  StepImpl(t, dt, x, u, nullptr, &A, &B, substeps, nullptr);
+}
 
-  const double h = dt / static_cast<double>(substeps);
-  x_cur_ = x;
-  phi_x_.setIdentity();
-  phi_u_.setZero();
-  double t_cur = t;
-
-  for (int s = 0; s < substeps; ++s) {
-    SolveSubstep(t_cur, h, u, x_cur_);
-    const double t_next = t_cur + h;
-    if (jacobian_fn_) {
-      jacobian_fn_(t_next, x_cur_, u, ac_, bc_);
-    } else {
-      ode_fn_(t_next, x_cur_, u, f_buf_);
-      fd_.LinearizeWithNominal(ode_fn_, t_next, x_cur_, u, f_buf_, ac_, bc_);
-    }
-
-    // Implicit Function Theorem (IFT) sensitivity propagation along
-    // x_{s+1} - h * f(x_{s+1}, u) = x_s:
-    //   (I - h A_c) * Phi_x^{+} = Phi_x
-    //   (I - h A_c) * Phi_u^{+} = Phi_u + h * B_c
-    lu_mat_.noalias() = eye_ - h * ac_;
-    if (!FactorizeLUInPlace(lu_mat_, piv_)) {
-      throw std::runtime_error(
-          "ImplicitEulerIntegrator singular Jacobian (I - h * A_c)");
-    }
-    rhs_u_.noalias() = phi_u_ + h * bc_;
-    SolveLUInPlace(lu_mat_, piv_, MatrixRef(phi_x_));
-    SolveLUInPlace(lu_mat_, piv_, MatrixRef(rhs_u_));
-    phi_u_ = rhs_u_;
-    t_cur = t_next;
-  }
-
-  A = phi_x_;
-  B = phi_u_;
+void ImplicitEulerIntegrator::StepAndLinearize(
+    double t, double dt, const ConstVectorRef& x, const ConstVectorRef& u,
+    VectorRef x_next, MatrixRef A, MatrixRef B, int substeps) const {
+  StepImpl(t, dt, x, u, &x_next, &A, &B, substeps, nullptr);
 }
 
 DiscreteDynamics ImplicitEulerIntegrator::AsDiscreteDynamics(
@@ -1067,6 +1282,11 @@ DiscreteDynamics ImplicitEulerIntegrator::AsDiscreteDynamics(
                                  MatrixRef B) {
             integr.LinearizeStep(t, dt, x, u, A, B, substeps);
           },
+          [integr, dt, substeps](double t, const ConstVectorRef& x,
+                                 const ConstVectorRef& u, VectorRef x_next,
+                                 MatrixRef A, MatrixRef B) {
+            integr.StepAndLinearize(t, dt, x, u, x_next, A, B, substeps);
+          },
           fd_eps,
           FiniteDiffLinearizer::Scheme::kForward};
 }
@@ -1083,6 +1303,7 @@ DiscreteDynamics ImplicitEulerIntegrator::AsDiscreteDynamics(
   }
   ImplicitEulerIntegrator integr = *this;
   integr.jacobian_fn_ = std::move(continuous_jacobian_fn);
+  integr.eval_and_lin_fn_ = nullptr;
   return integr.AsDiscreteDynamics(dt, substeps, fd_eps);
 }
 
@@ -1201,26 +1422,32 @@ DiscreteDynamics DiscreteDynamics::FromLTI(const ConstMatrixRef& A_d,
   Matrix A_copy = A_d;
   Matrix B_copy = B_d;
   Vector x_tmp = Vector::Zero(nx);
+  auto eval_lti = [A_copy, B_copy, x_tmp, nx](
+                      double /*t*/, const ConstVectorRef& x,
+                      const ConstVectorRef& u, VectorRef x_next) mutable {
+    const double* x_lo = x.data();
+    const double* x_hi = x_lo + (nx > 0 ? (nx - 1) * x.innerStride() + 1 : 0);
+    const double* o_lo = x_next.data();
+    const double* o_hi =
+        o_lo + (nx > 0 ? (nx - 1) * x_next.innerStride() + 1 : 0);
+    if (o_lo < x_hi && x_lo < o_hi) {
+      x_tmp.noalias() = A_copy * x + B_copy * u;
+      x_next = x_tmp;
+    } else {
+      x_next.noalias() = A_copy * x + B_copy * u;
+    }
+  };
   return {
-      nx, nu,
-      [A_copy, B_copy, x_tmp, nx](double /*t*/, const ConstVectorRef& x,
-                                  const ConstVectorRef& u,
-                                  VectorRef x_next) mutable {
-        const double* x_lo = x.data();
-        const double* x_hi =
-            x_lo + (nx > 0 ? (nx - 1) * x.innerStride() + 1 : 0);
-        const double* o_lo = x_next.data();
-        const double* o_hi =
-            o_lo + (nx > 0 ? (nx - 1) * x_next.innerStride() + 1 : 0);
-        if (o_lo < x_hi && x_lo < o_hi) {
-          x_tmp.noalias() = A_copy * x + B_copy * u;
-          x_next = x_tmp;
-        } else {
-          x_next.noalias() = A_copy * x + B_copy * u;
-        }
-      },
+      nx, nu, eval_lti,
       [A_copy, B_copy](double /*t*/, const ConstVectorRef& /*x*/,
                        const ConstVectorRef& /*u*/, MatrixRef A, MatrixRef B) {
+        A = A_copy;
+        B = B_copy;
+      },
+      [eval_lti, A_copy, B_copy](double t, const ConstVectorRef& x,
+                                 const ConstVectorRef& u, VectorRef x_next,
+                                 MatrixRef A, MatrixRef B) mutable {
+        eval_lti(t, x, u, x_next);
         A = A_copy;
         B = B_copy;
       }};
@@ -1288,157 +1515,41 @@ DiscreteDynamics DiscreteDynamics::FromSwitched(
     }
   }
 
+  auto resolve_mode = [schedule, num_modes](double t) -> std::size_t {
+    if (!std::isfinite(t)) {
+      throw std::invalid_argument(
+          "Switched DiscreteDynamics time t must be finite");
+    }
+    const int idx = schedule.ModeAt(t);
+    if (idx < 0 || idx >= num_modes) {
+      throw std::out_of_range("Switched mode index out of range");
+    }
+    return static_cast<std::size_t>(idx);
+  };
   return {nx, nu,
-          [modes_eval = modes, schedule, num_modes](
-              double t, const ConstVectorRef& x, const ConstVectorRef& u,
-              VectorRef x_next) {
-            if (!std::isfinite(t)) {
-              throw std::invalid_argument(
-                  "Switched DiscreteDynamics time t must be finite");
-            }
-            const int idx = schedule.ModeAt(t);
-            if (idx < 0 || idx >= num_modes) {
-              throw std::out_of_range("Switched mode index out of range");
-            }
-            modes_eval[static_cast<std::size_t>(idx)].Evaluate(t, x, u, x_next);
+          [modes_eval = modes, resolve_mode](double t, const ConstVectorRef& x,
+                                             const ConstVectorRef& u,
+                                             VectorRef x_next) {
+            modes_eval[resolve_mode(t)].Evaluate(t, x, u, x_next);
           },
-          [modes_lin = std::move(modes), schedule, num_modes](
+          [modes_lin = modes, resolve_mode](double t, const ConstVectorRef& x,
+                                            const ConstVectorRef& u,
+                                            MatrixRef A, MatrixRef B) {
+            modes_lin[resolve_mode(t)].Linearize(t, x, u, A, B);
+          },
+          [modes_fused = std::move(modes), resolve_mode](
               double t, const ConstVectorRef& x, const ConstVectorRef& u,
-              MatrixRef A, MatrixRef B) {
-            if (!std::isfinite(t)) {
-              throw std::invalid_argument(
-                  "Switched DiscreteDynamics time t must be finite");
-            }
-            const int idx = schedule.ModeAt(t);
-            if (idx < 0 || idx >= num_modes) {
-              throw std::out_of_range("Switched mode index out of range");
-            }
-            modes_lin[static_cast<std::size_t>(idx)].Linearize(t, x, u, A, B);
+              VectorRef x_next, MatrixRef A, MatrixRef B) {
+            modes_fused[resolve_mode(t)].EvaluateAndLinearize(t, x, u, x_next,
+                                                              A, B);
           }};
 }
 
-bool RK4Integrator::StepWithObserver(double t, double dt,
-                                     const ConstVectorRef& x,
-                                     const ConstVectorRef& u, VectorRef x_next,
-                                     int substeps,
-                                     const StepObserverFn& observer) const {
-  if (!ode_fn_) {
-    throw std::runtime_error("RK4Integrator is unconfigured");
-  }
-  detail::CheckSize(x, nx_, "x");
-  detail::CheckSize(u, nu_, "u");
-  detail::CheckSize(x_next, nx_, "x_next");
-  detail::CheckPositive(substeps, "substeps");
-
-  const double h = dt / static_cast<double>(substeps);
-  const double half_h = 0.5 * h;
-  const double sixth_h = h / 6.0;
-
-  x_cur_ = x;
-  double t_cur = t;
-  if (observer && !observer(t_cur, x_cur_)) {
-    x_next = x_cur_;
-    return false;
-  }
-
-  for (int s = 0; s < substeps; ++s) {
-    ode_fn_(t_cur, x_cur_, u, k1_);
-
-    x_tmp_.noalias() = x_cur_ + half_h * k1_;
-    ode_fn_(t_cur + half_h, x_tmp_, u, k2_);
-
-    x_tmp_.noalias() = x_cur_ + half_h * k2_;
-    ode_fn_(t_cur + half_h, x_tmp_, u, k3_);
-
-    x_tmp_.noalias() = x_cur_ + h * k3_;
-    ode_fn_(t_cur + h, x_tmp_, u, k4_);
-
-    x_cur_.noalias() += sixth_h * (k1_ + 2.0 * k2_ + 2.0 * k3_ + k4_);
-    t_cur += h;
-    if (observer && !observer(t_cur, x_cur_)) {
-      x_next = x_cur_;
-      return false;
-    }
-  }
-  x_next = x_cur_;
-  return true;
-}
-
-bool SemiImplicitEulerIntegrator::StepWithObserver(
-    double t, double dt, const ConstVectorRef& x, const ConstVectorRef& u,
-    VectorRef x_next, int substeps, const StepObserverFn& observer) const {
-  if (!ode_fn_) {
-    throw std::runtime_error("SemiImplicitEulerIntegrator is unconfigured");
-  }
-  detail::CheckSize(x, nx_, "x");
-  detail::CheckSize(u, nu_, "u");
-  detail::CheckSize(x_next, nx_, "x_next");
-  detail::CheckPositive(substeps, "substeps");
-
-  const double h = dt / static_cast<double>(substeps);
-  x_cur_ = x;
-  double t_cur = t;
-  if (observer && !observer(t_cur, x_cur_)) {
-    x_next = x_cur_;
-    return false;
-  }
-
-  for (int s = 0; s < substeps; ++s) {
-    ode_fn_(t_cur, x_cur_, u, k1_);
-    if (velocity_is_qdot_) {
-      x_cur_.tail(nv_).noalias() += h * k1_.tail(nv_);
-      x_cur_.head(nq_).noalias() += h * x_cur_.tail(nv_);
-    } else {
-      x_tmp_.head(nq_) = x_cur_.head(nq_);
-      x_tmp_.tail(nv_).noalias() = x_cur_.tail(nv_) + h * k1_.tail(nv_);
-      ode_fn_(t_cur, x_tmp_, u, k2_);
-      x_cur_.head(nq_).noalias() += h * k2_.head(nq_);
-      x_cur_.tail(nv_) = x_tmp_.tail(nv_);
-    }
-    t_cur += h;
-    if (observer && !observer(t_cur, x_cur_)) {
-      x_next = x_cur_;
-      return false;
-    }
-  }
-  x_next = x_cur_;
-  return true;
-}
-
-bool ImplicitEulerIntegrator::StepWithObserver(
-    double t, double dt, const ConstVectorRef& x, const ConstVectorRef& u,
-    VectorRef x_next, int substeps, const StepObserverFn& observer) const {
-  if (!ode_fn_) {
-    throw std::runtime_error("ImplicitEulerIntegrator is unconfigured");
-  }
-  detail::CheckSize(x, nx_, "x");
-  detail::CheckSize(u, nu_, "u");
-  detail::CheckSize(x_next, nx_, "x_next");
-  detail::CheckPositive(substeps, "substeps");
-
-  const double h = dt / static_cast<double>(substeps);
-  x_cur_ = x;
-  double t_cur = t;
-  if (observer && !observer(t_cur, x_cur_)) {
-    x_next = x_cur_;
-    return false;
-  }
-
-  for (int s = 0; s < substeps; ++s) {
-    SolveSubstep(t_cur, h, u, VectorRef(x_cur_));
-    t_cur += h;
-    if (observer && !observer(t_cur, x_cur_)) {
-      x_next = x_cur_;
-      return false;
-    }
-  }
-  x_next = x_cur_;
-  return true;
-}
-
 ODE45Integrator::ODE45Integrator(int nx, int nu, ContinuousOdeFn ode_fn,
-                                 LinearizeFn jacobian_fn) {
-  Configure(nx, nu, std::move(ode_fn), std::move(jacobian_fn));
+                                 LinearizeFn jacobian_fn,
+                                 EvalAndLinearizeFn eval_and_lin_fn) {
+  Configure(nx, nu, std::move(ode_fn), std::move(jacobian_fn),
+            std::move(eval_and_lin_fn));
 }
 
 ODE45Integrator ODE45Integrator::FromCLibrary(int nx, int nu,
@@ -1450,7 +1561,8 @@ ODE45Integrator ODE45Integrator::FromCLibrary(int nx, int nu,
 }
 
 void ODE45Integrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
-                                LinearizeFn jacobian_fn) {
+                                LinearizeFn jacobian_fn,
+                                EvalAndLinearizeFn eval_and_lin_fn) {
   if (!ode_fn) {
     throw std::invalid_argument("ODE45Integrator ode_fn must not be empty");
   }
@@ -1460,6 +1572,7 @@ void ODE45Integrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
   nu_ = nu;
   ode_fn_ = std::move(ode_fn);
   jacobian_fn_ = std::move(jacobian_fn);
+  eval_and_lin_fn_ = std::move(eval_and_lin_fn);
 
   k1_.resize(nx_);
   k2_.resize(nx_);
@@ -1472,6 +1585,7 @@ void ODE45Integrator::Configure(int nx, int nu, ContinuousOdeFn ode_fn,
   x_next_.resize(nx_);
   x_tmp_.resize(nx_);
   err_vec_.resize(nx_);
+  x_discard_.resize(nx_);
 
   ac_.resize(nx_, nx_);
   bc_.resize(nx_, nu_);
@@ -1510,7 +1624,7 @@ bool ODE45Integrator::IntegrateImpl(double t0, double t1,
                                     const ConstVectorRef& x,
                                     const ConstVectorRef& u, VectorRef x_out,
                                     const StepObserverFn& observer,
-                                    Matrix* A_out, Matrix* B_out) const {
+                                    MatrixRef* A_out, MatrixRef* B_out) const {
   if (!ode_fn_) {
     throw std::runtime_error("ODE45Integrator is unconfigured");
   }
@@ -1522,10 +1636,13 @@ bool ODE45Integrator::IntegrateImpl(double t0, double t1,
   detail::CheckSize(x_out, nx_, "x_out");
   const bool track_jac = (A_out != nullptr && B_out != nullptr);
   if (track_jac) {
-    if (!jacobian_fn_) {
+    if (!has_analytic_jacobian()) {
       throw std::runtime_error(
-          "ODE45Integrator LinearizeStep requires jacobian_fn");
+          "ODE45Integrator LinearizeStep requires jacobian_fn or "
+          "eval_and_lin_fn");
     }
+    detail::CheckShape(*A_out, nx_, nx_, "A");
+    detail::CheckShape(*B_out, nx_, nu_, "B");
     phi_x_.setIdentity();
     phi_u_.setZero();
   }
@@ -1636,51 +1753,64 @@ bool ODE45Integrator::IntegrateImpl(double t0, double t1,
 
     if (err_norm <= 1.0) {
       if (track_jac) {
+        auto eval_jac = [&](double t_s, const Vector& x_s) {
+          if (jacobian_fn_) {
+            jacobian_fn_(t_s, x_s, u, ac_, bc_);
+          } else {
+            eval_and_lin_fn_(t_s, x_s, u, VectorRef(err_vec_), ac_, bc_);
+          }
+        };
         // Stage 1 Jacobian at (t_cur, x_cur_)
-        jacobian_fn_(t_cur, x_cur_, u, ac_, bc_);
+        eval_jac(t_cur, x_cur_);
         s1x_.noalias() = ac_ * phi_x_;
-        s1u_.noalias() = ac_ * phi_u_ + bc_;
+        s1u_ = bc_;
+        s1u_.noalias() += ac_ * phi_u_;
         // Stage 2
         x_tmp_.noalias() = x_cur_ + (h * a21) * k1_;
-        jacobian_fn_(t_cur + c2 * h, x_tmp_, u, ac_, bc_);
+        eval_jac(t_cur + c2 * h, x_tmp_);
         tmp_xx_.noalias() = phi_x_ + (h * a21) * s1x_;
         tmp_xu_.noalias() = phi_u_ + (h * a21) * s1u_;
         s2x_.noalias() = ac_ * tmp_xx_;
-        s2u_.noalias() = ac_ * tmp_xu_ + bc_;
+        s2u_ = bc_;
+        s2u_.noalias() += ac_ * tmp_xu_;
         // Stage 3
         x_tmp_.noalias() = x_cur_ + h * (a31 * k1_ + a32 * k2_);
-        jacobian_fn_(t_cur + c3 * h, x_tmp_, u, ac_, bc_);
+        eval_jac(t_cur + c3 * h, x_tmp_);
         tmp_xx_.noalias() = phi_x_ + h * (a31 * s1x_ + a32 * s2x_);
         tmp_xu_.noalias() = phi_u_ + h * (a31 * s1u_ + a32 * s2u_);
         s3x_.noalias() = ac_ * tmp_xx_;
-        s3u_.noalias() = ac_ * tmp_xu_ + bc_;
+        s3u_ = bc_;
+        s3u_.noalias() += ac_ * tmp_xu_;
         // Stage 4
         x_tmp_.noalias() = x_cur_ + h * (a41 * k1_ + a42 * k2_ + a43 * k3_);
-        jacobian_fn_(t_cur + c4 * h, x_tmp_, u, ac_, bc_);
+        eval_jac(t_cur + c4 * h, x_tmp_);
         tmp_xx_.noalias() = phi_x_ + h * (a41 * s1x_ + a42 * s2x_ + a43 * s3x_);
         tmp_xu_.noalias() = phi_u_ + h * (a41 * s1u_ + a42 * s2u_ + a43 * s3u_);
         s4x_.noalias() = ac_ * tmp_xx_;
-        s4u_.noalias() = ac_ * tmp_xu_ + bc_;
+        s4u_ = bc_;
+        s4u_.noalias() += ac_ * tmp_xu_;
         // Stage 5
         x_tmp_.noalias() =
             x_cur_ + h * (a51 * k1_ + a52 * k2_ + a53 * k3_ + a54 * k4_);
-        jacobian_fn_(t_cur + c5 * h, x_tmp_, u, ac_, bc_);
+        eval_jac(t_cur + c5 * h, x_tmp_);
         tmp_xx_.noalias() =
             phi_x_ + h * (a51 * s1x_ + a52 * s2x_ + a53 * s3x_ + a54 * s4x_);
         tmp_xu_.noalias() =
             phi_u_ + h * (a51 * s1u_ + a52 * s2u_ + a53 * s3u_ + a54 * s4u_);
         s5x_.noalias() = ac_ * tmp_xx_;
-        s5u_.noalias() = ac_ * tmp_xu_ + bc_;
+        s5u_ = bc_;
+        s5u_.noalias() += ac_ * tmp_xu_;
         // Stage 6
         x_tmp_.noalias() = x_cur_ + h * (a61 * k1_ + a62 * k2_ + a63 * k3_ +
                                          a64 * k4_ + a65 * k5_);
-        jacobian_fn_(t_cur + h, x_tmp_, u, ac_, bc_);
+        eval_jac(t_cur + h, x_tmp_);
         tmp_xx_.noalias() = phi_x_ + h * (a61 * s1x_ + a62 * s2x_ + a63 * s3x_ +
                                           a64 * s4x_ + a65 * s5x_);
         tmp_xu_.noalias() = phi_u_ + h * (a61 * s1u_ + a62 * s2u_ + a63 * s3u_ +
                                           a64 * s4u_ + a65 * s5u_);
         s6x_.noalias() = ac_ * tmp_xx_;
-        s6u_.noalias() = ac_ * tmp_xu_ + bc_;
+        s6u_ = bc_;
+        s6u_.noalias() += ac_ * tmp_xu_;
 
         phi_x_.noalias() +=
             h * (b1 * s1x_ + b3 * s3x_ + b4 * s4x_ + b5 * s5x_ + b6 * s6x_);
@@ -1736,13 +1866,18 @@ void ODE45Integrator::LinearizeStep(double t, double dt,
                                     const ConstVectorRef& x,
                                     const ConstVectorRef& u, MatrixRef A,
                                     MatrixRef B) const {
-  detail::CheckShape(A, nx_, nx_, "A");
-  detail::CheckShape(B, nx_, nu_, "B");
-  Matrix A_tmp(nx_, nx_);
-  Matrix B_tmp(nx_, nu_);
-  IntegrateImpl(t, t + dt, x, u, VectorRef(err_vec_), nullptr, &A_tmp, &B_tmp);
-  A = A_tmp;
-  B = B_tmp;
+  if (!ode_fn_) {
+    throw std::runtime_error("ODE45Integrator is unconfigured");
+  }
+  IntegrateImpl(t, t + dt, x, u, VectorRef(x_discard_), nullptr, &A, &B);
+}
+
+void ODE45Integrator::StepAndLinearize(double t, double dt,
+                                       const ConstVectorRef& x,
+                                       const ConstVectorRef& u,
+                                       VectorRef x_next, MatrixRef A,
+                                       MatrixRef B) const {
+  IntegrateImpl(t, t + dt, x, u, x_next, nullptr, &A, &B);
 }
 
 DiscreteDynamics ODE45Integrator::AsDiscreteDynamics(
@@ -1752,10 +1887,16 @@ DiscreteDynamics ODE45Integrator::AsDiscreteDynamics(
   }
   ODE45Integrator integr = *this;
   LinearizeFn lin_fn = nullptr;
-  if (integr.jacobian_fn_) {
+  EvalAndLinearizeFn step_and_lin_fn = nullptr;
+  if (integr.has_analytic_jacobian()) {
     lin_fn = [integr, dt](double t, const ConstVectorRef& x,
                           const ConstVectorRef& u, MatrixRef A, MatrixRef B) {
       integr.LinearizeStep(t, dt, x, u, A, B);
+    };
+    step_and_lin_fn = [integr, dt](double t, const ConstVectorRef& x,
+                                   const ConstVectorRef& u, VectorRef x_next,
+                                   MatrixRef A, MatrixRef B) {
+      integr.StepAndLinearize(t, dt, x, u, x_next, A, B);
     };
   }
   return {
@@ -1764,6 +1905,7 @@ DiscreteDynamics ODE45Integrator::AsDiscreteDynamics(
       [integr, dt](double t, const ConstVectorRef& x, const ConstVectorRef& u,
                    VectorRef x_next) { integr.Step(t, dt, x, u, x_next); },
       std::move(lin_fn),
+      std::move(step_and_lin_fn),
       fd_eps,
       fd_scheme};
 }

@@ -550,18 +550,22 @@ void GNMS::FillDxBounds(int k, bool use_trust_x, double trust_r) {
 //   x_{k+1}.
 // Because b_k carries the shooting defect, a full unit step closes all
 // linear defects simultaneously.
-void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
+void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
+                                  bool eval_initial, double* cost_out,
+                                  double* defect_l1_out) {
   const bool can_trust_x = LQOCSolver::HasHpipmSupport() &&
                            opts_.qp_backend != LQOCSolver::Backend::kRiccati &&
                            opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati;
   const bool use_trust_x = can_trust_x && std::isfinite(opts_.dx_trust_radius);
   double max_def_k = 0.0;
-  for (int k = 0; k < horizon_; ++k) {
-    max_def_k += defects_[static_cast<std::size_t>(k)].lpNorm<1>();
+  if (!eval_initial) {
+    for (int k = 0; k < horizon_; ++k) {
+      max_def_k += defects_[static_cast<std::size_t>(k)].lpNorm<1>();
+    }
   }
   // Inflate the primal state trust-region box by 2 * ||d||_1 so a Newton step
   // that closes large initial defects is not clipped infeasible.
-  const double trust_r = opts_.dx_trust_radius + 2.0 * max_def_k;
+  double trust_r = opts_.dx_trust_radius + 2.0 * max_def_k;
   lq_prob_.has_u_bounds = has_u_bounds_;
   lq_prob_.has_x_bounds = has_x_bounds_ || use_trust_x;
   lq_prob_.has_general_constraints = false;
@@ -576,11 +580,13 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
     int n_threads;
     bool use_trust_x;
     double trust_r;
+    bool eval_initial;
   } ctx{.self = this,
         .t0 = t0,
         .n_threads = n_threads,
         .use_trust_x = use_trust_x,
-        .trust_r = trust_r};
+        .trust_r = trust_r,
+        .eval_initial = eval_initial};
 
   auto run_range = [](void* raw, int tid, int k_begin, int k_end) {
     auto* c = static_cast<LinCtx*>(raw);
@@ -594,8 +600,17 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
     for (int k = k_begin; k < k_end; ++k) {
       const auto idx = static_cast<std::size_t>(k);
       const double t_k = c->t0 + static_cast<double>(k) * s->dt_;
-      dyn.LinearizeAt(t_k, s->x_nom_[idx], s->u_nom_[idx], s->x_shoot_[idx],
-                      s->lq_prob_.A[idx], s->lq_prob_.B[idx]);
+      if (c->eval_initial) {
+        s->stage_costs_[idx] =
+            cm.EvaluateStage(k, t_k, s->x_nom_[idx], s->u_nom_[idx]);
+        dyn.EvaluateAndLinearize(t_k, s->x_nom_[idx], s->u_nom_[idx],
+                                 s->x_shoot_[idx], s->lq_prob_.A[idx],
+                                 s->lq_prob_.B[idx]);
+        s->defects_[idx].noalias() = s->x_shoot_[idx] - s->x_nom_[idx + 1];
+      } else {
+        dyn.LinearizeAt(t_k, s->x_nom_[idx], s->u_nom_[idx], s->x_shoot_[idx],
+                        s->lq_prob_.A[idx], s->lq_prob_.B[idx]);
+      }
       s->lq_prob_.b[idx] = s->defects_[idx];
       cm.QuadraticizeStage(k, t_k, s->x_nom_[idx], s->u_nom_[idx],
                            s->lq_prob_.Q[idx], s->lq_prob_.R[idx],
@@ -605,7 +620,7 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
         s->lq_prob_.du_lb[idx].noalias() = s->u_lb_ - s->u_nom_[idx];
         s->lq_prob_.du_ub[idx].noalias() = s->u_ub_ - s->u_nom_[idx];
       }
-      if (s->lq_prob_.has_x_bounds && k > 0) {
+      if (!c->eval_initial && s->lq_prob_.has_x_bounds && k > 0) {
         s->FillDxBounds(k, c->use_trust_x, c->trust_r);
       }
     }
@@ -614,6 +629,40 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho) {
 
   const auto term_idx = static_cast<std::size_t>(horizon_);
   const double t_N = t0 + static_cast<double>(horizon_) * dt_;
+  if (eval_initial) {
+    double total_cost = 0.0;
+    double total_def = 0.0;
+    bool all_finite = true;
+    for (int k = 0; k < horizon_; ++k) {
+      const auto idx = static_cast<std::size_t>(k);
+      if (!x_shoot_[idx].allFinite() || !std::isfinite(stage_costs_[idx])) {
+        all_finite = false;
+      } else if (all_finite) {
+        total_cost += stage_costs_[idx];
+        total_def += defects_[idx].lpNorm<1>();
+      }
+    }
+    const double term_cost = cost_.EvaluateTerminal(t_N, x_nom_[term_idx]);
+    if (!std::isfinite(term_cost)) {
+      all_finite = false;
+    }
+    if (cost_out != nullptr) {
+      *cost_out = all_finite ? (total_cost + term_cost)
+                             : std::numeric_limits<double>::infinity();
+    }
+    if (defect_l1_out != nullptr) {
+      *defect_l1_out =
+          all_finite ? total_def : std::numeric_limits<double>::infinity();
+    }
+    if (lq_prob_.has_x_bounds) {
+      const double def_for_trust =
+          (all_finite && std::isfinite(total_def)) ? total_def : 0.0;
+      trust_r = opts_.dx_trust_radius + 2.0 * def_for_trust;
+      for (int k = 1; k < horizon_; ++k) {
+        FillDxBounds(k, use_trust_x, trust_r);
+      }
+    }
+  }
   cost_.QuadraticizeTerminal(t_N, x_nom_[term_idx], lq_prob_.Q[term_idx],
                              lq_prob_.q[term_idx]);
   if (lq_prob_.has_x_bounds) {
@@ -691,11 +740,24 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                               ? std::max(1, opts_.al_max_iterations)
                               : 1;
 
+  for (auto& L : lq_sol_.L) {
+    L.setZero();
+  }
+  if (has_nl) {
+    constraints_.ResetDuals();
+  }
+
   Result res;
   double cost_nom = 0.0;
   double def_nom = 0.0;
-  EvaluateTrajectories(t0, x_nom_, u_nom_, x_shoot_, defects_, &cost_nom,
-                       &def_nom);
+  double al_rho = opts_.al_rho_init;
+  if (opts_.max_iterations > 0) {
+    BuildLinearizedProblem(t0, has_nl && !use_direct_qp, al_rho,
+                           /*eval_initial=*/true, &cost_nom, &def_nom);
+  } else {
+    EvaluateTrajectories(t0, x_nom_, u_nom_, x_shoot_, defects_, &cost_nom,
+                         &def_nom);
+  }
   double viol_box = ComputeStateBoundViolation(x_nom_);
   double viol_nl =
       has_nl ? constraints_.ComputeViolation(t0, dt_, x_nom_, u_nom_) : 0.0;
@@ -707,18 +769,10 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
   res.final_defect_l1 = def_nom;
   res.max_constraint_violation = viol_nom;
 
-  for (auto& L : lq_sol_.L) {
-    L.setZero();
-  }
-  if (has_nl) {
-    constraints_.ResetDuals();
-  }
-
   bool have_valid_qp = false;
   double lm_reg = 0.0;
   const double lm_floor = std::max(opts_.lm_init, 1e-6);
   double merit_rho = opts_.merit_penalty_init;
-  double al_rho = opts_.al_rho_init;
   int total_iters = 0;
 
   for (int outer = 0; outer < outer_iters; ++outer) {
@@ -727,7 +781,9 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
 
     for (int iter = 0; iter < opts_.max_iterations; ++iter) {
       bool force_al_step = has_nl && !use_direct_qp;
-      BuildLinearizedProblem(t0, force_al_step, al_rho);
+      if (!(outer == 0 && iter == 0)) {
+        BuildLinearizedProblem(t0, force_al_step, al_rho);
+      }
       if (has_nl && !force_al_step) {
         constraints_.PopulateLQOCProblem(t0, dt_, x_nom_, u_nom_, lq_prob_);
       }

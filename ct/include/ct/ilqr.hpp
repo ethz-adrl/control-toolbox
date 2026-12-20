@@ -218,7 +218,8 @@ class ILQR {
   void SyncWorkerCosts();
   void RunParallel(int n_threads, void (*fn)(void*, int, int, int),
                    void* ctx) const;
-  double RolloutNominal(const ConstVectorRef& x0, double t0);
+  double RolloutNominal(const ConstVectorRef& x0, double t0,
+                        bool also_linearize_ab = false);
   double RolloutCandidate(const ConstVectorRef& x0, double t0, double alpha);
   double ComputeStateBoundViolation(const std::vector<Vector>& x_traj) const;
   void ClampInput(VectorRef u) const;

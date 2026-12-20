@@ -3397,5 +3397,263 @@ TEST(NumericsTest, HpipmWorkspaceCacheInvalidatesSlackAndArgs) {
 #endif
 }
 
+TEST(NumericsTest, IntegratorsFusedStepAndLinearizeAccuracyAndCounts) {
+  constexpr int kNx = 2;
+  constexpr int kNu = 1;
+  int ode_calls = 0;
+  int jac_calls = 0;
+  int fused_calls = 0;
+
+  auto eval_ode = [&](double /*t*/, const ConstVectorRef& x,
+                      const ConstVectorRef& u, VectorRef xdot) {
+    ++ode_calls;
+    xdot(0) = x(1);
+    xdot(1) = -2.0 * std::sin(x(0)) - 0.15 * x(1) + u(0);
+  };
+  auto eval_jac = [&](double /*t*/, const ConstVectorRef& x,
+                      const ConstVectorRef& /*u*/, MatrixRef A, MatrixRef B) {
+    ++jac_calls;
+    A << 0.0, 1.0, -2.0 * std::cos(x(0)), -0.15;
+    B << 0.0, 1.0;
+  };
+  auto eval_fused = [&](double /*t*/, const ConstVectorRef& x,
+                        const ConstVectorRef& u, VectorRef xdot, MatrixRef A,
+                        MatrixRef B) {
+    ++fused_calls;
+    xdot(0) = x(1);
+    xdot(1) = -2.0 * std::sin(x(0)) - 0.15 * x(1) + u(0);
+    A << 0.0, 1.0, -2.0 * std::cos(x(0)), -0.15;
+    B << 0.0, 1.0;
+  };
+
+  Vector x0(kNx), u0(kNu);
+  x0 << 0.45, -0.35;
+  u0 << 0.75;
+  const double dt = 0.04;
+  Vector xn_sep(kNx), xn_fused(kNx), xn_disc(kNx);
+  Matrix A_sep(kNx, kNx), B_sep(kNx, kNu);
+  Matrix A_fused(kNx, kNx), B_fused(kNx, kNu);
+  Matrix A_disc(kNx, kNx), B_disc(kNx, kNu);
+
+  auto reset_counts = [&]() {
+    ode_calls = 0;
+    jac_calls = 0;
+    fused_calls = 0;
+  };
+
+  // 1. RK4Integrator (2 substeps): separate requires 8+8 ODE; fused requires 8.
+  {
+    RK4Integrator rk4(kNx, kNu, eval_ode, eval_jac);
+    reset_counts();
+    rk4.Step(0.0, dt, x0, u0, VectorRef(xn_sep), 2);
+    EXPECT_EQ(ode_calls, 8);
+    rk4.LinearizeStep(0.0, dt, x0, u0, MatrixRef(A_sep), MatrixRef(B_sep), 2);
+    EXPECT_EQ(ode_calls, 15);
+    EXPECT_EQ(jac_calls, 8);
+
+    reset_counts();
+    rk4.StepAndLinearize(0.0, dt, x0, u0, VectorRef(xn_fused),
+                         MatrixRef(A_fused), MatrixRef(B_fused), 2);
+    EXPECT_EQ(ode_calls, 8);
+    EXPECT_EQ(jac_calls, 8);
+    EXPECT_LT((xn_fused - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_fused - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_fused - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+
+    RK4Integrator rk4_fused(kNx, kNu, eval_ode, eval_jac, eval_fused);
+    DiscreteDynamics disc = rk4_fused.AsDiscreteDynamics(dt, 2);
+    ASSERT_TRUE(disc.has_fused_eval_and_linearize());
+    reset_counts();
+    disc.EvaluateAndLinearize(0.0, x0, u0, VectorRef(xn_disc),
+                              MatrixRef(A_disc), MatrixRef(B_disc));
+    EXPECT_EQ(ode_calls, 0);
+    EXPECT_EQ(jac_calls, 0);
+    EXPECT_EQ(fused_calls, 8);
+    EXPECT_LT((xn_disc - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_disc - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_disc - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+  }
+
+  // 2. SemiImplicitEulerIntegrator (velocity_is_qdot = true and false).
+  for (const bool qdot_eq_v : {true, false}) {
+    SemiImplicitEulerIntegrator sie(1, 1, kNu, eval_ode, eval_jac, qdot_eq_v,
+                                    eval_fused);
+    reset_counts();
+    sie.Step(0.0, dt, x0, u0, VectorRef(xn_sep), 2);
+    sie.LinearizeStep(0.0, dt, x0, u0, MatrixRef(A_sep), MatrixRef(B_sep), 2);
+    const int expected_fused = qdot_eq_v ? 2 : 4;
+
+    reset_counts();
+    sie.StepAndLinearize(0.0, dt, x0, u0, VectorRef(xn_fused),
+                         MatrixRef(A_fused), MatrixRef(B_fused), 2);
+    EXPECT_EQ(ode_calls, 0);
+    EXPECT_EQ(jac_calls, 0);
+    EXPECT_EQ(fused_calls, expected_fused);
+    EXPECT_LT((xn_fused - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_fused - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_fused - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+
+    DiscreteDynamics disc = sie.AsDiscreteDynamics(dt, 2);
+    ASSERT_TRUE(disc.has_fused_eval_and_linearize());
+    reset_counts();
+    disc.EvaluateAndLinearize(0.0, x0, u0, VectorRef(xn_disc),
+                              MatrixRef(A_disc), MatrixRef(B_disc));
+    EXPECT_EQ(ode_calls, 0);
+    EXPECT_EQ(jac_calls, 0);
+    EXPECT_EQ(fused_calls, expected_fused);
+    EXPECT_LT((xn_disc - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_disc - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_disc - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+  }
+
+  // 3. ImplicitEulerIntegrator (analytic Jacobian AND FD-IFT modes).
+  for (const bool use_analytic : {true, false}) {
+    ImplicitEulerIntegrator ie(
+        kNx, kNu, eval_ode,
+        use_analytic ? LinearizeFn(eval_jac) : LinearizeFn(nullptr));
+    reset_counts();
+    ie.Step(0.0, dt, x0, u0, VectorRef(xn_sep), 2);
+    const int ode_step = ode_calls;
+    const int jac_step = jac_calls;
+    reset_counts();
+    ie.LinearizeStep(0.0, dt, x0, u0, MatrixRef(A_sep), MatrixRef(B_sep), 2);
+    const int ode_lin = ode_calls;
+    const int jac_lin = jac_calls;
+
+    // Fused StepAndLinearize performs only ONE Newton solve (not Step + Lin).
+    reset_counts();
+    ie.StepAndLinearize(0.0, dt, x0, u0, VectorRef(xn_fused),
+                        MatrixRef(A_fused), MatrixRef(B_fused), 2);
+    EXPECT_EQ(ode_calls, ode_lin);
+    EXPECT_EQ(jac_calls, jac_lin);
+    EXPECT_LT(ode_calls, ode_step + ode_lin);
+    if (use_analytic) {
+      EXPECT_LT(jac_calls, jac_step + jac_lin);
+    }
+    EXPECT_LT((xn_fused - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_fused - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_fused - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+
+    DiscreteDynamics disc = ie.AsDiscreteDynamics(dt, 2);
+    ASSERT_TRUE(disc.has_fused_eval_and_linearize());
+    reset_counts();
+    disc.EvaluateAndLinearize(0.0, x0, u0, VectorRef(xn_disc),
+                              MatrixRef(A_disc), MatrixRef(B_disc));
+    EXPECT_EQ(ode_calls, ode_lin);
+    EXPECT_EQ(jac_calls, jac_lin);
+    EXPECT_LT((xn_disc - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_disc - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_disc - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+  }
+
+  // 4. ODE45Integrator: single adaptive integration pass for StepAndLinearize.
+  {
+    ODE45Integrator ode45(kNx, kNu, eval_ode, eval_jac);
+    reset_counts();
+    ode45.Step(0.0, dt, x0, u0, VectorRef(xn_sep));
+    const int ode_only = ode_calls;
+    ode45.LinearizeStep(0.0, dt, x0, u0, MatrixRef(A_sep), MatrixRef(B_sep));
+
+    reset_counts();
+    ode45.StepAndLinearize(0.0, dt, x0, u0, VectorRef(xn_fused),
+                           MatrixRef(A_fused), MatrixRef(B_fused));
+    EXPECT_EQ(ode_calls, ode_only);
+    EXPECT_LT((xn_fused - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_fused - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_fused - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+
+    ODE45Integrator ode45_fused(kNx, kNu, eval_ode, nullptr, eval_fused);
+    DiscreteDynamics disc = ode45_fused.AsDiscreteDynamics(dt);
+    ASSERT_TRUE(disc.has_fused_eval_and_linearize());
+    reset_counts();
+    disc.EvaluateAndLinearize(0.0, x0, u0, VectorRef(xn_disc),
+                              MatrixRef(A_disc), MatrixRef(B_disc));
+    EXPECT_EQ(ode_calls, ode_only);
+    EXPECT_GT(fused_calls, 0);
+    EXPECT_LT((xn_disc - xn_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((A_disc - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_disc - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+  }
+
+  // 5. Switched dynamics propagates fused evaluation per mode.
+  {
+    SemiImplicitEulerIntegrator sie(1, 1, kNu, eval_ode, eval_jac, true,
+                                    eval_fused);
+    DiscreteDynamics m0 = sie.AsDiscreteDynamics(dt, 1);
+    DiscreteDynamics m1 = DiscreteDynamics::FromLTI(
+        Matrix::Identity(kNx, kNx), Matrix::Ones(kNx, kNu) * 0.05);
+    PhaseSequence sched(0);
+    sched.AddSwitch(0.1, 1);
+    DiscreteDynamics sw =
+        DiscreteDynamics::FromSwitched(kNx, kNu, {m0, m1}, sched);
+    ASSERT_TRUE(sw.has_fused_eval_and_linearize());
+    reset_counts();
+    sw.EvaluateAndLinearize(0.02, x0, u0, VectorRef(xn_disc), MatrixRef(A_disc),
+                            MatrixRef(B_disc));
+    EXPECT_EQ(fused_calls, 1);
+    EXPECT_EQ(ode_calls, 0);
+  }
+}
+
+TEST(NumericsTest, GnmsAndIlqrRtiFuseInitialEvaluationAndLinearization) {
+  constexpr int kNx = 2;
+  constexpr int kNu = 1;
+  constexpr int kHorizon = 8;
+  constexpr double kDt = 0.02;
+
+  int ode_calls = 0;
+  int jac_calls = 0;
+  auto eval_ode = [&](double /*t*/, const ConstVectorRef& x,
+                      const ConstVectorRef& u, VectorRef xdot) {
+    ++ode_calls;
+    xdot(0) = x(1);
+    xdot(1) = -2.0 * std::sin(x(0)) - 0.1 * x(1) + u(0);
+  };
+  auto eval_jac = [&](double /*t*/, const ConstVectorRef& x,
+                      const ConstVectorRef& /*u*/, MatrixRef A, MatrixRef B) {
+    ++jac_calls;
+    A << 0.0, 1.0, -2.0 * std::cos(x(0)), -0.1;
+    B << 0.0, 1.0;
+  };
+
+  RK4Integrator rk4(kNx, kNu, eval_ode, eval_jac);
+  DiscreteDynamics dyn = rk4.AsDiscreteDynamics(kDt, 1);
+  CostModel cost = CostModel::Quadratic(Matrix::Identity(kNx, kNx) * 5.0,
+                                        Matrix::Identity(kNu, kNu) * 0.1,
+                                        Matrix::Identity(kNx, kNx) * 10.0);
+
+  Vector x0(kNx), u0(kNu);
+  x0 << 0.4, -0.2;
+
+  SolverOptions opts = SolverOptions::Mpc();
+  opts.num_threads = 1;
+
+  // GnmsMPC RTI: Step solves 1 SQP iteration -> 1 fused sweep (kHorizon * 4
+  // ODE/Jac calls total, ZERO separate Evaluate trajectories pass).
+  GnmsMPC gmpc(dyn, cost, kHorizon, kDt, opts);
+  gmpc.Reset(Vector::Zero(kNu));
+  for (int step = 0; step < 3; ++step) {
+    ode_calls = 0;
+    jac_calls = 0;
+    gmpc.Step(static_cast<double>(step) * kDt, x0, VectorRef(u0));
+    EXPECT_EQ(ode_calls, kHorizon * 4);
+    EXPECT_EQ(jac_calls, kHorizon * 4);
+  }
+
+  // MPC (ILQR) RTI: RolloutNominal fuses EvaluateAndLinearize, Phase 1 skips
+  // re-evaluating A/B, and the final RTI step skips candidate line-search ->
+  // kHorizon * 4 ODE calls (vs 2 * kHorizon * 4 previously) and kHorizon * 4
+  // Jacobian calls.
+  MPC impc(dyn, cost, kHorizon, kDt, opts);
+  impc.Reset(Vector::Zero(kNu));
+  for (int step = 0; step < 3; ++step) {
+    ode_calls = 0;
+    jac_calls = 0;
+    impc.Step(static_cast<double>(step) * kDt, x0, VectorRef(u0));
+    EXPECT_EQ(ode_calls, kHorizon * 4);
+    EXPECT_EQ(jac_calls, kHorizon * 4);
+  }
+}
+
 }  // namespace
 }  // namespace ct

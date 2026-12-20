@@ -696,8 +696,19 @@ LinearizeFn PinocchioDynamics::AsContinuousLinearizer() const {
              MatrixRef A, MatrixRef B) { copy.Linearize(t, x, u, A, B); };
 }
 
+EvalAndLinearizeFn PinocchioDynamics::AsContinuousEvalAndLinearizer() const {
+  RequireConfigured(impl_.get());
+  PinocchioDynamics copy(*this);
+  return [copy = std::move(copy)](double t, const ConstVectorRef& x,
+                                  const ConstVectorRef& u, VectorRef x_dot,
+                                  MatrixRef A, MatrixRef B) {
+    copy.EvaluateAndLinearize(t, x, u, x_dot, A, B);
+  };
+}
+
 RK4Integrator PinocchioDynamics::AsRK4Integrator() const {
-  return {nx_, nu_, AsContinuousOde(), AsContinuousLinearizer()};
+  return {nx_, nu_, AsContinuousOde(), AsContinuousLinearizer(),
+          AsContinuousEvalAndLinearizer()};
 }
 
 SemiImplicitEulerIntegrator PinocchioDynamics::AsSemiImplicitEulerIntegrator()
@@ -707,7 +718,8 @@ SemiImplicitEulerIntegrator PinocchioDynamics::AsSemiImplicitEulerIntegrator()
           nu_,
           AsContinuousOde(),
           AsContinuousLinearizer(),
-          !floating_base_};
+          !floating_base_,
+          AsContinuousEvalAndLinearizer()};
 }
 
 DiscreteDynamics PinocchioDynamics::AsDiscreteDynamics(

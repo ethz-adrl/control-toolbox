@@ -110,7 +110,10 @@ class GNMS {
                             std::vector<Vector>& x_shoot_out,
                             std::vector<Vector>& defects_out, double* cost_out,
                             double* defect_l1_out) const;
-  void BuildLinearizedProblem(double t0, bool add_al, double al_rho);
+  void BuildLinearizedProblem(double t0, bool add_al, double al_rho,
+                              bool eval_initial = false,
+                              double* cost_out = nullptr,
+                              double* defect_l1_out = nullptr);
   [[nodiscard]] double ComputeStateBoundViolation(
       const std::vector<Vector>& x_traj) const;
   [[nodiscard]] double ComputeDirectionalObjectiveDerivative(

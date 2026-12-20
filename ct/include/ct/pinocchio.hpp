@@ -199,11 +199,22 @@ class PinocchioDynamics {
   void Linearize(double t, const ConstVectorRef& x, const ConstVectorRef& u,
                  MatrixRef A, MatrixRef B) const;
 
+  /// Fused forward dynamics and analytical continuous linearization in a
+  /// single ABA-derivatives pass (computeABADerivatives populates both ddq and
+  /// its derivatives). Zero runtime allocations.
+  void EvaluateAndLinearize(double t, const ConstVectorRef& x,
+                            const ConstVectorRef& u, VectorRef x_dot,
+                            MatrixRef A, MatrixRef B) const;
+
   /// Continuous ODE callback owning an independent copy of this model.
   [[nodiscard]] ContinuousOdeFn AsContinuousOde() const;
 
   /// Analytical continuous linearizer callback owning an independent copy.
   [[nodiscard]] LinearizeFn AsContinuousLinearizer() const;
+
+  /// Fused ODE + analytical continuous linearizer callback owning an
+  /// independent copy.
+  [[nodiscard]] EvalAndLinearizeFn AsContinuousEvalAndLinearizer() const;
 
   /// Variational RK4 integrator preconfigured with ODE and analytical Jacobian.
   [[nodiscard]] RK4Integrator AsRK4Integrator() const;
@@ -227,6 +238,9 @@ class PinocchioDynamics {
       const std::shared_ptr<ModelHolder>& holder, bool floating_base,
       const ContactParams& contact,
       const std::vector<std::string>& contact_frames);
+
+  void LinearizeImpl(const ConstVectorRef& x, const ConstVectorRef& u,
+                     VectorRef* x_dot_out, MatrixRef A, MatrixRef B) const;
 
   std::shared_ptr<Impl> impl_;
   ContactParams contact_;

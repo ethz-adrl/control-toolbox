@@ -92,6 +92,32 @@ inline Eigen::Matrix3d Skew3(const Eigen::Vector3d& w) {
   return S;
 }
 
+inline void WriteStateDot(const ConstVectorRef& x, int nq, int nv, int nu,
+                          bool floating_base, double quat_stab_gain, double qn,
+                          const double* qh, const Eigen::Matrix3d& R_wb,
+                          const Eigen::VectorXd& v_buf,
+                          const Eigen::VectorXd& ddq, VectorRef x_dot) {
+  if (!floating_base) {
+    x_dot.head(nq) = v_buf;
+  } else {
+    x_dot.head<3>().noalias() = R_wb * v_buf.head<3>();
+    const Eigen::Vector3d w = v_buf.segment<3>(3);
+    const double k_stab = quat_stab_gain * (1.0 - qn * qn);
+    x_dot(3) =
+        0.5 * (qh[3] * w(0) - qh[2] * w(1) + qh[1] * w(2)) + k_stab * x(3);
+    x_dot(4) =
+        0.5 * (qh[2] * w(0) + qh[3] * w(1) - qh[0] * w(2)) + k_stab * x(4);
+    x_dot(5) =
+        0.5 * (-qh[1] * w(0) + qh[0] * w(1) + qh[3] * w(2)) + k_stab * x(5);
+    x_dot(6) =
+        0.5 * (-qh[0] * w(0) - qh[1] * w(1) - qh[2] * w(2)) + k_stab * x(6);
+    if (nu > 0) {
+      x_dot.segment(7, nu) = v_buf.tail(nu);
+    }
+  }
+  x_dot.tail(nv) = ddq;
+}
+
 }  // namespace pinocchio_detail
 
 struct PinocchioDynamics::Impl {

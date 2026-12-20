@@ -403,7 +403,8 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
   ContactParams cp;
   PinocchioDynamics pin =
       PinocchioDynamics::FromUrdfString(kQuadrupedUrdf, true, cp, feet);
-  DiscreteDynamics disc = pin.AsDiscreteDynamics(0.01, 1);
+  DiscreteDynamics disc_rk4 = pin.AsDiscreteDynamics(0.01, 1, false);
+  DiscreteDynamics disc_sie = pin.AsDiscreteDynamics(0.01, 1, true);
   CostTerm ts = pin.CreateTaskSpacePoseCost(
       "LF_FOOT", Matrix::Identity(3, 3), Matrix::Identity(3, 3),
       Vector::Zero(3), Matrix::Identity(3, 3));
@@ -427,8 +428,14 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
                                 MatrixRef(Jr_frame));
   pin.Evaluate(0.0, x, u, VectorRef(xd));
   pin.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
-  disc.Evaluate(0.0, x, u, VectorRef(xn));
-  disc.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
+  pin.EvaluateAndLinearize(0.0, x, u, VectorRef(xd), MatrixRef(A),
+                           MatrixRef(B));
+  disc_rk4.Evaluate(0.0, x, u, VectorRef(xn));
+  disc_rk4.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
+  disc_rk4.EvaluateAndLinearize(0.0, x, u, VectorRef(xn), MatrixRef(A),
+                                MatrixRef(B));
+  disc_sie.EvaluateAndLinearize(0.0, x, u, VectorRef(xn), MatrixRef(A),
+                                MatrixRef(B));
   ts.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R), MatrixRef(P),
                        VectorRef(qg), VectorRef(rg));
   grav.QuadraticizeStage(0.0, x, u, MatrixRef(Q), MatrixRef(R), MatrixRef(P),
@@ -442,8 +449,14 @@ TEST(PinocchioDynamicsTest, ZeroRuntimeAllocations) {
                                     MatrixRef(Jr_frame));
       pin.Evaluate(0.0, x, u, VectorRef(xd));
       pin.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
-      disc.Evaluate(0.0, x, u, VectorRef(xn));
-      disc.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
+      pin.EvaluateAndLinearize(0.0, x, u, VectorRef(xd), MatrixRef(A),
+                               MatrixRef(B));
+      disc_rk4.Evaluate(0.0, x, u, VectorRef(xn));
+      disc_rk4.Linearize(0.0, x, u, MatrixRef(A), MatrixRef(B));
+      disc_rk4.EvaluateAndLinearize(0.0, x, u, VectorRef(xn), MatrixRef(A),
+                                    MatrixRef(B));
+      disc_sie.EvaluateAndLinearize(0.0, x, u, VectorRef(xn), MatrixRef(A),
+                                    MatrixRef(B));
       volatile double v = ts.EvaluateStage(0.0, x, u);
       volatile double vg = grav.EvaluateStage(0.0, x, u);
       (void)v;
@@ -466,6 +479,9 @@ TEST(PinocchioDynamicsTest, MovedFromAndUnconfiguredThrowSafely) {
   EXPECT_THROW(uninit.Evaluate(0.0, empty, empty, empty), std::logic_error);
   EXPECT_THROW(uninit.Linearize(0.0, empty, empty, empty_m, empty_m),
                std::logic_error);
+  EXPECT_THROW(
+      uninit.EvaluateAndLinearize(0.0, empty, empty, empty, empty_m, empty_m),
+      std::logic_error);
 
   PinocchioDynamics pin =
       PinocchioDynamics::FromUrdfString(kQuadrupedUrdf, true);
@@ -475,6 +491,63 @@ TEST(PinocchioDynamicsTest, MovedFromAndUnconfiguredThrowSafely) {
   EXPECT_FALSE(pin.is_floating_base());
   EXPECT_THROW((void)pin.NeutralConfiguration(), std::logic_error);
   EXPECT_THROW(pin.Evaluate(0.0, empty, empty, empty), std::logic_error);
+}
+
+TEST(PinocchioDynamicsTest, EvaluateAndLinearizeMatchesSeparateAndIntegrates) {
+  auto check_model = [](const PinocchioDynamics& model, const Vector& x,
+                        const Vector& u) {
+    Vector xd_sep(model.nx()), xd_fused(model.nx());
+    Matrix A_sep(model.nx(), model.nx()), B_sep(model.nx(), model.nu());
+    Matrix A_fused(model.nx(), model.nx()), B_fused(model.nx(), model.nu());
+
+    model.Evaluate(0.0, x, u, VectorRef(xd_sep));
+    model.Linearize(0.0, x, u, MatrixRef(A_sep), MatrixRef(B_sep));
+    model.EvaluateAndLinearize(0.0, x, u, VectorRef(xd_fused),
+                               MatrixRef(A_fused), MatrixRef(B_fused));
+    const double xd_tol = 1e-12 * std::max(1.0, xd_sep.cwiseAbs().maxCoeff());
+    EXPECT_LT((xd_fused - xd_sep).cwiseAbs().maxCoeff(), xd_tol);
+    EXPECT_LT((A_fused - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+    EXPECT_LT((B_fused - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+
+    for (const bool use_sie : {false, true}) {
+      DiscreteDynamics disc = model.AsDiscreteDynamics(0.005, 2, use_sie);
+      ASSERT_TRUE(disc.has_fused_eval_and_linearize());
+      Vector xn_sep(model.nx()), xn_fused(model.nx());
+      disc.Evaluate(0.0, x, u, VectorRef(xn_sep));
+      disc.Linearize(0.0, x, u, MatrixRef(A_sep), MatrixRef(B_sep));
+      disc.EvaluateAndLinearize(0.0, x, u, VectorRef(xn_fused),
+                                MatrixRef(A_fused), MatrixRef(B_fused));
+      const double xn_tol = 1e-12 * std::max(1.0, xn_sep.cwiseAbs().maxCoeff());
+      EXPECT_LT((xn_fused - xn_sep).cwiseAbs().maxCoeff(), xn_tol);
+      EXPECT_LT((A_fused - A_sep).cwiseAbs().maxCoeff(), 1e-12);
+      EXPECT_LT((B_fused - B_sep).cwiseAbs().maxCoeff(), 1e-12);
+    }
+  };
+
+  // Fixed-base arm with damping.
+  PinocchioDynamics arm = PinocchioDynamics::FromUrdfString(kArm2Urdf, false);
+  arm.set_joint_damping(0.25);
+  Vector x_arm(arm.nx()), u_arm(arm.nu());
+  x_arm << 0.4, -0.7, 0.8, -0.5;
+  u_arm << 3.5, -2.1;
+  check_model(arm, x_arm, u_arm);
+
+  // Floating-base quadruped in ground contact with non-unit quaternion.
+  std::vector<std::string> feet = {"LF_FOOT", "RF_FOOT", "LH_FOOT", "RH_FOOT"};
+  ContactParams cp;
+  PinocchioDynamics quad =
+      PinocchioDynamics::FromUrdfString(kQuadrupedUrdf, true, cp, feet);
+  quad.set_joint_damping(0.1);
+  Vector x_quad = quad.NeutralState();
+  x_quad(2) = 0.42;
+  x_quad(3) = 0.12;
+  x_quad(4) = -0.05;
+  x_quad(5) = 0.08;
+  x_quad(6) = 1.04;  // Deliberately unnormalized to exercise Baumgarte term.
+  x_quad(quad.nq() + 2) = -0.4;
+  x_quad(quad.nq() + 6) = 0.3;
+  Vector u_quad = Vector::LinSpaced(quad.nu(), -4.0, 6.0);
+  check_model(quad, x_quad, u_quad);
 }
 
 }  // namespace

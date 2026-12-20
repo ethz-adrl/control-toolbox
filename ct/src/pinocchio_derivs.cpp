@@ -19,14 +19,18 @@ using pinocchio_detail::Skew3;
 // For floating-base robots, transforms body-frame spatial velocities, unit
 // quaternion kinematics (with unit-norm stabilization), and generalized contact
 // forces.
-void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
-                                  const ConstVectorRef& u, MatrixRef A,
-                                  MatrixRef B) const {
+void PinocchioDynamics::LinearizeImpl(const ConstVectorRef& x,
+                                      const ConstVectorRef& u,
+                                      VectorRef* x_dot_out, MatrixRef A,
+                                      MatrixRef B) const {
   if (!impl_ || !impl_->model) {
     throw std::logic_error("PinocchioDynamics is unconfigured");
   }
   detail::CheckSize(x, nx_, "x");
   detail::CheckSize(u, nu_, "u");
+  if (x_dot_out != nullptr) {
+    detail::CheckSize(*x_dot_out, nx_, "x_dot");
+  }
   detail::CheckShape(A, nx_, nx_, "A");
   detail::CheckShape(B, nx_, nu_, "B");
 
@@ -126,6 +130,12 @@ void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
         joint_damping_ * impl_->Minv.rightCols(nu_);
   }
 
+  if (x_dot_out != nullptr) {
+    pinocchio_detail::WriteStateDot(x, nq_, nv_, nu_, floating_base_,
+                                    quat_stab_gain_, qn, qh.data(), R_wb,
+                                    impl_->v_buf, impl_->data->ddq, *x_dot_out);
+  }
+
   A.setZero();
   B.setZero();
   B.bottomRows(nv_) = impl_->Minv.rightCols(nu_);
@@ -177,6 +187,20 @@ void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
     A.block(nq_, 7, nv_, nu_) = impl_->ddq_dq.rightCols(nu_);
   }
   A.bottomRightCorner(nv_, nv_) = impl_->ddq_dv;
+}
+
+void PinocchioDynamics::Linearize(double /*t*/, const ConstVectorRef& x,
+                                  const ConstVectorRef& u, MatrixRef A,
+                                  MatrixRef B) const {
+  LinearizeImpl(x, u, nullptr, A, B);
+}
+
+void PinocchioDynamics::EvaluateAndLinearize(double /*t*/,
+                                             const ConstVectorRef& x,
+                                             const ConstVectorRef& u,
+                                             VectorRef x_dot, MatrixRef A,
+                                             MatrixRef B) const {
+  LinearizeImpl(x, u, &x_dot, A, B);
 }
 
 }  // namespace ct
