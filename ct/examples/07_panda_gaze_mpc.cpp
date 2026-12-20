@@ -506,10 +506,11 @@ int main(int argc, char** argv) {
           << ms << "\n";
     }
     if (json_os.is_open()) {
-      json_os << "    {\"t\":" << t << ",\"ms\":" << ms << ",\"dist\":" << dist
-              << ",\"viol\":" << viol << ",\"gaze_deg\":" << ang_deg
-              << ",\"uv\":[" << uv_x << "," << uv_y << "]"
-              << ",\"obj\":";
+      json_os << "    {\"t\":" << t << ",\"ms\":" << ms;
+      json_os << ",\"dist\":" << dist << ",\"viol\":" << viol;
+      json_os << ",\"gaze_deg\":" << ang_deg;
+      json_os << ",\"uv\":[" << uv_x << "," << uv_y << "]";
+      json_os << ",\"obj\":";
       WriteVec3Json(json_os, tgt.p);
       json_os << ",\"obj_v\":";
       WriteVec3Json(json_os, tgt.v);
