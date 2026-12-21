@@ -56,10 +56,42 @@ class ConstraintSet {
     return (total_path_ng_ > total_term_ng_) ? total_path_ng_ : total_term_ng_;
   }
 
+  /// Returns true when at least one path or terminal entry contains a
+  /// non-equality inequality row (lb < ub).
+  [[nodiscard]] bool HasInequalities() const;
+
   /// Total L1 constraint violation across trajectory x[0..N], u[0..N-1].
   [[nodiscard]] double ComputeViolation(
       double t0, double dt, const std::vector<Vector>& x_traj,
       const std::vector<Vector>& u_traj) const;
+
+  /// Total L1 violation restricted to non-equality rows (lb < ub) across
+  /// trajectory x[0..N], u[0..N-1].
+  [[nodiscard]] double ComputeInequalityViolation(
+      double t0, double dt, const std::vector<Vector>& x_traj,
+      const std::vector<Vector>& u_traj) const;
+
+  /// Evaluates smooth-L1 buffered hinge penalties over non-equality rows
+  /// (lb < ub) across path stages and the terminal state.
+  [[nodiscard]] double EvaluateSmoothL1Inequalities(
+      double t0, double dt, double weight, double margin, double eps,
+      const std::vector<Vector>& x_traj,
+      const std::vector<Vector>& u_traj) const;
+
+  /// Adds smooth-L1 inequality first-order gradients (q += grad * C^T,
+  /// r += grad * D^T) without injecting non-convex SDF Hessian curvature.
+  void AddSmoothL1InequalityStageGradient(double t, double weight,
+                                          double margin, double eps,
+                                          const ConstVectorRef& x,
+                                          const ConstVectorRef& u, VectorRef q,
+                                          VectorRef r) const;
+
+  /// Adds smooth-L1 inequality first-order terminal gradients
+  /// (qf += grad * C^T).
+  void AddSmoothL1InequalityTerminalGradient(double t, double weight,
+                                             double margin, double eps,
+                                             const ConstVectorRef& x,
+                                             VectorRef qf) const;
 
   /// Populates linearized general constraints into LQOCProblem around
   /// nominal trajectories x_nom[0..N], u_nom[0..N-1].
@@ -141,6 +173,10 @@ class ConstraintSet {
                      const ConstVectorRef& x) const;
   void LinTermEntry(const TermEntry& e, double t,
                     const ConstVectorRef& x) const;
+  [[nodiscard]] double ComputeViolationImpl(double t0, double dt,
+                                            const std::vector<Vector>& x_traj,
+                                            const std::vector<Vector>& u_traj,
+                                            bool skip_equalities) const;
 
   int nx_ = 0;
   int nu_ = 0;
