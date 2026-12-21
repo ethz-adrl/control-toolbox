@@ -3733,5 +3733,166 @@ TEST(NumericsTest, HpipmSelectiveGainsAndCostSkip) {
 #endif
 }
 
+TEST(OfflineInequalityGlobalizationTest,
+     SolverOptionsValidationAndMpcPresetDefaults) {
+  const SolverOptions off = SolverOptions::Offline();
+  EXPECT_EQ(off.inequality_globalization,
+            InequalityGlobalization::kSmoothL1ThenHard);
+  EXPECT_NO_THROW(off.Validate());
+
+  const SolverOptions mpc = SolverOptions::Mpc();
+  EXPECT_EQ(mpc.inequality_globalization, InequalityGlobalization::kOff);
+  EXPECT_EQ(SolverOptions::MpcBox().inequality_globalization,
+            InequalityGlobalization::kOff);
+  EXPECT_EQ(SolverOptions::MpcGlobalized().inequality_globalization,
+            InequalityGlobalization::kOff);
+
+  SolverOptions bad = off;
+  bad.inequality_push_weight = 0.0;
+  EXPECT_THROW(bad.Validate(), std::invalid_argument);
+  bad = off;
+  bad.inequality_push_margin = -0.1;
+  EXPECT_THROW(bad.Validate(), std::invalid_argument);
+  bad = off;
+  bad.inequality_push_eps = 0.0;
+  EXPECT_THROW(bad.Validate(), std::invalid_argument);
+  bad = off;
+  bad.inequality_push_max_iterations = 0;
+  EXPECT_THROW(bad.Validate(), std::invalid_argument);
+  bad = off;
+  bad.inequality_push_trust_radius = 0.0;
+  EXPECT_THROW(bad.Validate(), std::invalid_argument);
+  bad = off;
+  bad.inequality_push_trust_radius = std::numeric_limits<double>::quiet_NaN();
+  EXPECT_THROW(bad.Validate(), std::invalid_argument);
+}
+
+TEST(OfflineInequalityGlobalizationTest,
+     ConstraintSetSmoothL1HelpersSkipEqualitiesAndClampNarrowBands) {
+  ConstraintSet cs;
+  // Row 0: equality g(0) == 1.0 (must be ignored by inequality helpers).
+  // Row 1: narrow band g(1) in [-0.04, 0.04] (width 0.08 < 2*margin -> clamp).
+  // Row 2: one-sided lower bound g(2) >= 0.5.
+  Vector lb(3), ub(3);
+  lb << 1.0, -0.04, 0.5;
+  ub << 1.0, 0.04, std::numeric_limits<double>::infinity();
+  cs.AddPathConstraint(
+      3,
+      [](double, const ConstVectorRef& x, const ConstVectorRef& /*u*/,
+         VectorRef g) { g = x; },
+      lb, ub,
+      [](double, const ConstVectorRef& /*x*/, const ConstVectorRef& /*u*/,
+         MatrixRef C, MatrixRef D) {
+        C.setIdentity();
+        D.setZero();
+      });
+  cs.AddTerminalConstraint(
+      1, [](double, const ConstVectorRef& x, VectorRef g) { g(0) = x(2); },
+      Vector::Constant(1, 0.5),
+      Vector::Constant(1, std::numeric_limits<double>::infinity()),
+      [](double, const ConstVectorRef& /*x*/, MatrixRef C) {
+        C.setZero();
+        C(0, 2) = 1.0;
+      });
+  cs.Resize(3, 1, 2);
+  EXPECT_TRUE(cs.HasInequalities());
+
+  std::vector<Vector> xs(3, Vector::Zero(3));
+  std::vector<Vector> us(2, Vector::Zero(1));
+  // Equalities violated by 1.0 each stage, but inequalities satisfied at
+  // (1,0,0.5).
+  xs[0] << 0.0, 0.0, 0.5;
+  xs[1] << 0.0, 0.0, 0.5;
+  xs[2] << 0.0, 0.0, 0.5;
+  EXPECT_DOUBLE_EQ(cs.ComputeInequalityViolation(0.0, 0.1, xs, us), 0.0);
+  EXPECT_DOUBLE_EQ(cs.ComputeViolation(0.0, 0.1, xs, us), 2.0);
+  EXPECT_GT(
+      cs.EvaluateSmoothL1Inequalities(0.0, 0.1, 100.0, 0.05, 1e-3, xs, us),
+      0.0);
+
+  // At row 1 = 0.0 (exact center of [-0.04, 0.04]), a huge margin (1.0) must be
+  // clamped to 0.25 * 0.08 = 0.02 so [-0.02, +0.02] gives zero gradient & zero
+  // cost.
+  Vector q = Vector::Zero(3);
+  Vector r = Vector::Zero(1);
+  cs.AddSmoothL1InequalityStageGradient(0.0, 100.0, 1.0, 1e-3, xs[1], us[0], q,
+                                        r);
+  EXPECT_DOUBLE_EQ(q(0), 0.0);  // equality row ignored
+  EXPECT_DOUBLE_EQ(q(1),
+                   0.0);  // narrow band clamped cleanly (center is zero push)
+  EXPECT_LT(q(2), 0.0);   // pushed upward above lb + margin
+
+  Vector qf = Vector::Zero(3);
+  cs.AddSmoothL1InequalityTerminalGradient(0.2, 100.0, 1.0, 1e-3, xs[2], qf);
+  EXPECT_LT(qf(2), 0.0);  // terminal lower bound pushed upward
+}
+
+TEST(OfflineInequalityGlobalizationTest,
+     GnmsRescuesCollidingGuessInSingleAndMultiThread) {
+  if (!LQOCSolver::HasHpipmSupport()) {
+    GTEST_SKIP() << "HPIPM backend disabled";
+  }
+  const double dt = 0.05;
+  const int horizon = 40;
+  Matrix Ac = Matrix::Zero(4, 4);
+  Ac(0, 2) = 1.0;
+  Ac(1, 3) = 1.0;
+  Matrix Bc = Matrix::Zero(4, 2);
+  Bc(2, 0) = 1.0;
+  Bc(3, 1) = 1.0;
+  const DiscreteDynamics dyn = DiscreteDynamics::FromContinuousLTI(Ac, Bc, dt);
+
+  Vector x_goal(4);
+  x_goal << 2.0, 0.0, 0.0, 0.0;
+  Matrix Q = Matrix::Zero(4, 4);
+  Q.diagonal() << 10.0, 10.0, 0.5, 0.5;
+  Matrix R_u = Matrix::Identity(2, 2) * 0.1;
+  const CostModel cost = CostModel::Quadratic(Q, R_u, Q * 40.0, x_goal);
+
+  // Straight-line initial guess piercing directly through obstacle center
+  // (1,0).
+  std::vector<Vector> x_init(static_cast<std::size_t>(horizon) + 1U,
+                             Vector::Zero(4));
+  std::vector<Vector> u_init(static_cast<std::size_t>(horizon),
+                             Vector::Zero(2));
+  for (int k = 0; k <= horizon; ++k) {
+    const double s = static_cast<double>(k) / static_cast<double>(horizon);
+    x_init[static_cast<std::size_t>(k)] << 2.0 * s, 0.0, 0.0, 0.0;
+  }
+
+  for (int threads : {1, 2}) {
+    GNMS::Options opts = GNMS::Options::Offline().WithNumThreads(threads);
+    opts.qp_backend = LQOCSolver::Backend::kHpipm;
+    GNMS gnms(dyn, cost, horizon, dt, opts);
+    gnms.AddPathConstraint(
+        1,
+        [](double /*t*/, const ConstVectorRef& x, const ConstVectorRef& /*u*/,
+           VectorRef gv) {
+          const double dx = x(0) - 1.0;
+          const double dy = x(1) + 0.02;
+          gv(0) = dx * dx + dy * dy;
+        },
+        Vector::Constant(1, 0.45 * 0.45),
+        Vector::Constant(1, std::numeric_limits<double>::infinity()),
+        [](double /*t*/, const ConstVectorRef& x, const ConstVectorRef& /*u*/,
+           MatrixRef C, MatrixRef D) {
+          C.setZero();
+          D.setZero();
+          C(0, 0) = 2.0 * (x(0) - 1.0);
+          C(0, 1) = 2.0 * (x(1) + 0.02);
+        });
+    gnms.SetInitialGuess(x_init, u_init);
+
+    StateFeedbackPolicy pol;
+    const auto res = gnms.Solve(Vector::Zero(4), pol);
+    EXPECT_TRUE(res.converged) << "threads=" << threads;
+    EXPECT_LT(res.max_constraint_violation, 1e-4) << "threads=" << threads;
+    EXPECT_LT(res.final_defect_l1, 1e-5) << "threads=" << threads;
+    EXPECT_LT((gnms.x_trajectory().back().head<2>() - x_goal.head<2>()).norm(),
+              0.05)
+        << "threads=" << threads;
+  }
+}
+
 }  // namespace
 }  // namespace ct

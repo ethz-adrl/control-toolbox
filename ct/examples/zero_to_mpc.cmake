@@ -24,6 +24,12 @@ if(TARGET ct AND TARGET ct_models)
     add_executable(ct_ex_07_panda_gaze ct/examples/07_panda_gaze_mpc.cpp)
     target_link_libraries(ct_ex_07_panda_gaze PRIVATE ct::pinocchio ct::models)
     ct_apply_strict_compile_options(ct_ex_07_panda_gaze)
+
+    add_executable(ct_ex_08_panda_cluttered
+                   ct/examples/08_panda_cluttered_reaching.cpp)
+    target_link_libraries(ct_ex_08_panda_cluttered
+                          PRIVATE ct::pinocchio ct::models)
+    ct_apply_strict_compile_options(ct_ex_08_panda_cluttered)
   endif()
 
   if(TARGET ct_mujoco)

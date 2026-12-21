@@ -561,13 +561,14 @@ void GNMS::FillDxBounds(int k, bool use_trust_x, double trust_r) {
 //   x_{k+1}.
 // Because b_k carries the shooting defect, a full unit step closes all
 // linear defects simultaneously.
-void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
+void GNMS::BuildLinearizedProblem(double t0, SqpConstraintMode constraint_mode,
+                                  double al_rho, double trust_radius,
                                   bool eval_initial, double* cost_out,
                                   double* defect_l1_out) {
   const bool can_trust_x = LQOCSolver::HasHpipmSupport() &&
                            opts_.qp_backend != LQOCSolver::Backend::kRiccati &&
                            opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati;
-  const bool use_trust_x = can_trust_x && std::isfinite(opts_.dx_trust_radius);
+  const bool use_trust_x = can_trust_x && std::isfinite(trust_radius);
   double max_def_k = 0.0;
   if (!eval_initial) {
     for (int k = 0; k < horizon_; ++k) {
@@ -576,7 +577,7 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
   }
   // Inflate the primal state trust-region box by 2 * ||d||_1 so a Newton step
   // that closes large initial defects is not clipped infeasible.
-  double trust_r = opts_.dx_trust_radius + 2.0 * max_def_k;
+  double trust_r = trust_radius + 2.0 * max_def_k;
   lq_prob_.has_u_bounds = has_u_bounds_;
   lq_prob_.has_x_bounds = has_x_bounds_ || use_trust_x;
   lq_prob_.has_general_constraints = false;
@@ -673,7 +674,7 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
     if (lq_prob_.has_x_bounds) {
       const double def_for_trust =
           (all_finite && std::isfinite(total_def)) ? total_def : 0.0;
-      trust_r = opts_.dx_trust_radius + 2.0 * def_for_trust;
+      trust_r = trust_radius + 2.0 * def_for_trust;
       for (int k = 1; k < horizon_; ++k) {
         FillDxBounds(k, use_trust_x, trust_r);
       }
@@ -685,7 +686,8 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
     FillDxBounds(horizon_, use_trust_x, trust_r);
   }
 
-  if (add_al && !constraints_.empty()) {
+  if (constraint_mode == SqpConstraintMode::kAugmentedLagrangian &&
+      !constraints_.empty()) {
     for (int k = 0; k < horizon_; ++k) {
       const auto idx = static_cast<std::size_t>(k);
       constraints_.AddAugmentedLagrangianStageQuad(
@@ -696,6 +698,18 @@ void GNMS::BuildLinearizedProblem(double t0, bool add_al, double al_rho,
     constraints_.AddAugmentedLagrangianTerminalQuad(
         t_N, al_rho, x_nom_[term_idx], lq_prob_.Q[term_idx],
         lq_prob_.q[term_idx]);
+  } else if (constraint_mode == SqpConstraintMode::kSmoothL1Push &&
+             !constraints_.empty()) {
+    for (int k = 0; k < horizon_; ++k) {
+      const auto idx = static_cast<std::size_t>(k);
+      constraints_.AddSmoothL1InequalityStageGradient(
+          t0 + static_cast<double>(k) * dt_, opts_.inequality_push_weight,
+          opts_.inequality_push_margin, opts_.inequality_push_eps, x_nom_[idx],
+          u_nom_[idx], lq_prob_.q[idx], lq_prob_.r[idx]);
+    }
+    constraints_.AddSmoothL1InequalityTerminalGradient(
+        t_N, opts_.inequality_push_weight, opts_.inequality_push_margin,
+        opts_.inequality_push_eps, x_nom_[term_idx], lq_prob_.q[term_idx]);
   }
 }
 
@@ -729,79 +743,52 @@ void GNMS::BuildCandidate(const ConstVectorRef& x0, double alpha,
   }
 }
 
-GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
-                         double t0) {
-  if (horizon_ <= 0) {
-    throw std::runtime_error("GNMS is unconfigured");
-  }
-  detail::CheckSize(x0, nx_, "x0");
-  SyncWorkerCosts();
-
-  if (policy.nx() != nx_ || policy.nu() != nu_ ||
-      policy.num_steps() != horizon_) {
-    policy.Resize(nx_, nu_, horizon_);
-  }
-
-  x_nom_[0] = x0;
-  for (int k = 0; k < horizon_; ++k) {
-    ClampInput(u_nom_[static_cast<std::size_t>(k)]);
-  }
-
+void GNMS::RunSqpPhase(const ConstVectorRef& x0, double t0,
+                       const SqpPhaseConfig& cfg, SqpPhaseState& state,
+                       Result& res) {
   const bool has_nl = !constraints_.empty();
-  const bool use_direct_qp =
-      has_nl && LQOCSolver::HasHpipmSupport() &&
-      (opts_.qp_backend != LQOCSolver::Backend::kRiccati) &&
-      (opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati);
-  const int outer_iters = (has_nl && !use_direct_qp && !opts_.IsRtiSingleStep())
-                              ? std::max(1, opts_.al_max_iterations)
-                              : 1;
-
-  for (auto& L : lq_sol_.L) {
-    L.setZero();
-  }
-  if (has_nl) {
-    constraints_.ResetDuals();
-  }
-
-  Result res;
-  double cost_nom = 0.0;
-  double def_nom = 0.0;
-  double al_rho = opts_.al_rho_init;
-  if (opts_.max_iterations > 0) {
-    // Run nominal rollout and iter-0 linearization in a single parallel sweep.
-    BuildLinearizedProblem(t0, has_nl && !use_direct_qp, al_rho,
-                           /*eval_initial=*/true, &cost_nom, &def_nom);
-  } else {
-    EvaluateTrajectories(t0, x_nom_, u_nom_, x_shoot_, defects_, &cost_nom,
-                         &def_nom);
-  }
-  double viol_box = ComputeStateBoundViolation(x_nom_);
-  double viol_nl =
-      has_nl ? constraints_.ComputeViolation(t0, dt_, x_nom_, u_nom_) : 0.0;
-  double viol_nom = viol_box + viol_nl;
-
-  res.initial_cost = cost_nom;
-  res.final_cost = cost_nom;
-  res.initial_defect_l1 = def_nom;
-  res.final_defect_l1 = def_nom;
-  res.max_constraint_violation = viol_nom;
-
-  bool have_valid_qp = false;
-  double lm_reg = 0.0;
+  const int outer_iters = std::max(1, cfg.outer_iterations);
   const double lm_floor = std::max(opts_.lm_init, 1e-6);
+  const double feas_box_tol = opts_.constraint_tolerance;
+  double al_rho = cfg.al_rho;
+  double lm_reg = 0.0;
   double merit_rho = opts_.merit_penalty_init;
-  int total_iters = 0;
+
+  auto eval_penalty = [&](SqpConstraintMode mode, const std::vector<Vector>& xs,
+                          const std::vector<Vector>& us) -> double {
+    if (mode == SqpConstraintMode::kAugmentedLagrangian) {
+      return constraints_.EvaluateAugmentedLagrangian(t0, dt_, al_rho, xs, us);
+    }
+    if (mode == SqpConstraintMode::kSmoothL1Push) {
+      return constraints_.EvaluateSmoothL1Inequalities(
+          t0, dt_, opts_.inequality_push_weight, opts_.inequality_push_margin,
+          opts_.inequality_push_eps, xs, us);
+    }
+    return 0.0;
+  };
+
+  // Run nominal rollout and iter-0 linearization in a single parallel sweep.
+  BuildLinearizedProblem(t0, cfg.constraint_mode, al_rho, cfg.trust_radius,
+                         /*eval_initial=*/true, &state.cost_nom,
+                         &state.def_nom);
+  state.viol_box = ComputeStateBoundViolation(x_nom_);
+  state.viol_nl =
+      has_nl ? constraints_.ComputeViolation(t0, dt_, x_nom_, u_nom_) : 0.0;
+  if (cfg.record_initial_metrics) {
+    res.initial_cost = state.cost_nom;
+    res.initial_defect_l1 = state.def_nom;
+  }
 
   for (int outer = 0; outer < outer_iters; ++outer) {
     double funnel_theta_max = -1.0;
-    bool prev_force_al = has_nl && !use_direct_qp;
+    SqpConstraintMode prev_mode = cfg.constraint_mode;
 
-    for (int iter = 0; iter < opts_.max_iterations; ++iter) {
-      bool force_al_step = has_nl && !use_direct_qp;
-      if (!(outer == 0 && iter == 0)) {
-        BuildLinearizedProblem(t0, force_al_step, al_rho);
+    for (int iter = 0; iter < cfg.max_iterations; ++iter) {
+      SqpConstraintMode step_mode = cfg.constraint_mode;
+      if (outer != 0 || iter != 0) {
+        BuildLinearizedProblem(t0, step_mode, al_rho, cfg.trust_radius);
       }
-      if (has_nl && !force_al_step) {
+      if (has_nl && step_mode == SqpConstraintMode::kHardDirect) {
         constraints_.PopulateLQOCProblem(t0, dt_, x_nom_, u_nom_, lq_prob_);
       }
 
@@ -818,9 +805,9 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       } else {
         lq_ok = detail::SolveQpWithLmBackoff(lq_solver_, lq_prob_, lq_sol_,
                                              opts_, lm_cap, lm_floor, lm_reg);
-        // Fallback 1: strip dx_trust_radius if it conflicted with state
+        // Fallback 1: strip trust radius if it conflicted with state
         // bounds/dynamics and retry with only user state bounds.
-        if (!lq_ok && std::isfinite(opts_.dx_trust_radius) &&
+        if (!lq_ok && std::isfinite(cfg.trust_radius) &&
             lq_prob_.has_x_bounds) {
           lq_prob_.has_x_bounds = has_x_bounds_;
           if (has_x_bounds_) {
@@ -852,10 +839,10 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         }
         // Fallback 2: switch this iterate to smooth AL quadraticization when
         // linearized general inequalities made HPIPM infeasible.
-        if (!lq_ok && has_nl && !force_al_step) {
-          force_al_step = true;
+        if (!lq_ok && has_nl && step_mode == SqpConstraintMode::kHardDirect) {
+          step_mode = SqpConstraintMode::kAugmentedLagrangian;
           lm_reg = 0.0;
-          BuildLinearizedProblem(t0, true, al_rho);
+          BuildLinearizedProblem(t0, step_mode, al_rho, cfg.trust_radius);
           lq_ok = detail::SolveQpWithLmBackoff(
               lq_solver_, lq_prob_, lq_sol_, opts_, opts_.lm_max, lm_floor,
               lm_reg, /*check_hpipm_abort=*/false);
@@ -864,7 +851,7 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       if (!lq_ok) {
         break;
       }
-      have_valid_qp = true;
+      state.have_valid_qp = true;
 
       double max_step = 0.0;
       double max_lam = 0.0;
@@ -878,32 +865,29 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
             std::max(max_lam, lq_sol_.lam[idx + 1].lpNorm<Eigen::Infinity>());
       }
       res.final_step_norm = max_step;
-      const double feas_box_tol = opts_.constraint_tolerance;
-      if (max_step < opts_.step_tolerance &&
-          def_nom <= opts_.defect_tolerance && viol_box <= feas_box_tol) {
-        if (viol_nl <= opts_.constraint_tolerance) {
+      if (!cfg.stop_when_ineq_feasible && max_step < opts_.step_tolerance &&
+          state.def_nom <= opts_.defect_tolerance &&
+          state.viol_box <= feas_box_tol) {
+        if (state.viol_nl <= opts_.constraint_tolerance) {
           res.converged = true;
-          res.iterations = total_iters;
           break;
         }
-        if (!use_direct_qp && force_al_step) {
-          res.iterations = total_iters;
+        if (step_mode == SqpConstraintMode::kAugmentedLagrangian &&
+            cfg.constraint_mode == SqpConstraintMode::kAugmentedLagrangian) {
           break;
         }
       }
 
-      if (force_al_step != prev_force_al) {
+      if (step_mode != prev_mode) {
         funnel_theta_max = -1.0;
-        prev_force_al = force_al_step;
+        prev_mode = step_mode;
       }
 
-      const double al_nom = force_al_step
-                                ? constraints_.EvaluateAugmentedLagrangian(
-                                      t0, dt_, al_rho, x_nom_, u_nom_)
-                                : 0.0;
-      const double f_nom = cost_nom + al_nom;
-      const double theta_nom =
-          def_nom + viol_box + (force_al_step ? 0.0 : viol_nl);
+      const bool soft_nl_in_obj = (step_mode != SqpConstraintMode::kHardDirect);
+      const double extra_nom = eval_penalty(step_mode, x_nom_, u_nom_);
+      const double f_nom = state.cost_nom + extra_nom;
+      const double theta_nom = state.def_nom + state.viol_box +
+                               (soft_nl_in_obj ? 0.0 : state.viol_nl);
       const double theta_tol = std::max(1e-7, opts_.defect_tolerance);
       const double df_dir = ComputeDirectionalObjectiveDerivative(lq_sol_);
       if (funnel_theta_max < 0.0) {
@@ -917,29 +901,29 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
       // guarantees the linearized QP step is a descent direction for L1Merit.
       merit_rho = std::max(merit_rho, 1.5 * max_lam + 1.0);
       const double state_penalty =
-          std::max({1e4, merit_rho, 1e-2 * std::abs(cost_nom)});
+          std::max({1e4, merit_rho, 1e-2 * std::abs(state.cost_nom)});
       const double merit_nom =
-          cost_nom + merit_rho * def_nom +
-          (force_al_step ? (al_nom + state_penalty * viol_box)
-                         : (state_penalty * (viol_box + viol_nl)));
+          state.cost_nom + merit_rho * state.def_nom +
+          (soft_nl_in_obj ? (extra_nom + state_penalty * state.viol_box)
+                          : (state_penalty * (state.viol_box + state.viol_nl)));
 
       auto accept_candidate = [&](double cost_try, double def_try,
-                                  double vb_try, double vnl_try, double al_try,
-                                  double alpha_val) -> bool {
+                                  double vb_try, double vnl_try,
+                                  double extra_try, double alpha_val) -> bool {
         if (opts_.globalization == GlobalizationMode::kNone) {
           return true;
         }
         if (opts_.globalization == GlobalizationMode::kL1Merit) {
           const double merit_try =
               cost_try + merit_rho * def_try +
-              (force_al_step ? (al_try + state_penalty * vb_try)
-                             : (state_penalty * (vb_try + vnl_try)));
+              (soft_nl_in_obj ? (extra_try + state_penalty * vb_try)
+                              : (state_penalty * (vb_try + vnl_try)));
           return merit_try < merit_nom;
         }
         // kFunnel: Fletcher-Leyffer / Funnel acceptance without penalty weight.
-        const double f_try = cost_try + al_try;
+        const double f_try = cost_try + extra_try;
         const double theta_try =
-            def_try + vb_try + (force_al_step ? 0.0 : vnl_try);
+            def_try + vb_try + (soft_nl_in_obj ? 0.0 : vnl_try);
         if (theta_try > funnel_theta_max) {
           return false;
         }
@@ -986,15 +970,15 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
 
       bool accepted = false;
       double alpha = 1.0;
-      double best_cost = cost_nom;
-      double best_al = al_nom;
-      double best_def = def_nom;
-      double best_vb = viol_box;
-      double best_vnl = viol_nl;
+      double best_cost = state.cost_nom;
+      double best_extra = extra_nom;
+      double best_def = state.def_nom;
+      double best_vb = state.viol_box;
+      double best_vnl = state.viol_nl;
 
       const bool is_final_rti_step =
           (opts_.globalization == GlobalizationMode::kNone) &&
-          (iter + 1 == opts_.max_iterations) && (outer + 1 == outer_iters);
+          (iter + 1 == cfg.max_iterations) && (outer + 1 == outer_iters);
       if (is_final_rti_step) {
         BuildCandidate(x0, 1.0, lq_sol_);
         accepted = true;
@@ -1016,28 +1000,25 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
               has_nl ? constraints_.ComputeViolation(t0, dt_, x_try_, u_try_)
                      : 0.0;
           if (std::isfinite(vnl_try)) {
-            const double al_try =
-                force_al_step ? constraints_.EvaluateAugmentedLagrangian(
-                                    t0, dt_, al_rho, x_try_, u_try_)
-                              : 0.0;
-            if (accept_candidate(cost_try, def_try, vb_try, vnl_try, al_try,
+            const double extra_try = eval_penalty(step_mode, x_try_, u_try_);
+            if (accept_candidate(cost_try, def_try, vb_try, vnl_try, extra_try,
                                  alpha)) {
               accepted = true;
               best_cost = cost_try;
-              best_al = al_try;
+              best_extra = extra_try;
               best_def = def_try;
               best_vb = vb_try;
               best_vnl = vnl_try;
               break;
             }
 
-            // Up to max_soc_steps Second-Order Corrections (SOC) when full
-            // step fails due to manifold curvature without cost blow-up:
-            // solve the SAME factored Riccati system with accumulated RHS
-            // via SolveWithFixedFactorization (cost O(N)).
-            const double f_try = cost_try + al_try;
+            // Up to max_soc_steps Second-Order Corrections (SOC) when full step
+            // fails due to manifold curvature without cost blow-up: solve the
+            // SAME factored Riccati system with accumulated RHS via
+            // SolveWithFixedFactorization (cost O(N)).
+            const double f_try = cost_try + extra_try;
             const double theta_try =
-                def_try + vb_try + (force_al_step ? 0.0 : vnl_try);
+                def_try + vb_try + (soft_nl_in_obj ? 0.0 : vnl_try);
             if (ls_eval == 0 && opts_.max_soc_steps > 0 &&
                 opts_.globalization != GlobalizationMode::kNone &&
                 theta_try > theta_nom &&
@@ -1084,16 +1065,14 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
                 if (!std::isfinite(soc_vnl)) {
                   break;
                 }
-                const double soc_al =
-                    force_al_step ? constraints_.EvaluateAugmentedLagrangian(
-                                        t0, dt_, al_rho, x_try_, u_try_)
-                                  : 0.0;
-                if (accept_candidate(soc_cost, soc_def, soc_vb, soc_vnl, soc_al,
-                                     1.0)) {
+                const double soc_extra =
+                    eval_penalty(step_mode, x_try_, u_try_);
+                if (accept_candidate(soc_cost, soc_def, soc_vb, soc_vnl,
+                                     soc_extra, 1.0)) {
                   lq_sol_.L.swap(lq_sol_soc_.L);
                   accepted = true;
                   best_cost = soc_cost;
-                  best_al = soc_al;
+                  best_extra = soc_extra;
                   best_def = soc_def;
                   best_vb = soc_vb;
                   best_vnl = soc_vnl;
@@ -1126,44 +1105,52 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
         x_shoot_.swap(x_shoot_try_);
         defects_.swap(defects_try_);
 
-        const double f_best = best_cost + best_al;
+        const double f_best = best_cost + best_extra;
         const double rel_improv =
             std::abs(f_nom - f_best) / std::max(1.0, std::abs(f_nom));
-        cost_nom = best_cost;
-        def_nom = best_def;
-        viol_box = best_vb;
-        viol_nl = best_vnl;
-        viol_nom = viol_box + viol_nl;
-        ++total_iters;
-        res.final_cost = cost_nom;
-        res.final_defect_l1 = def_nom;
-        res.iterations = total_iters;
-        res.max_constraint_violation = viol_nom;
+        state.cost_nom = best_cost;
+        state.def_nom = best_def;
+        state.viol_box = best_vb;
+        state.viol_nl = best_vnl;
+        ++res.iterations;
 
         if (lm_reg > 0.0) {
           const double decayed = lm_reg / opts_.lm_factor;
           lm_reg = (decayed < lm_floor) ? 0.0 : decayed;
         }
 
-        const bool inner_feas_ok =
-            (def_nom <= opts_.defect_tolerance && viol_box <= feas_box_tol);
-        const bool feas_ok =
-            inner_feas_ok && (viol_nl <= opts_.constraint_tolerance);
-        const bool converged_step =
-            (rel_improv < opts_.cost_tolerance && max_step < 1e-2) ||
-            (max_step < opts_.step_tolerance);
-        if (feas_ok && converged_step) {
-          res.converged = true;
-          break;
-        }
-        if (!use_direct_qp && force_al_step && inner_feas_ok &&
-            converged_step) {
-          break;
+        if (cfg.stop_when_ineq_feasible) {
+          const double ineq_viol =
+              constraints_.ComputeInequalityViolation(t0, dt_, x_nom_, u_nom_);
+          const double def_push_tol = std::max(1e-2, opts_.defect_tolerance);
+          if ((ineq_viol <= opts_.constraint_tolerance &&
+               state.def_nom <= def_push_tol &&
+               state.viol_box <= feas_box_tol) ||
+              (max_step < opts_.step_tolerance &&
+               state.def_nom <= def_push_tol)) {
+            break;
+          }
+        } else {
+          const bool inner_feas_ok = (state.def_nom <= opts_.defect_tolerance &&
+                                      state.viol_box <= feas_box_tol);
+          const bool feas_ok =
+              inner_feas_ok && (state.viol_nl <= opts_.constraint_tolerance);
+          const bool converged_step =
+              (rel_improv < opts_.cost_tolerance && max_step < 1e-2) ||
+              (max_step < opts_.step_tolerance);
+          if (feas_ok && converged_step) {
+            res.converged = true;
+            break;
+          }
+          if (cfg.constraint_mode == SqpConstraintMode::kAugmentedLagrangian &&
+              step_mode == SqpConstraintMode::kAugmentedLagrangian &&
+              inner_feas_ok && converged_step) {
+            break;
+          }
         }
       } else {
         lm_reg = (lm_reg > 0.0) ? (lm_reg * opts_.lm_factor) : lm_floor;
-        ++total_iters;
-        res.iterations = total_iters;
+        ++res.iterations;
         if (lm_reg > opts_.lm_max) {
           break;
         }
@@ -1171,29 +1158,119 @@ GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
     }
 
     if (!has_nl || outer + 1 >= outer_iters || res.converged ||
-        (def_nom <= opts_.defect_tolerance &&
-         viol_box <= opts_.constraint_tolerance &&
-         viol_nl <= opts_.constraint_tolerance)) {
+        (state.def_nom <= opts_.defect_tolerance &&
+         state.viol_box <= opts_.constraint_tolerance &&
+         state.viol_nl <= opts_.constraint_tolerance)) {
       break;
     }
-    if (!use_direct_qp) {
+    if (cfg.constraint_mode == SqpConstraintMode::kAugmentedLagrangian) {
       constraints_.UpdateDuals(t0, dt_, al_rho, x_nom_, u_nom_);
       al_rho = std::min(opts_.al_rho_max, al_rho * opts_.al_rho_factor);
       lm_reg = 0.0;
     }
   }
+}
+
+GNMS::Result GNMS::Solve(const ConstVectorRef& x0, StateFeedbackPolicy& policy,
+                         double t0) {
+  if (horizon_ <= 0) {
+    throw std::runtime_error("GNMS is unconfigured");
+  }
+  detail::CheckSize(x0, nx_, "x0");
+  SyncWorkerCosts();
+
+  if (policy.nx() != nx_ || policy.nu() != nu_ ||
+      policy.num_steps() != horizon_) {
+    policy.Resize(nx_, nu_, horizon_);
+  }
+
+  x_nom_[0] = x0;
+  for (int k = 0; k < horizon_; ++k) {
+    ClampInput(u_nom_[static_cast<std::size_t>(k)]);
+  }
+
+  const bool has_nl = !constraints_.empty();
+  const bool use_direct_qp =
+      has_nl && LQOCSolver::HasHpipmSupport() &&
+      (opts_.qp_backend != LQOCSolver::Backend::kRiccati) &&
+      (opts_.qp_backend != LQOCSolver::Backend::kBoxRiccati);
+  const SqpConstraintMode main_mode =
+      (!has_nl || use_direct_qp) ? SqpConstraintMode::kHardDirect
+                                 : SqpConstraintMode::kAugmentedLagrangian;
+
+  for (auto& L : lq_sol_.L) {
+    L.setZero();
+  }
+  if (has_nl) {
+    constraints_.ResetDuals();
+  }
+
+  Result res;
+  SqpPhaseState state;
+  const bool run_push_phase =
+      opts_.max_iterations > 0 &&
+      opts_.inequality_globalization ==
+          InequalityGlobalization::kSmoothL1ThenHard &&
+      !opts_.IsRtiSingleStep() &&
+      opts_.globalization != GlobalizationMode::kNone && use_direct_qp &&
+      constraints_.HasInequalities() &&
+      constraints_.ComputeInequalityViolation(t0, dt_, x_nom_, u_nom_) >
+          opts_.constraint_tolerance;
+
+  if (opts_.max_iterations == 0) {
+    EvaluateTrajectories(t0, x_nom_, u_nom_, x_shoot_, defects_,
+                         &state.cost_nom, &state.def_nom);
+    state.viol_box = ComputeStateBoundViolation(x_nom_);
+    state.viol_nl =
+        has_nl ? constraints_.ComputeViolation(t0, dt_, x_nom_, u_nom_) : 0.0;
+    res.initial_cost = state.cost_nom;
+    res.initial_defect_l1 = state.def_nom;
+  } else if (run_push_phase) {
+    // Stage 1: drive initially violated inequalities toward feasibility using a
+    // smooth-L1 penalty and state trust region before enforcing hard linear
+    // inequalities.
+    SqpPhaseConfig push_cfg;
+    push_cfg.constraint_mode = SqpConstraintMode::kSmoothL1Push;
+    push_cfg.max_iterations = opts_.inequality_push_max_iterations;
+    push_cfg.trust_radius =
+        std::min(opts_.dx_trust_radius, opts_.inequality_push_trust_radius);
+    push_cfg.record_initial_metrics = true;
+    push_cfg.stop_when_ineq_feasible = true;
+    RunSqpPhase(x0, t0, push_cfg, state, res);
+
+    // Stage 2: polish with hard-constrained GNMS from the feasible iterate.
+    lq_solver_.ResetWarmStart();
+    SqpPhaseConfig polish_cfg;
+    polish_cfg.constraint_mode = main_mode;
+    polish_cfg.max_iterations = opts_.max_iterations;
+    polish_cfg.trust_radius = opts_.dx_trust_radius;
+    polish_cfg.al_rho = opts_.al_rho_init;
+    RunSqpPhase(x0, t0, polish_cfg, state, res);
+  } else {
+    SqpPhaseConfig main_cfg;
+    main_cfg.constraint_mode = main_mode;
+    main_cfg.max_iterations = opts_.max_iterations;
+    main_cfg.outer_iterations =
+        (has_nl && !use_direct_qp && !opts_.IsRtiSingleStep())
+            ? std::max(1, opts_.al_max_iterations)
+            : 1;
+    main_cfg.trust_radius = opts_.dx_trust_radius;
+    main_cfg.al_rho = opts_.al_rho_init;
+    main_cfg.record_initial_metrics = true;
+    RunSqpPhase(x0, t0, main_cfg, state, res);
+  }
 
   for (int k = 0; k < horizon_; ++k) {
     const auto idx = static_cast<std::size_t>(k);
-    if (!have_valid_qp) {
+    if (!state.have_valid_qp) {
       lq_sol_.L[idx].setZero();
     }
     policy.SetTimeStep(k, t0 + static_cast<double>(k) * dt_, x_nom_[idx],
                        u_nom_[idx], lq_sol_.L[idx]);
   }
-  res.final_cost = cost_nom;
-  res.final_defect_l1 = def_nom;
-  res.max_constraint_violation = viol_nom;
+  res.final_cost = state.cost_nom;
+  res.final_defect_l1 = state.def_nom;
+  res.max_constraint_violation = state.viol_box + state.viol_nl;
   return res;
 }
 

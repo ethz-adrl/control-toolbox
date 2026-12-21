@@ -8,6 +8,8 @@ namespace ct {
 void SolverOptions::Validate() const {
   const bool valid_dx_trust =
       !std::isnan(dx_trust_radius) && dx_trust_radius > 0.0;
+  const bool valid_push_trust = !std::isnan(inequality_push_trust_radius) &&
+                                inequality_push_trust_radius > 0.0;
   if (max_iterations <= 0 || num_threads <= 0 || !(cost_tolerance >= 0.0) ||
       !std::isfinite(cost_tolerance) || !(step_tolerance >= 0.0) ||
       !std::isfinite(step_tolerance) || !(defect_tolerance >= 0.0) ||
@@ -28,7 +30,12 @@ void SolverOptions::Validate() const {
       qp_max_iterations <= 0 || !(qp_tolerance > 0.0) ||
       !std::isfinite(qp_tolerance) || !(x_slack_l1 >= 0.0) ||
       !std::isfinite(x_slack_l1) || !(x_slack_l2 >= 0.0) ||
-      !std::isfinite(x_slack_l2)) {
+      !std::isfinite(x_slack_l2) || !(inequality_push_weight > 0.0) ||
+      !std::isfinite(inequality_push_weight) ||
+      !(inequality_push_margin >= 0.0) ||
+      !std::isfinite(inequality_push_margin) || !(inequality_push_eps > 0.0) ||
+      !std::isfinite(inequality_push_eps) || !valid_push_trust ||
+      inequality_push_max_iterations <= 0) {
     throw std::invalid_argument("Invalid SolverOptions");
   }
 }

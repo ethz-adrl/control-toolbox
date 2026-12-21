@@ -15,6 +15,14 @@ enum class GlobalizationMode : std::uint8_t {
   kNone = 2,
 };
 
+/// Two-phase globalization strategy for general path and terminal inequalities
+/// (`lb <= g(x, u) <= ub` with `lb < ub`) when starting from an infeasible
+/// initial guess.
+enum class InequalityGlobalization : std::uint8_t {
+  kOff = 0,
+  kSmoothL1ThenHard = 1,
+};
+
 /// Unified configuration options shared by ILQR, GNMS, MPC, and GnmsMPC.
 /// Default-constructed options match `Offline()`. Online controllers (`MPC` and
 /// `GnmsMPC`) default to `Mpc()` (single-step deterministic RTI).
@@ -52,6 +60,18 @@ struct SolverOptions {
   double al_rho_max = 1e6;
   int al_max_iterations = 6;
 
+  // --- Offline inequality globalization ---
+  // When enabled and initial non-equality constraints (lb < ub) are violated,
+  // GNMS pre-solves toward feasibility via a smooth-L1 penalty and state
+  // trust region before hard-constrained polishing. Disabled in Mpc() presets.
+  InequalityGlobalization inequality_globalization =
+      InequalityGlobalization::kSmoothL1ThenHard;
+  double inequality_push_weight = 600.0;
+  double inequality_push_margin = 0.015;
+  double inequality_push_eps = 5e-3;
+  double inequality_push_trust_radius = 0.35;
+  int inequality_push_max_iterations = 20;
+
   // --- Inner LQOC / QP subproblem solver ---
   LQOCSolver::Backend qp_backend = LQOCSolver::Backend::kAuto;
   int qp_max_iterations = 50;
@@ -83,6 +103,7 @@ struct SolverOptions {
     o.soft_x_bounds = true;
     o.x_slack_l1 = 500.0;
     o.x_slack_l2 = 100.0;
+    o.inequality_globalization = InequalityGlobalization::kOff;
     return o;
   }
 
@@ -147,6 +168,16 @@ struct SolverOptions {
     o.soft_x_bounds = enabled;
     o.x_slack_l1 = l1;
     o.x_slack_l2 = l2;
+    return o;
+  }
+
+  [[nodiscard]] SolverOptions WithInequalityGlobalization(
+      InequalityGlobalization mode, double push_weight = 600.0,
+      double push_margin = 0.015) const {
+    SolverOptions o = *this;
+    o.inequality_globalization = mode;
+    o.inequality_push_weight = push_weight;
+    o.inequality_push_margin = push_margin;
     return o;
   }
 

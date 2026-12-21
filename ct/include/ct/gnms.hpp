@@ -98,6 +98,30 @@ class GNMS {
  private:
   struct WorkerPool;
 
+  enum class SqpConstraintMode : std::uint8_t {
+    kHardDirect = 0,
+    kSmoothL1Push = 1,
+    kAugmentedLagrangian = 2,
+  };
+
+  struct SqpPhaseConfig {
+    SqpConstraintMode constraint_mode = SqpConstraintMode::kHardDirect;
+    int max_iterations = 80;
+    int outer_iterations = 1;
+    double trust_radius = std::numeric_limits<double>::infinity();
+    double al_rho = 10.0;
+    bool record_initial_metrics = false;
+    bool stop_when_ineq_feasible = false;
+  };
+
+  struct SqpPhaseState {
+    bool have_valid_qp = false;
+    double cost_nom = 0.0;
+    double def_nom = 0.0;
+    double viol_box = 0.0;
+    double viol_nl = 0.0;
+  };
+
   void AllocateWorkspace();
   void ResizeConstraintWorkspace();
   void RebuildWorkers();
@@ -111,10 +135,14 @@ class GNMS {
                             std::vector<Vector>& x_shoot_out,
                             std::vector<Vector>& defects_out, double* cost_out,
                             double* defect_l1_out) const;
-  void BuildLinearizedProblem(double t0, bool add_al, double al_rho,
+  void BuildLinearizedProblem(double t0, SqpConstraintMode constraint_mode,
+                              double al_rho, double trust_radius,
                               bool eval_initial = false,
                               double* cost_out = nullptr,
                               double* defect_l1_out = nullptr);
+  void RunSqpPhase(const ConstVectorRef& x0, double t0,
+                   const SqpPhaseConfig& cfg, SqpPhaseState& state,
+                   Result& res);
   [[nodiscard]] double ComputeStateBoundViolation(
       const std::vector<Vector>& x_traj) const;
   [[nodiscard]] double ComputeDirectionalObjectiveDerivative(

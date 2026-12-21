@@ -87,6 +87,71 @@ double UpdateDualScalar(double g, double lb, double ub, double lam,
   return std::clamp(updated, -kDualClamp, kDualClamp);
 }
 
+bool IsEqualityRow(double lb, double ub) {
+  return std::isfinite(lb) && std::isfinite(ub) && ub <= lb;
+}
+
+template <typename Entry>
+bool EntriesHaveInequality(const std::vector<Entry>& entries) {
+  for (const auto& e : entries) {
+    for (int i = 0; i < e.ng; ++i) {
+      if (!IsEqualityRow(e.lb(i), e.ub(i)) &&
+          (std::isfinite(e.lb(i)) || std::isfinite(e.ub(i)))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+double AccumulateRowViolation(double g, double lb, double ub,
+                              bool skip_equalities) {
+  if (skip_equalities && IsEqualityRow(lb, ub)) {
+    return 0.0;
+  }
+  if (std::isfinite(lb) && g < lb) {
+    return lb - g;
+  }
+  if (std::isfinite(ub) && g > ub) {
+    return g - ub;
+  }
+  return 0.0;
+}
+
+struct SmoothL1Eval {
+  double val = 0.0;
+  double grad = 0.0;
+};
+
+// Smooth Huber-style L1 value and derivative d(val)/dg for non-equality
+// rows (lb < ub). Narrow finite intervals clamp the safety buffer below
+// 0.25 * (ub - lb) so pushed lower and upper bounds never cross.
+SmoothL1Eval EvalSmoothL1Scalar(double g, double lb, double ub, double weight,
+                                double margin, double eps) {
+  const bool has_lb = std::isfinite(lb);
+  const bool has_ub = std::isfinite(ub);
+  if ((!has_lb && !has_ub) || (has_lb && has_ub && ub <= lb)) {
+    return {};
+  }
+  const double buf =
+      (has_lb && has_ub) ? std::min(margin, 0.25 * (ub - lb)) : margin;
+  SmoothL1Eval out;
+  auto accum_hinge = [&](double viol, double sign) {
+    if (viol > 0.0) {
+      const double s = std::sqrt(viol * viol + eps * eps);
+      out.val += weight * (s - eps);
+      out.grad += sign * weight * (viol / s);
+    }
+  };
+  if (has_lb) {
+    accum_hinge((lb + buf) - g, -1.0);
+  }
+  if (has_ub) {
+    accum_hinge(g - (ub - buf), 1.0);
+  }
+  return out;
+}
+
 }  // namespace
 
 void ConstraintSet::AddPathConstraint(int ng, StageConstraintFn eval_fn,
@@ -254,9 +319,29 @@ void ConstraintSet::LinTermEntry(const TermEntry& e, double t,
   }
 }
 
+bool ConstraintSet::HasInequalities() const {
+  return EntriesHaveInequality(path_entries_) ||
+         EntriesHaveInequality(term_entries_);
+}
+
 double ConstraintSet::ComputeViolation(
     const double t0, const double dt, const std::vector<Vector>& x_traj,
     const std::vector<Vector>& u_traj) const {
+  return ComputeViolationImpl(t0, dt, x_traj, u_traj,
+                              /*skip_equalities=*/false);
+}
+
+double ConstraintSet::ComputeInequalityViolation(
+    const double t0, const double dt, const std::vector<Vector>& x_traj,
+    const std::vector<Vector>& u_traj) const {
+  return ComputeViolationImpl(t0, dt, x_traj, u_traj,
+                              /*skip_equalities=*/true);
+}
+
+double ConstraintSet::ComputeViolationImpl(const double t0, const double dt,
+                                           const std::vector<Vector>& x_traj,
+                                           const std::vector<Vector>& u_traj,
+                                           const bool skip_equalities) const {
   if (empty()) {
     return 0.0;
   }
@@ -271,11 +356,8 @@ double ConstraintSet::ComputeViolation(
           if (!std::isfinite(e.g(i))) {
             return std::numeric_limits<double>::infinity();
           }
-          if (std::isfinite(e.lb(i)) && e.g(i) < e.lb(i)) {
-            viol += e.lb(i) - e.g(i);
-          } else if (std::isfinite(e.ub(i)) && e.g(i) > e.ub(i)) {
-            viol += e.g(i) - e.ub(i);
-          }
+          viol +=
+              AccumulateRowViolation(e.g(i), e.lb(i), e.ub(i), skip_equalities);
         }
       }
     }
@@ -288,15 +370,97 @@ double ConstraintSet::ComputeViolation(
         if (!std::isfinite(e.g(i))) {
           return std::numeric_limits<double>::infinity();
         }
-        if (std::isfinite(e.lb(i)) && e.g(i) < e.lb(i)) {
-          viol += e.lb(i) - e.g(i);
-        } else if (std::isfinite(e.ub(i)) && e.g(i) > e.ub(i)) {
-          viol += e.g(i) - e.ub(i);
-        }
+        viol +=
+            AccumulateRowViolation(e.g(i), e.lb(i), e.ub(i), skip_equalities);
       }
     }
   }
   return viol;
+}
+
+double ConstraintSet::EvaluateSmoothL1Inequalities(
+    double t0, double dt, double weight, double margin, double eps,
+    const std::vector<Vector>& x_traj,
+    const std::vector<Vector>& u_traj) const {
+  if (empty()) {
+    return 0.0;
+  }
+  double total = 0.0;
+  auto accumulate_rows = [&](const Vector& g, const Vector& lb,
+                             const Vector& ub) -> bool {
+    for (int i = 0; i < g.size(); ++i) {
+      if (!std::isfinite(g(i))) {
+        return false;
+      }
+      total += EvalSmoothL1Scalar(g(i), lb(i), ub(i), weight, margin, eps).val;
+    }
+    return true;
+  };
+  if (!path_entries_.empty()) {
+    for (int k = 0; k < horizon_; ++k) {
+      const double t_k = t0 + static_cast<double>(k) * dt;
+      const auto idx = static_cast<std::size_t>(k);
+      for (const auto& e : path_entries_) {
+        EvalPathEntry(e, t_k, x_traj[idx], u_traj[idx]);
+        if (!accumulate_rows(e.g, e.lb, e.ub)) {
+          return std::numeric_limits<double>::infinity();
+        }
+      }
+    }
+  }
+  if (!term_entries_.empty()) {
+    const double t_N = t0 + static_cast<double>(horizon_) * dt;
+    for (const auto& e : term_entries_) {
+      EvalTermEntry(e, t_N, x_traj.back());
+      if (!accumulate_rows(e.g, e.lb, e.ub)) {
+        return std::numeric_limits<double>::infinity();
+      }
+    }
+  }
+  return total;
+}
+
+void ConstraintSet::AddSmoothL1InequalityStageGradient(
+    double t, double weight, double margin, double eps, const ConstVectorRef& x,
+    const ConstVectorRef& u, VectorRef q, VectorRef r) const {
+  if (path_entries_.empty()) {
+    return;
+  }
+  for (const auto& e : path_entries_) {
+    EvalPathEntry(e, t, x, u);
+    LinPathEntry(e, t, x, u);
+    for (int i = 0; i < e.ng; ++i) {
+      const double grad =
+          EvalSmoothL1Scalar(e.g(i), e.lb(i), e.ub(i), weight, margin, eps)
+              .grad;
+      if (grad == 0.0) {
+        continue;
+      }
+      q.noalias() += grad * e.C.row(i).transpose();
+      r.noalias() += grad * e.D.row(i).transpose();
+    }
+  }
+}
+
+void ConstraintSet::AddSmoothL1InequalityTerminalGradient(
+    double t, double weight, double margin, double eps, const ConstVectorRef& x,
+    VectorRef qf) const {
+  if (term_entries_.empty()) {
+    return;
+  }
+  for (const auto& e : term_entries_) {
+    EvalTermEntry(e, t, x);
+    LinTermEntry(e, t, x);
+    for (int i = 0; i < e.ng; ++i) {
+      const double grad =
+          EvalSmoothL1Scalar(e.g(i), e.lb(i), e.ub(i), weight, margin, eps)
+              .grad;
+      if (grad == 0.0) {
+        continue;
+      }
+      qf.noalias() += grad * e.C.row(i).transpose();
+    }
+  }
 }
 
 // Linearizes general path & terminal inequalities lb <= g(x, u) <= ub around
